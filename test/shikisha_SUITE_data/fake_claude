@@ -1,0 +1,143 @@
+#!/usr/bin/env escript
+%%! -noshell
+
+main(Args) ->
+    ok = io:setopts([binary, {encoding, unicode}]),
+    put(mode, mode(Args)),
+    loop(session(Args)).
+
+session(["--resume", Id | _]) -> {list_to_binary(Id), ~"fake-resumed"};
+session([_ | Rest]) -> session(Rest);
+session([]) -> {~"fake-1", ~"fake"}.
+
+mode(["--permission-mode", Mode | _]) -> list_to_binary(Mode);
+mode([_ | Rest]) -> mode(Rest);
+mode([]) -> ~"default".
+
+loop(Session) ->
+    case io:get_line("") of
+        Line when is_binary(Line) ->
+            handle(json:decode(Line), Session),
+            loop(Session);
+        _ ->
+            halt(0)
+    end.
+
+handle(#{~"type" := ~"user", ~"message" := #{~"content" := Text}}, {Id, Model} = Session) ->
+    emit(#{
+        type => system,
+        subtype => init,
+        session_id => Id,
+        model => Model,
+        permissionMode => get(mode)
+    }),
+    user(Text, Session);
+handle(
+    #{
+        ~"type" := ~"control_request",
+        ~"request_id" := Id,
+        ~"request" := #{~"subtype" := ~"set_permission_mode", ~"mode" := Mode}
+    },
+    _Session
+) ->
+    emit(#{
+        type => control_response,
+        response => #{subtype => success, request_id => Id, response => #{mode => Mode}}
+    }),
+    case get(mode) of
+        Mode -> ok;
+        _ -> emit(#{type => system, subtype => status, status => null, permissionMode => Mode})
+    end,
+    put(mode, Mode);
+handle(
+    #{
+        ~"type" := ~"control_request",
+        ~"request_id" := Id,
+        ~"request" := #{~"subtype" := ~"interrupt"}
+    },
+    _Session
+) ->
+    emit(#{type => control_response, response => #{subtype => success, request_id => Id}}),
+    result(~"error_during_execution", true);
+handle(
+    #{
+        ~"type" := ~"control_response",
+        ~"response" := #{~"request_id" := ~"req-1", ~"response" := Response}
+    },
+    _Session
+) ->
+    case Response of
+        #{~"behavior" := ~"allow", ~"updatedInput" := #{~"command" := ~"touch x"}} ->
+            emit(#{
+                type => user,
+                message => #{
+                    role => user,
+                    content => [#{type => tool_result, tool_use_id => ~"tool-1", content => ~"ok"}]
+                }
+            }),
+            say(~"allowed");
+        #{~"behavior" := ~"deny", ~"message" := Message} ->
+            say(<<"denied: ", Message/binary>>)
+    end,
+    result(~"success", false).
+
+user(~"perm", _Session) ->
+    Input = #{command => ~"touch x"},
+    emit(#{
+        type => assistant,
+        message => #{
+            role => assistant,
+            content => [#{type => tool_use, id => ~"tool-1", name => ~"Bash", input => Input}]
+        }
+    }),
+    emit(#{
+        type => control_request,
+        request_id => ~"req-1",
+        request => #{subtype => can_use_tool, tool_name => ~"Bash", input => Input}
+    });
+user(~"long", _Session) ->
+    Input = #{command => ~"echo hi\nrm -rf x", description => ~"Say hi"},
+    emit(#{
+        type => control_request,
+        request_id => ~"req-1",
+        request => #{subtype => can_use_tool, tool_name => ~"Bash", input => Input}
+    });
+user(~"plan", _Session) ->
+    put(mode, ~"default"),
+    emit(#{type => system, subtype => status, status => null, permissionMode => ~"default"}),
+    say(~"plan accepted"),
+    result(~"success", false);
+user(~"slow", _Session) ->
+    say(~"thinking");
+user(~"crash", _Session) ->
+    halt(7);
+user(~"noise", _Session) ->
+    io:put_chars(~"warning: not json\n"),
+    say(~"after noise"),
+    result(~"success", false);
+user(~"big", _Session) ->
+    say(binary:copy(~"x", 200000)),
+    result(~"success", false);
+user(Text, _Session) ->
+    say(<<"echo: ", Text/binary>>),
+    result(~"success", false).
+
+say(Text) ->
+    emit(#{
+        type => assistant,
+        parent_tool_use_id => null,
+        message => #{role => assistant, content => [#{type => text, text => Text}]}
+    }).
+
+result(Subtype, IsError) ->
+    emit(#{
+        type => result,
+        subtype => Subtype,
+        is_error => IsError,
+        num_turns => 1,
+        total_cost_usd => 0.01,
+        queued_turn_count => 0
+    }).
+
+emit(Json) ->
+    io:put_chars([json:encode(Json), $\n]).

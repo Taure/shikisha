@@ -1,0 +1,88 @@
+# shikisha
+
+Supervised Claude Code sessions with a terminal console. One `gen_statem` per
+session, each owning one `claude -p` process over a port that speaks
+`stream-json` in both directions. The sessions run in a background daemon; the
+console is a client that attaches over a unix socket and can detach.
+
+## Layout
+
+- `shikisha_proto`: pure. Decodes one output line into an event and encodes
+  the lines written to stdin (user message, permission answer, interrupt).
+- `shikisha_session`: the state machine. Owns the port, the log and the
+  pending permission requests. Restarts `claude` with `--resume` when it dies.
+- `shikisha_fleet`: registry (id to pid) and admission. Rebuilds itself from
+  `shikisha_session_sup` when it restarts.
+- `shikisha_admission`: pure limits check and `/proc/meminfo` reader.
+- `shikisha_markdown`: pure. Turns the markdown of one assistant text block
+  into styled lines. Tables are left as written.
+- `shikisha_highlight`: pure. Styles one line of a fenced code block by
+  language: comments, strings, numbers, keywords. A lexer, not a parser.
+- `shikisha_screen`: pure. Key parsing, the key-to-action reducer and the
+  frame as a list of lines, each a list of `{Styles, Text}` spans.
+- `shikisha_server`: daemon only, started when the `socket` env is set. Owns
+  the listening unix socket, counts attached consoles and decides when the
+  daemon is done (`wait/0` returns).
+- `shikisha_conn`: one process per connection. Decodes a request, calls
+  `shikisha`, forwards session events. The request set is closed.
+- `shikisha_client`: the console's end of the socket.
+- `shikisha_log`: pure. The logger filter for the daemon's log file. Reduces
+  OTP crash and supervisor reports to the process, the error and the stack.
+- `shikisha_tui`: raw-mode terminal process. Reads keys, runs the reducer,
+  performs the actions through `shikisha_client`, paints the frame.
+- `shikisha`: public API and the escript entry point: `shikisha` attaches and
+  starts the daemon if needed, `shikisha daemon`, `shikisha stop`.
+
+## Rules
+
+- No runtime dependencies. The console ships as one escript.
+- Never commit captured output of the real CLI. It carries session ids, local
+  paths and account rate-limit data. Tests use
+  `test/shikisha_SUITE_data/fake_claude`.
+- Text from a session reaches the terminal only through
+  `shikisha_screen:frame/3`, which strips control characters. Do not write
+  session text to the terminal any other way.
+- Styling is a list of atoms on a span, turned into escape codes only in
+  `shikisha_screen:paint/1`. Never put an escape sequence in span text.
+- A session must never leave a `claude` process behind. `stop_kills` and the
+  live `stop` case cover this; keep them passing.
+- A change to the wire format goes into `shikisha_proto` and the fake together,
+  then is confirmed with the live suite.
+- The socket is the only way into the daemon and file permissions are its only
+  guard: no TCP listener, no Erlang distribution. Requests are matched in
+  `shikisha_conn:handle/1`; never `apply` what a peer sent, and bump
+  `shikisha_conn:version/0` when a request or reply changes shape.
+- The permission modes an operator can set are `shikisha_proto:modes/0`.
+  `bypassPermissions` and `dontAsk` stay out of it. The mode shown is the one
+  the CLI reports, never the one that was asked for.
+- A paste is text, never keys. `shikisha_screen:keys/1` turns a bracketed
+  paste into one `{paste, Text}` key and the reducer ignores it outside an
+  input line. Keep `paste_test` passing.
+- Console and daemon are two BEAMs. Anything the console shows comes from a
+  reply, including the clock (`status` carries the daemon's `now`).
+- Session text never reaches the log. Log maps of ids and statuses only; crash
+  reports go through `shikisha_log:terse/2`, and `quiet_crash` checks it.
+- Text from a caller is checked with `shikisha_proto:valid/1` before it is
+  encoded, in the fleet for a new session and in the session for `send` and
+  `deny`. A bad value is an `invalid_text` error, never a crash.
+- Never run the console against the default socket from a test or a script.
+  Set `SHIKISHA_SOCKET` to a private path, as `/try` does.
+- `<<"…">>` with non-ASCII text truncates code points. Use `~"…"` or a
+  `/utf8` segment.
+
+## Checks
+
+```sh
+rebar3 fmt && rebar3 xref && rebar3 eunit && rebar3 ct
+rebar3 dialyzer
+elp eqwalize-all && elp lint
+SHIKISHA_LIVE=1 rebar3 ct --suite=test/shikisha_live_SUITE
+```
+
+The live suite spends a few cents of the user's Claude usage. Run it when the
+protocol or the session state machine changes, not on every edit.
+
+`elp eqwalize-all` and `elp lint` are clean and CI keeps them so. Narrow a
+type with a guard or a pattern, never with `eqwalizer:fixme`. The suites list
+their exports; a helper there has no spec so that a test can pass a value the
+spec forbids.

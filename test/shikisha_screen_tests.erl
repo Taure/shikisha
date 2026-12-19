@@ -1,0 +1,479 @@
+-module(shikisha_screen_tests).
+
+-include_lib("eunit/include/eunit.hrl").
+
+keys_test() ->
+    ?assertEqual(
+        [up, down, page_up, page_down, enter, enter, tab, backspace, backspace, stop],
+        keys(<<"\e[A\e[B\e[5~\e[6~\r\n\t", 127, 8, 3>>)
+    ),
+    ?assertEqual([{char, $a}, {char, $é}, {char, $\s}], keys(~"aé ")),
+    ?assertEqual([esc], keys(~"\e")),
+    ?assertEqual([{char, $x}], keys(~"\e[1;5Cx")),
+    ?assertEqual([], keys(~"\e[1;5")),
+    ?assertEqual([{char, $a}], keys(<<1, 255, "a">>)),
+    ?assertEqual([{char, $a}, {paste, ~"\n"}, {char, $b}], keys(~"a\e\rb")).
+
+paste_keys_test() ->
+    ?assertEqual(
+        [{char, $i}, {paste, ~"q\nx a\nlast\n[A"}, enter],
+        keys(<<"i\e[200~q\r\nx\ta\rlast\n", 3, 127, "\e[A\e[201~\r">>)
+    ),
+    ?assertEqual([{paste, ~"é"}, {paste, <<>>}], keys(~"\e[200~é\e[201~\e[200~\e[201~")),
+    ?assertEqual([{paste, <<>>}], keys(<<"\e[200~a", 255, "b\e[201~">>)),
+    ?assertEqual({[{char, $a}], ~"\e[200~qx"}, shikisha_screen:keys(~"a\e[200~qx")),
+    ?assertEqual(
+        {[{paste, ~"qxa"}, {char, $b}], <<>>}, shikisha_screen:keys(~"\e[200~qxa\e[201~b")
+    ).
+
+paste_test() ->
+    Sessions = [session(7, awaiting_permission)],
+    Ui = (ui())#{selected := 7},
+    {Ignored, []} = shikisha_screen:key({paste, ~"axq"}, Ui, Sessions),
+    ?assertMatch(#{mode := normal, note := <<"paste ignored", _/binary>>}, Ignored),
+    Typing = Ui#{mode := {input, message, ~"see "}},
+    {Pasted, []} = shikisha_screen:key({paste, ~"one\ntwo"}, Typing, Sessions),
+    ?assertMatch(#{mode := {input, message, ~"see one\ntwo"}}, Pasted),
+    ?assertMatch({_, [{send, 7, ~"see one\ntwo"}]}, shikisha_screen:key(enter, Pasted, Sessions)),
+    ?assertEqual(
+        [{[bold], ~" message> see one↵two▏"}],
+        lists:last(shikisha_screen:frame(Pasted, view(Sessions, []), {40, 10}))
+    ),
+    Asking = Ui#{mode := {input, directory, ~""}},
+    ?assertMatch(
+        {#{mode := {input, directory, ~"/tmp/x"}}, []},
+        shikisha_screen:key({paste, ~"/tmp/x\n"}, Asking, Sessions)
+    ),
+    {Refused, []} = shikisha_screen:key({paste, binary:copy(~"x", 100001)}, Typing, Sessions),
+    ?assertMatch(#{mode := {input, message, ~"see "}, note := ~"that paste is too long"}, Refused).
+
+mode_test() ->
+    Ui = (ui())#{selected := 7},
+    Next = fun(Mode) ->
+        {Ui, Actions} = shikisha_screen:key({char, $m}, Ui, [(session(7))#{mode := Mode}]),
+        Actions
+    end,
+    ?assertEqual([{mode, 7, ~"acceptEdits"}], Next(~"default")),
+    ?assertEqual([{mode, 7, ~"acceptEdits"}], Next(~"")),
+    ?assertEqual([{mode, 7, ~"auto"}], Next(~"acceptEdits")),
+    ?assertEqual([{mode, 7, ~"plan"}], Next(~"auto")),
+    ?assertEqual([{mode, 7, ~"default"}], Next(~"plan")),
+    ?assertEqual([{mode, 7, ~"default"}], Next(~"bypassPermissions")),
+    ?assertEqual({Ui, []}, shikisha_screen:key({char, $m}, Ui, [session(8)])),
+    ?assertMatch({_, []}, shikisha_screen:key({char, $m}, ui(), [])).
+
+reason_input_test() ->
+    Sessions = [session(7, awaiting_permission)],
+    Ui = (ui())#{selected := 7},
+    {Asking, []} = shikisha_screen:key({char, $D}, Ui, Sessions),
+    ?assertMatch(#{mode := {input, reason, ~""}}, Asking),
+    ?assertEqual({Ui, [{deny, 7}]}, shikisha_screen:key(enter, Asking, Sessions)),
+    Typed = type([{char, $n}, {char, $o}], Asking),
+    ?assertEqual({Ui, [{deny, 7, ~"no"}]}, shikisha_screen:key(enter, Typed, Sessions)),
+    ?assertEqual({Ui, []}, shikisha_screen:key(esc, Typed, Sessions)),
+    ?assertMatch({#{mode := normal}, []}, shikisha_screen:key({char, $D}, ui(), [])).
+
+alert_test() ->
+    Asking = fun(Request) ->
+        (session(1, awaiting_permission))#{
+            pending := [#{id => Request, tool => ~"Bash", input => #{}, summary => ~"", lines => 0}]
+        }
+    end,
+    Alert = fun shikisha_screen:alert/2,
+    ?assert(Alert([session(1, working)], [session(1, idle)])),
+    ?assert(Alert([session(1, working)], [Asking(~"a")])),
+    ?assert(Alert([session(1, working)], [session(1, exited)])),
+    ?assert(Alert([Asking(~"a")], [Asking(~"b")])),
+    ?assert(Alert([session(1, idle), session(2, working)], [session(1, idle), session(2, idle)])),
+    ?assertNot(Alert([Asking(~"a")], [Asking(~"a")])),
+    ?assertNot(Alert([session(1, idle)], [session(1, idle)])),
+    ?assertNot(Alert([session(1, idle)], [session(1, working)])),
+    ?assertNot(Alert([Asking(~"a")], [session(1, working)])),
+    ?assertNot(Alert([], [session(1, idle)])),
+    ?assertNot(Alert([session(1, working)], [])).
+
+settle_test() ->
+    Ui = ui(),
+    ?assertMatch(#{selected := undefined}, shikisha_screen:settle(Ui, [])),
+    ?assertMatch(#{selected := 2}, shikisha_screen:settle(Ui, [session(2), session(3)])),
+    Chosen = Ui#{selected := 3, scroll := 5},
+    ?assertEqual(Chosen, shikisha_screen:settle(Chosen, [session(2), session(3)])),
+    ?assertMatch(#{selected := 2, scroll := 0}, shikisha_screen:settle(Chosen, [session(2)])),
+    ?assertMatch(#{selected := undefined}, shikisha_screen:settle(Chosen, [])).
+
+move_test() ->
+    Sessions = [session(1), session(2), session(5)],
+    Ui = (ui())#{selected := 2, scroll := 30},
+    ?assertMatch({#{selected := 1, scroll := 0}, []}, shikisha_screen:key(up, Ui, Sessions)),
+    ?assertMatch({#{selected := 5}, []}, shikisha_screen:key(down, Ui, Sessions)),
+    ?assertMatch({#{selected := 1}, []}, shikisha_screen:key({char, $k}, Ui, Sessions)),
+    ?assertMatch({#{selected := 5}, []}, shikisha_screen:key({char, $j}, Ui, Sessions)),
+    ?assertMatch({#{selected := 5}, []}, shikisha_screen:key(down, Ui#{selected := 5}, Sessions)),
+    ?assertMatch({#{selected := 1}, []}, shikisha_screen:key(up, Ui#{selected := 1}, Sessions)),
+    ?assertMatch({#{selected := undefined}, []}, shikisha_screen:key(up, ui(), [])).
+
+scroll_test() ->
+    Ui = (ui())#{selected := 1},
+    {Up, []} = shikisha_screen:key(page_up, Ui, [session(1)]),
+    ?assertMatch(#{scroll := 10}, Up),
+    {Down, []} = shikisha_screen:key(page_down, Up#{scroll := 15}, [session(1)]),
+    ?assertMatch(#{scroll := 5}, Down),
+    ?assertMatch({#{scroll := 0}, []}, shikisha_screen:key(page_down, Down, [session(1)])).
+
+waiting_test() ->
+    Sessions = [
+        session(1, idle), session(2, working), session(3, awaiting_permission), session(4, exited)
+    ],
+    Ui = (ui())#{selected := 1},
+    {#{selected := 3} = Next, []} = shikisha_screen:key(tab, Ui, Sessions),
+    ?assertMatch({#{selected := 1}, []}, shikisha_screen:key(tab, Next, Sessions)),
+    Busy = [session(1, working)],
+    ?assertMatch({#{selected := 1}, []}, shikisha_screen:key(tab, Ui, Busy)).
+
+actions_test() ->
+    Ui = (ui())#{selected := 7, note := ~"old"},
+    Sessions = [session(7)],
+    ?assertEqual({Ui#{note := ~""}, [{allow, 7}]}, shikisha_screen:key({char, $a}, Ui, Sessions)),
+    ?assertMatch({_, [{deny, 7}]}, shikisha_screen:key({char, $d}, Ui, Sessions)),
+    ?assertMatch({_, [{interrupt, 7}]}, shikisha_screen:key({char, $c}, Ui, Sessions)),
+    ?assertMatch({_, [{close, 7}]}, shikisha_screen:key({char, $x}, Ui, Sessions)),
+    ?assertMatch({_, [quit]}, shikisha_screen:key({char, $q}, Ui, Sessions)),
+    ?assertMatch({_, [quit]}, shikisha_screen:key(stop, Ui, Sessions)),
+    ?assertMatch({_, []}, shikisha_screen:key({char, $z}, Ui, Sessions)),
+    ?assertMatch({#{mode := normal}, []}, shikisha_screen:key({char, $a}, ui(), [])),
+    ?assertMatch({#{mode := normal}, []}, shikisha_screen:key(enter, ui(), [])).
+
+message_test() ->
+    Sessions = [session(7)],
+    Ui = (ui())#{selected := 7, scroll := 20},
+    {Typing, []} = shikisha_screen:key({char, $i}, Ui, Sessions),
+    ?assertMatch(#{mode := {input, message, ~""}}, Typing),
+    ?assertMatch({#{mode := {input, message, ~""}}, []}, shikisha_screen:key(enter, Ui, Sessions)),
+    Typed = type([{char, $h}, {char, $é}, {char, $q}, backspace, up, tab], Typing),
+    ?assertMatch(#{mode := {input, message, ~"hé"}}, Typed),
+    ?assertEqual(
+        {Ui#{scroll := 0}, [{send, 7, ~"hé"}]}, shikisha_screen:key(enter, Typed, Sessions)
+    ),
+    ?assertEqual({Ui, []}, shikisha_screen:key(esc, Typed, Sessions)),
+    ?assertEqual({Ui, []}, shikisha_screen:key(stop, Typed, Sessions)),
+    ?assertEqual({Ui, []}, shikisha_screen:key(enter, Typing, Sessions)),
+    ?assertEqual({Typing, []}, shikisha_screen:key(backspace, Typing, Sessions)).
+
+start_test() ->
+    {Asking, []} = shikisha_screen:key({char, $n}, ui(), []),
+    ?assertMatch(#{mode := {input, directory, ~""}}, Asking),
+    {Here, []} = shikisha_screen:key(enter, Asking, []),
+    ?assertMatch(#{mode := {input, {prompt, ~"/work", ~""}, ~""}}, Here),
+    ?assertEqual({ui(), [{start, #{cwd => ~"/work"}}]}, shikisha_screen:key(enter, Here, [])),
+    Prompted = type([{char, $g}, {char, $o}], Here),
+    ?assertEqual(
+        {ui(), [{start, #{cwd => ~"/work", prompt => ~"go"}}]},
+        shikisha_screen:key(enter, Prompted, [])
+    ),
+    Auto = type([tab, tab], Prompted),
+    ?assertMatch(#{mode := {input, {prompt, ~"/work", ~"auto"}, ~"go"}}, Auto),
+    ?assertEqual(
+        {ui(), [{start, #{cwd => ~"/work", prompt => ~"go", mode => ~"auto"}}]},
+        shikisha_screen:key(enter, Auto, [])
+    ),
+    ?assertMatch(
+        #{mode := {input, {prompt, ~"/work", ~"acceptEdits"}, ~"go"}}, type([tab, tab, tab], Auto)
+    ).
+
+directory_test() ->
+    ?assertEqual(~"/home/me", directory(~"~")),
+    ?assertEqual(~"/home/me/src/app", directory(~"~/src/app")),
+    ?assertEqual(~"/work/sub", directory(~"sub")),
+    ?assertEqual(~"/abs", directory(~"/abs")).
+
+frame_size_test() ->
+    Sessions = [session(Id) || Id <- lists:seq(1, 12)],
+    View = view(Sessions, [[{[], ~"line"}]]),
+    _ = [
+        begin
+            Lines = shikisha_screen:frame((ui())#{selected := 1}, View, {Cols, Rows}),
+            ?assertEqual({Cols, Rows, Rows}, {Cols, Rows, length(Lines)}),
+            ?assert(lists:all(fun(Line) -> string:length(text(Line)) =< Cols end, Lines))
+        end
+     || Cols <- [1, 20, 80, 200], Rows <- [1, 2, 3, 4, 10, 24, 60]
+    ].
+
+frame_empty_test() ->
+    [Header, List, Rule | Rest] = shikisha_screen:frame(ui(), view([], []), {100, 10}),
+    ?assertMatch(
+        [{[bold], <<" shikisha  ·  0 sessions  ·  0 waiting on you"/utf8, _/binary>>}], Header
+    ),
+    ?assertEqual([{[dim], ~"  no sessions yet, press n to start one"}], List),
+    ?assertEqual([{[dim], binary:copy(~"─", 100)}], Rule),
+    ?assertEqual(7, length(Rest)),
+    ?assertEqual([[], Rule], lists:sublist(Rest, 5, 2)),
+    ?assertMatch([{[dim], <<" n new"/utf8, _/binary>>}], lists:last(Rest)).
+
+frame_header_test() ->
+    Sessions = [
+        (session(1, idle))#{usage := 0.2},
+        (session(2, awaiting_permission))#{usage := 0.48},
+        session(3, working)
+    ],
+    [[{[bold], Header}] | _] = shikisha_screen:frame(ui(), view(Sessions, []), {120, 24}),
+    ?assertEqual(
+        ~" shikisha  ·  3 sessions  ·  2 waiting on you  ·  2.0 GB free  ·  limit 48%", Header
+    ),
+    View = (view([], []))#{free_mb := undefined},
+    [[{[bold], Bare}] | _] = shikisha_screen:frame(ui(), View, {120, 24}),
+    ?assertEqual(~" shikisha  ·  0 sessions  ·  0 waiting on you", Bare).
+
+frame_rows_test() ->
+    Sessions = [
+        (session(1, idle))#{since := 95, model := ~"claude-haiku-5-5", cost := 0.126},
+        (session(2, working))#{
+            since := -30, turns := 4, title := ~"fix\e[2Jit", mode := ~"acceptEdits"
+        },
+        (session(3, awaiting_permission))#{mode := ~"bypassPermissions"},
+        (session(4, exited))#{since := -8000, mode := ~""}
+    ],
+    Ui = (ui())#{selected := 2},
+    [_, One, Two, Three, Four, Rule | _] = shikisha_screen:frame(Ui, view(Sessions, []), {120, 24}),
+    ?assertEqual(
+        [
+            {
+                [green],
+                ~"   1  your turn   ask     haiku-5-5     work              5s    0t    $0.13  title"
+            }
+        ],
+        One
+    ),
+    ?assertEqual(
+        [
+            {
+                [reverse, yellow],
+                ~"▸  2  working     edits   fake          work              2m    4t    $0.00  fix [2Jit"
+            }
+        ],
+        Two
+    ),
+    ?assertMatch([{[bold, red], <<"   3  permission  bypass  fake"/utf8, _/binary>>}], Three),
+    ?assertMatch(
+        [
+            {
+                [dim],
+                <<"   4  exited              fake          work              2h"/utf8, _/binary>>
+            }
+        ],
+        Four
+    ),
+    ?assertMatch([{[dim], <<"── 2 · /work ─"/utf8, _/binary>>}], Rule).
+
+frame_window_test() ->
+    Sessions = [session(Id) || Id <- lists:seq(1, 12)],
+    Shown = fun(Selected) ->
+        Lines = shikisha_screen:frame((ui())#{selected := Selected}, view(Sessions, []), {80, 12}),
+        [
+            binary_to_integer(binary:replace(Id, ~" ", <<>>, [global]))
+         || [{_, <<_Mark/utf8, Id:3/binary, _/binary>>}] <- rows(Lines, 4)
+        ]
+    end,
+    ?assertEqual([1, 2, 3, 4], Shown(1)),
+    ?assertEqual([1, 2, 3, 4], Shown(4)),
+    ?assertEqual([2, 3, 4, 5], Shown(5)),
+    ?assertEqual([9, 10, 11, 12], Shown(12)).
+
+frame_body_test() ->
+    Log = [
+        [{[], Text}]
+     || Text <- [~"one", binary:copy(~"x", 25), ~"", ~"tab\there", ~"last"]
+    ],
+    Body = fun(Scroll, Rows) ->
+        Ui = (ui())#{selected := 1, scroll := Scroll},
+        [text(Line) || Line <- body(shikisha_screen:frame(Ui, view([session(1)], Log), {10, Rows}))]
+    end,
+    ?assertEqual(
+        [~"one", ~"xxxxxxxxxx", ~"xxxxxxxxxx", ~"xxxxx", ~"", ~"tab here", ~"last", ~"", ~""],
+        Body(0, 14)
+    ),
+    ?assertEqual([~"", ~"tab here", ~"last"], Body(0, 8)),
+    ?assertEqual([~"xxxxxxxxxx", ~"xxxxx", ~""], Body(2, 8)),
+    ?assertEqual([~"one", ~"xxxxxxxxxx", ~"xxxxxxxxxx"], Body(4, 8)),
+    ?assertEqual([~"one", ~"xxxxxxxxxx", ~"xxxxxxxxxx"], Body(50, 8)).
+
+frame_long_line_test() ->
+    Log = [[{[bold], binary:copy(~"y", 1500)}, {[], binary:copy(~"z", 3500)}]],
+    Ui = (ui())#{selected := 1, scroll := 1000},
+    Lines = body(shikisha_screen:frame(Ui, view([session(1)], Log), {10, 300})),
+    ?assertEqual(200, length([Line || Line <- Lines, Line =/= []])),
+    ?assertEqual([{[], ~"zzzzzzzzzz"}], lists:nth(200, Lines)).
+
+frame_spans_test() ->
+    Log = [
+        [{[], ~"ab"}, {[bold], ~"cdéf"}, {[], ~""}, {[cyan], ~"gh\e[2Jij"}, {[], ~"k"}],
+        [],
+        [{[dim], ~"12345"}, {[bold], ~"67890"}]
+    ],
+    Ui = (ui())#{selected := 1},
+    ?assertEqual(
+        [
+            [{[], ~"ab"}, {[bold], ~"cdé"}],
+            [{[bold], ~"f"}, {[cyan], ~"gh ["}],
+            [{[cyan], ~"2Jij"}, {[], ~"k"}],
+            [],
+            [{[dim], ~"12345"}],
+            [{[bold], ~"67890"}]
+        ],
+        body(shikisha_screen:frame(Ui, view([session(1)], Log), {5, 11}))
+    ).
+
+bidi_test() ->
+    Pending = (session(1, awaiting_permission))#{
+        pending := [
+            #{
+                id => ~"r",
+                tool => ~"Bash",
+                input => #{},
+                summary => <<"ls ", 16#202E/utf8, "x fr- mr">>,
+                lines => 0
+            }
+        ]
+    },
+    Ui = (ui())#{selected := 1},
+    Log = [[{[], <<"a", 16#2066/utf8, "b", 16#200F/utf8, 16#61C/utf8, "c">>}]],
+    Frame = shikisha_screen:frame(Ui, view([Pending], Log), {40, 10}),
+    ?assertEqual([{[bold, red], ~" a allow · d deny · Bash ls  x fr- mr"}], lists:last(Frame)),
+    ?assert(lists:member([{[], ~"a b  c"}], Frame)).
+
+frame_footer_test() ->
+    Pending = (session(1, awaiting_permission))#{
+        pending := [
+            #{id => ~"r", tool => ~"Bash", input => #{}, summary => ~"rm -rf x", lines => 0}
+        ]
+    },
+    More = (session(1, awaiting_permission))#{
+        pending := [
+            #{id => ~"r", tool => ~"Bash", input => #{}, summary => ~"echo hi…", lines => 3}
+        ]
+    },
+    Footer = fun(Ui, Sessions) ->
+        lists:last(shikisha_screen:frame(Ui, view(Sessions, []), {40, 10}))
+    end,
+    Ui = (ui())#{selected := 1},
+    ?assertEqual([{[bold, red], ~" a allow · d deny · Bash rm -rf x"}], Footer(Ui, [Pending])),
+    ?assertEqual(
+        [{[bold, red], ~" a allow · d deny · 3 more lines in the "}], Footer(Ui, [More])
+    ),
+    ?assertEqual([{[yellow], ~" careful"}], Footer(Ui#{note := ~"careful"}, [Pending])),
+    ?assertMatch([{[dim], <<" n new"/utf8, _/binary>>}], Footer(Ui#{selected := 2}, [Pending])),
+    ?assertEqual(
+        [{[bold], ~" message> hi▏"}], Footer(Ui#{mode := {input, message, ~"hi"}}, [Pending])
+    ),
+    ?assertEqual(
+        [{[bold], ~" directory (enter for here)> ▏"}],
+        Footer(Ui#{mode := {input, directory, ~""}}, [])
+    ),
+    ?assertEqual(
+        [{[bold], ~" prompt (enter for none, tab picks a mod"}],
+        Footer(Ui#{mode := {input, {prompt, ~"/work", ~""}, ~""}}, [])
+    ),
+    ?assertEqual(
+        [{[bold], ~" deny, tell it why (enter for no reason)"}],
+        Footer(Ui#{mode := {input, reason, ~""}}, [Pending])
+    ),
+    Long = binary:copy(~"ab", 40),
+    [{[bold], Text}] = Footer(Ui#{mode := {input, message, Long}}, []),
+    ?assertEqual(40, string:length(Text)),
+    ?assertEqual(~"bab▏", string:slice(Text, 36)).
+
+paint_test() ->
+    Painted = iolist_to_binary(
+        shikisha_screen:paint([[{[bold, red], ~"one"}], [{[], ~"two"}], [{[dim, reverse], ~"é"}]])
+    ),
+    ?assertEqual(
+        ~"\e[1;1H\e[1m\e[31mone\e[0m\e[K\e[2;1Htwo\e[0m\e[K\e[3;1H\e[2m\e[7mé\e[0m\e[K", Painted
+    ),
+    ?assertEqual(
+        ~"\e[1;1H\e[32m\e[33m\e[0m\e[K\e[2;1H\e[K",
+        iolist_to_binary(shikisha_screen:paint([[{[green, yellow], ~""}], []]))
+    ),
+    ?assertEqual(
+        ~"\e[1;1Ha\e[0m\e[3m\e[4mb\e[0m\e[9m\e[36mc\e[0m\e[34m\e[35md\e[0m\e[K",
+        iolist_to_binary(
+            shikisha_screen:paint([
+                [
+                    {[], ~"a"},
+                    {[italic, underline], ~"b"},
+                    {[strike, cyan], ~"c"},
+                    {[blue, magenta], ~"d"}
+                ]
+            ])
+        )
+    ).
+
+reason_test() ->
+    ?assertEqual(
+        ~"refused: 4 sessions are already live", shikisha_screen:reason({at_capacity, 4})
+    ),
+    ?assertEqual(
+        ~"refused: only 900 MB of memory is free", shikisha_screen:reason({low_memory, 900})
+    ),
+    ?assertEqual(~"/x is not a directory", shikisha_screen:reason({not_a_directory, ~"/x"})),
+    ?assertEqual(
+        ~"claude was not found on the PATH", shikisha_screen:reason({not_found, "claude"})
+    ),
+    ?assertEqual(~"no permission request is waiting", shikisha_screen:reason(nothing_pending)),
+    ?assertEqual(~"nothing to interrupt", shikisha_screen:reason(idle)),
+    ?assertEqual(~"that session has exited", shikisha_screen:reason(exited)),
+    ?assertEqual(~"that session is gone", shikisha_screen:reason(not_found)),
+    ?assertEqual(
+        ~"that permission mode cannot be set from here", shikisha_screen:reason(invalid_mode)
+    ),
+    ?assertEqual(~"{odd,1}", shikisha_screen:reason({odd, 1})).
+
+ui() ->
+    shikisha_screen:new(~"/work", ~"/home/me").
+
+keys(Typed) ->
+    {Keys, <<>>} = shikisha_screen:keys(Typed),
+    Keys.
+
+directory(Typed) ->
+    {Asking, []} = shikisha_screen:key({char, $n}, ui(), []),
+    Entered = type([{char, Char} || <<Char/utf8>> <= Typed], Asking),
+    {#{mode := {input, {prompt, Dir, ~""}, ~""}}, []} = shikisha_screen:key(enter, Entered, []),
+    Dir.
+
+type([Key | Keys], Ui) ->
+    {Next, []} = shikisha_screen:key(Key, Ui, []),
+    type(Keys, Next);
+type([], Ui) ->
+    Ui.
+
+rows(Lines, Count) ->
+    lists:sublist(Lines, 2, Count).
+
+body(Lines) ->
+    lists:sublist(Lines, 4, length(Lines) - 5).
+
+text(Line) ->
+    iolist_to_binary([Text || {_, Text} <- Line]).
+
+view(Sessions, Log) ->
+    #{sessions => Sessions, log => Log, free_mb => 2048, now => 100}.
+
+session(Id) ->
+    session(Id, idle).
+
+session(Id, State) ->
+    #{
+        id => Id,
+        state => State,
+        since => 100,
+        cwd => ~"/work",
+        model => ~"fake",
+        mode => ~"default",
+        title => ~"title",
+        session_id => ~"s",
+        os_pid => 1,
+        pending => [],
+        turns => 0,
+        cost => 0,
+        usage => undefined,
+        restarts => 0
+    }.

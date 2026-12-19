@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  # No paths-ignore on push: the release job below needs the ci job, so a push
+  # it did not run for would not be released.
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
+  # A weekly run catches a new OTP or ELP breaking the build when no commit
+  # would have triggered one.
+  schedule:
+    - cron: '37 5 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: Taure/erlang-ci/.github/workflows/ci.yml@v2.5.0
+    # The most a job of that workflow may ask for. GitHub refuses the run
+    # unless the caller grants what its summary job declares: pull-requests:
+    # write, for the comment on the pull request.
+    permissions:
+      contents: write
+      pull-requests: write
+    with:
+      version-file: '.tool-versions'
+      otp-matrix: '["28", "29"]'
+      enable-ct: true
+      enable-coverage: true
+      enable-elp-lint: true
+      enable-elp-eqwalize: true
+      enable-summary: true
+
+  # Tags and releases a push to main once ci passed.
+  release:
+    needs: ci
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: Taure/erlang-ci/.github/workflows/release.yml@v2.5.0
+    permissions:
+      contents: write

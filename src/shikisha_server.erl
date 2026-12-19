@@ -1,0 +1,169 @@
+-module(shikisha_server).
+-behaviour(gen_server).
+
+-include_lib("kernel/include/logger.hrl").
+-include_lib("kernel/include/file.hrl").
+
+-export([start_link/1, attach/0, shutdown/0, wait/0, guarded/1]).
+-export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
+
+-define(IDLE_MS, 30000).
+-define(FRAME_MAX, 1 bsl 20).
+-define(TYPE_BITS, 8#170000).
+-define(SOCKET_BITS, 8#140000).
+
+-spec start_link(file:filename_all()) -> gen_server:start_ret().
+start_link(Path) ->
+    gen_server:start_link({local, ?MODULE}, ?MODULE, Path, []).
+
+-spec attach() -> ok | {error, stopping}.
+attach() ->
+    case gen_server:call(?MODULE, attach) of
+        ok -> ok;
+        {error, stopping} -> {error, stopping}
+    end.
+
+-spec shutdown() -> ok.
+shutdown() ->
+    ok = gen_server:call(?MODULE, shutdown, infinity).
+
+-spec wait() -> ok.
+wait() ->
+    try
+        ok = gen_server:call(?MODULE, wait, infinity)
+    catch
+        exit:_ ->
+            timer:sleep(100),
+            wait()
+    end.
+
+-spec guarded(file:filename_all()) -> ok | {error, term()}.
+guarded(Dir) ->
+    case file:read_link_info(Dir) of
+        {ok, #file_info{type = directory, mode = Mode}} when Mode band 8#077 =:= 0 -> ok;
+        {ok, _} -> {error, {shared_directory, Dir}};
+        {error, Reason} -> {error, Reason}
+    end.
+
+init(Path) ->
+    process_flag(trap_exit, true),
+    case listen(Path) of
+        {ok, Listen} ->
+            _ = erlang:send_after(?IDLE_MS, self(), idle),
+            State = #{
+                path => Path,
+                listen => Listen,
+                acceptor => undefined,
+                clients => [],
+                waiters => []
+            },
+            {ok, accept(State)};
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+handle_call(attach, _From, #{listen := closed} = State) ->
+    {reply, {error, stopping}, State};
+handle_call(attach, {Pid, _Tag}, #{clients := Clients} = State) ->
+    {reply, ok, State#{clients := lists:usort([Pid | Clients])}};
+handle_call(shutdown, _From, State) ->
+    ?LOG_NOTICE(#{msg => daemon_shutdown}),
+    _ = [shikisha:stop_session(Id) || #{id := Id} <- shikisha:sessions()],
+    {reply, ok, close(State)};
+handle_call(wait, _From, #{listen := closed} = State) ->
+    {reply, ok, State};
+handle_call(wait, From, #{waiters := Waiters} = State) ->
+    {noreply, State#{waiters := [From | Waiters]}}.
+
+handle_cast({accepted, Pid}, #{acceptor := Pid} = State) ->
+    {noreply, accept(State)};
+handle_cast(_Request, State) ->
+    {noreply, State}.
+
+handle_info({'EXIT', Pid, Reason}, #{acceptor := Pid, listen := Listen} = State) when
+    Listen =/= closed
+->
+    {stop, {acceptor, Reason}, State};
+handle_info({'EXIT', Pid, _Reason}, #{clients := Clients} = State) ->
+    case lists:member(Pid, Clients) of
+        true -> {noreply, idle(State#{clients := lists:delete(Pid, Clients)})};
+        false -> {noreply, State}
+    end;
+handle_info(idle, State) ->
+    {noreply, idle(State)};
+handle_info(_Info, State) ->
+    {noreply, State}.
+
+terminate(_Reason, State) ->
+    _ = close(State),
+    ok.
+
+listen(Path) ->
+    Options = [
+        binary,
+        {packet, 4},
+        {packet_size, ?FRAME_MAX},
+        {active, false},
+        {send_timeout, 5000},
+        {ifaddr, {local, Path}}
+    ],
+    maybe
+        ok ?= private(filename:dirname(Path)),
+        {ok, Listen} ?= gen_tcp:listen(0, Options),
+        ok ?= file:change_mode(Path, 8#600),
+        {ok, Listen}
+    else
+        {error, eaddrinuse} -> replace(Path);
+        {error, Reason} -> {error, Reason}
+    end.
+
+replace(Path) ->
+    maybe
+        {ok, #file_info{mode = Mode}} ?= file:read_link_info(Path),
+        true ?= is_integer(Mode) andalso Mode band ?TYPE_BITS =:= ?SOCKET_BITS,
+        {error, econnrefused} ?= gen_tcp:connect({local, Path}, 0, [], 1000),
+        ok ?= file:delete(Path),
+        listen(Path)
+    else
+        false ->
+            {error, {not_a_socket, Path}};
+        {ok, Live} ->
+            ok = gen_tcp:close(Live),
+            {error, already_running};
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+private(Dir) ->
+    maybe
+        ok ?= filelib:ensure_dir(Dir),
+        ok ?= file:make_dir(Dir),
+        file:change_mode(Dir, 8#700)
+    else
+        {error, eexist} -> guarded(Dir);
+        {error, Reason} -> {error, Reason}
+    end.
+
+accept(#{listen := closed} = State) ->
+    State#{acceptor := undefined};
+accept(#{listen := Listen} = State) ->
+    State#{acceptor := shikisha_conn:start_link(Listen)}.
+
+idle(#{listen := Listen, clients := []} = State) when Listen =/= closed ->
+    case shikisha_session_sup:pids() of
+        [] ->
+            ?LOG_NOTICE(#{msg => daemon_idle}),
+            close(State);
+        _ ->
+            State
+    end;
+idle(State) ->
+    State.
+
+close(#{listen := closed} = State) ->
+    State;
+close(#{listen := Listen, path := Path, waiters := Waiters} = State) ->
+    ok = gen_tcp:close(Listen),
+    _ = file:delete(Path),
+    _ = [gen_server:reply(Waiter, ok) || Waiter <- Waiters],
+    State#{listen := closed, waiters := []}.

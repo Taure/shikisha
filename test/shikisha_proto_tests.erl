@@ -1,0 +1,348 @@
+-module(shikisha_proto_tests).
+
+-include_lib("eunit/include/eunit.hrl").
+
+init_test() ->
+    Line =
+        ~"""
+    {"type":"system","subtype":"init","session_id":"abc","model":"claude-haiku-5-5"}
+    """,
+    ?assertEqual({init, ~"abc", ~"claude-haiku-5-5", ~""}, shikisha_proto:decode(Line)),
+    Moded =
+        ~"""
+    {"type":"system","subtype":"init","session_id":"abc","permissionMode":"auto"}
+    """,
+    ?assertEqual({init, ~"abc", ~"", ~"auto"}, shikisha_proto:decode(Moded)).
+
+mode_test() ->
+    Status =
+        ~"""
+    {"type":"system","subtype":"status","status":null,"permissionMode":"acceptEdits"}
+    """,
+    ?assertEqual({mode, ~"acceptEdits"}, shikisha_proto:decode(Status)),
+    Answer =
+        ~"""
+    {"type":"control_response",
+     "response":{"subtype":"success","request_id":"7","response":{"mode":"plan"}}}
+    """,
+    ?assertEqual({mode, ~"plan"}, shikisha_proto:decode(Answer)),
+    Other = [
+        ~"""
+        {"type":"system","subtype":"status","status":"compacting"}
+        """,
+        ~"""
+        {"type":"control_response","response":{"subtype":"success","request_id":"7"}}
+        """,
+        ~"""
+        {"type":"control_response",
+         "response":{"subtype":"error","request_id":"7","error":"Cannot set permission mode"}}
+        """
+    ],
+    _ = [?assertEqual(ignore, shikisha_proto:decode(Line)) || Line <- Other],
+    ?assertEqual(
+        #{
+            ~"type" => ~"control_request",
+            ~"request_id" => ~"7",
+            ~"request" => #{~"subtype" => ~"set_permission_mode", ~"mode" => ~"auto"}
+        },
+        json:decode(iolist_to_binary(shikisha_proto:mode(~"7", ~"auto")))
+    ),
+    ?assertEqual([~"default", ~"acceptEdits", ~"auto", ~"plan"], shikisha_proto:modes()).
+
+hook_test() ->
+    Line =
+        ~"""
+    {"type":"system","subtype":"hook_started","session_id":"abc"}
+    """,
+    ?assertEqual(ignore, shikisha_proto:decode(Line)).
+
+text_test() ->
+    Line =
+        ~"""
+    {"type":"assistant","parent_tool_use_id":null,
+     "message":{"content":[{"type":"thinking","thinking":""},{"type":"text","text":"one\ntwo"}]}}
+    """,
+    ?assertEqual({log, [[{[], ~"one"}], [{[], ~"two"}]]}, shikisha_proto:decode(Line)).
+
+markdown_test() ->
+    Line =
+        ~"""
+    {"type":"assistant","parent_tool_use_id":null,
+     "message":{"content":[{"type":"text","text":"# Plan\n- **do** `it`"}]}}
+    """,
+    ?assertEqual(
+        {log, [
+            [{[bold, magenta], ~"Plan"}],
+            [{[cyan], ~"• "}, {[bold], ~"do"}, {[], ~" "}, {[cyan], ~"it"}]
+        ]},
+        shikisha_proto:decode(Line)
+    ).
+
+subagent_test() ->
+    Line =
+        ~"""
+    {"type":"assistant","parent_tool_use_id":"toolu_1",
+     "message":{"content":[{"type":"text","text":"inner"}]}}
+    """,
+    ?assertEqual({log, [[{[dim], ~"  │ "}, {[], ~"inner"}]]}, shikisha_proto:decode(Line)).
+
+tool_use_test() ->
+    Line =
+        ~"""
+    {"type":"assistant","message":{"content":[
+      {"type":"tool_use","name":"Bash","input":{"description":"List","command":"ls\n-la"}},
+      {"type":"tool_use","name":"Read","input":{"file_path":"/tmp/a"}},
+      {"type":"tool_use","name":"Odd","input":{"n":1}}]}}
+    """,
+    ?assertEqual(
+        {log, [
+            [{[green], ~"⏺ "}, {[bold], ~"Bash"}, {[], ~" ls…"}],
+            [{[green], ~"⏺ "}, {[bold], ~"Read"}, {[], ~" /tmp/a"}],
+            [{[green], ~"⏺ "}, {[bold], ~"Odd"}, {[], ~" {\"n\":1}"}]
+        ]},
+        shikisha_proto:decode(Line)
+    ).
+
+tool_result_test() ->
+    Line =
+        ~"""
+    {"type":"user","message":{"content":[
+      {"type":"tool_result","content":"ok\nmore"},
+      {"type":"tool_result","is_error":true,"content":[{"type":"text","text":"boom"}]}]}}
+    """,
+    ?assertEqual(
+        {log, [[{[dim], ~"  ⎿ ok…"}], [{[red], ~"  ⎿ error: boom"}]]}, shikisha_proto:decode(Line)
+    ).
+
+replayed_user_test() ->
+    Line =
+        ~"""
+    {"type":"user","message":{"content":"plain"}}
+    """,
+    ?assertEqual(ignore, shikisha_proto:decode(Line)).
+
+long_summary_test() ->
+    Command = binary:copy(~"é", 300),
+    Line = iolist_to_binary(
+        json:encode(#{
+            type => assistant,
+            message => #{
+                content => [#{type => tool_use, name => ~"Bash", input => #{command => Command}}]
+            }
+        })
+    ),
+    {log, [[{[green], ~"⏺ "}, {[bold], ~"Bash"}, {[], Shown}]]} = shikisha_proto:decode(Line),
+    ?assertEqual(string:length(~" ") + 201, string:length(Shown)),
+    ?assertEqual(~"…", string:slice(Shown, string:length(Shown) - 1)).
+
+more_lines_test() ->
+    Line = iolist_to_binary(
+        json:encode(#{
+            type => control_request,
+            request_id => ~"r1",
+            request => #{
+                subtype => can_use_tool,
+                tool_name => ~"Bash",
+                input => #{command => ~"echo hi\nrm -rf x"}
+            }
+        })
+    ),
+    {permission, #{summary := Summary, lines := Lines}, Detail} = shikisha_proto:decode(Line),
+    ?assertEqual(~"echo hi…", Summary),
+    ?assertEqual(3, Lines),
+    ?assertEqual(
+        [
+            [{[dim], ~"  │ "}, {[], ~"command:"}],
+            [{[dim], ~"  │ "}, {[], ~"  echo hi"}],
+            [{[dim], ~"  │ "}, {[], ~"  rm -rf x"}]
+        ],
+        Detail
+    ).
+
+permission(Input) ->
+    Line = iolist_to_binary(
+        json:encode(#{
+            type => control_request,
+            request_id => ~"r1",
+            request => #{subtype => can_use_tool, tool_name => ~"Edit", input => Input}
+        })
+    ),
+    {permission, #{summary := Summary, lines := Lines}, Detail} = shikisha_proto:decode(Line),
+    ?assertEqual(Lines, length(Detail)),
+    {Summary, [iolist_to_binary([Text || {_, Text} <- Spans]) || Spans <- Detail]}.
+
+detail_test() ->
+    ?assertEqual({~"ls", []}, permission(#{command => ~"ls"})),
+    ?assertEqual({~"{\"n\":1}", []}, permission(#{n => 1})),
+    ?assertEqual(
+        {~"/tmp/a", [
+            ~"  │ old_string:",
+            ~"  │   a",
+            ~"  │   c",
+            ~"  │ new_string: b",
+            ~"  │ replace_all: true"
+        ]},
+        permission(#{
+            file_path => ~"/tmp/a", old_string => ~"a\nc", new_string => ~"b", replace_all => true
+        })
+    ),
+    Long = binary:copy(~"é", 2500),
+    {Cut, [First, Second, Third]} = permission(#{command => Long}),
+    ?assertEqual(201, string:length(Cut)),
+    ?assertEqual(
+        string:length(~"  │ command: ") + 1000 - string:length(~"command: "), string:length(Second)
+    ),
+    ?assertEqual(Long, iolist_to_binary([strip(Piece) || Piece <- [First, Second, Third]])).
+
+strip(<<"  │ command: "/utf8, Rest/binary>>) -> Rest;
+strip(<<"  │ "/utf8, Rest/binary>>) -> Rest.
+
+change_test() ->
+    Line = iolist_to_binary(
+        json:encode(#{
+            type => control_request,
+            request_id => ~"r1",
+            request => #{
+                subtype => can_use_tool,
+                tool_name => ~"Edit",
+                input => #{file_path => ~"/tmp/a", old_string => ~"a\nc", new_string => ~"b"}
+            }
+        })
+    ),
+    {permission, _, Detail} = shikisha_proto:decode(Line),
+    ?assertEqual(
+        [
+            [{[dim], ~"  │ "}, {[], ~"old_string:"}],
+            [{[dim], ~"  │ "}, {[red], ~"  a"}],
+            [{[dim], ~"  │ "}, {[red], ~"  c"}],
+            [{[dim], ~"  │ "}, {[green], ~"new_string: b"}]
+        ],
+        Detail
+    ).
+
+detail_cap_test() ->
+    <<"\n", Content/binary>> = iolist_to_binary([
+        [~"\n", integer_to_binary(N)]
+     || N <- lists:seq(1, 500)
+    ]),
+    {~"/tmp/a", Detail} = permission(#{file_path => ~"/tmp/a", content => Content}),
+    ?assertEqual(201, length(Detail)),
+    ?assertEqual(~"  │ content:", hd(Detail)),
+    ?assertEqual(~"  │   199", lists:nth(200, Detail)),
+    ?assertEqual(~"  │ … 301 more lines not shown", lists:last(Detail)).
+
+valid_test() ->
+    ?assert(shikisha_proto:valid(~"héj")),
+    ?assert(shikisha_proto:valid(<<>>)),
+    ?assertNot(shikisha_proto:valid(<<"hi", 255>>)),
+    ?assertNot(shikisha_proto:valid("hi")),
+    ?assertNot(shikisha_proto:valid(2)).
+
+permission_test() ->
+    Line =
+        ~"""
+    {"type":"control_request","request_id":"r1",
+     "request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch x"}}}
+    """,
+    Expected = #{
+        id => ~"r1",
+        tool => ~"Bash",
+        input => #{~"command" => ~"touch x"},
+        summary => ~"touch x",
+        lines => 0
+    },
+    ?assertEqual({permission, Expected, []}, shikisha_proto:decode(Line)).
+
+cancel_test() ->
+    Line =
+        ~"""
+    {"type":"control_cancel_request","request_id":"r1"}
+    """,
+    ?assertEqual({cancel, ~"r1"}, shikisha_proto:decode(Line)).
+
+result_test() ->
+    Line =
+        ~"""
+    {"type":"result","subtype":"success","is_error":false,"num_turns":3,
+     "total_cost_usd":0.25,"queued_turn_count":1}
+    """,
+    ?assertEqual(
+        {result, #{ok => true, cost => 0.25, turns => 3, queued => 1, reason => ~"success"}},
+        shikisha_proto:decode(Line)
+    ).
+
+failed_result_test() ->
+    Line =
+        ~"""
+    {"type":"result","subtype":"error_max_turns","is_error":true}
+    """,
+    ?assertEqual(
+        {result, #{ok => false, cost => 0, turns => 0, queued => 0, reason => ~"error_max_turns"}},
+        shikisha_proto:decode(Line)
+    ).
+
+usage_test() ->
+    Line =
+        ~"""
+    {"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"seven_day",
+     "unifiedWindows":{"seven_day":{"utilization":0.48},"five_hour":{"utilization":0.9}}}}
+    """,
+    ?assertEqual({usage, 0.48}, shikisha_proto:decode(Line)).
+
+usage_without_window_test() ->
+    Line =
+        ~"""
+    {"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}
+    """,
+    ?assertEqual(ignore, shikisha_proto:decode(Line)).
+
+noise_test() ->
+    ?assertEqual({noise, ~"warning: plain text"}, shikisha_proto:decode(~"warning: plain text")),
+    ?assertEqual({noise, ~"42"}, shikisha_proto:decode(~"42")),
+    ?assertEqual({noise, ~"caf\x{e9}"}, shikisha_proto:decode(<<"caf", 16#E9>>)).
+
+user_test() ->
+    ?assertEqual(
+        #{~"type" => ~"user", ~"message" => #{~"role" => ~"user", ~"content" => ~"hi"}},
+        wire(shikisha_proto:user(~"hi"))
+    ).
+
+allow_test() ->
+    Request = #{
+        id => ~"r1", tool => ~"Bash", input => #{~"command" => ~"ls"}, summary => ~"ls", lines => 0
+    },
+    ?assertEqual(
+        #{
+            ~"type" => ~"control_response",
+            ~"response" => #{
+                ~"subtype" => ~"success",
+                ~"request_id" => ~"r1",
+                ~"response" => #{
+                    ~"behavior" => ~"allow", ~"updatedInput" => #{~"command" => ~"ls"}
+                }
+            }
+        },
+        wire(shikisha_proto:allow(Request))
+    ).
+
+deny_test() ->
+    Request = #{id => ~"r1", tool => ~"Bash", input => #{}, summary => ~"", lines => 0},
+    #{~"response" := #{~"request_id" := ~"r1", ~"response" := Response}} =
+        wire(shikisha_proto:deny(Request, ~"no")),
+    ?assertEqual(#{~"behavior" => ~"deny", ~"message" => ~"no"}, Response).
+
+interrupt_test() ->
+    ?assertEqual(
+        #{
+            ~"type" => ~"control_request",
+            ~"request_id" => ~"7",
+            ~"request" => #{~"subtype" => ~"interrupt"}
+        },
+        wire(shikisha_proto:interrupt(~"7"))
+    ).
+
+wire(Encoded) ->
+    Line = iolist_to_binary(Encoded),
+    ?assertEqual($\n, binary:last(Line)),
+    ?assertEqual(1, length(binary:matches(Line, ~"\n"))),
+    json:decode(Line).

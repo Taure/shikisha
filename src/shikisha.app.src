@@ -1,0 +1,15 @@
+{application, shikisha, [
+    {description, "Supervised Claude Code sessions with a terminal console"},
+    {vsn, "git"},
+    {registered, [shikisha_sup, shikisha_session_sup, shikisha_fleet, shikisha_server]},
+    {mod, {shikisha_app, []}},
+    {applications, [kernel, stdlib]},
+    {env, [
+        {claude_cmd, ["claude"]},
+        {max_sessions, 4},
+        {min_free_mb, 1500}
+    ]},
+    {modules, []},
+    {licenses, ["Apache-2.0"]},
+    {links, [{"GitHub", "https://github.com/Taure/shikisha"}]}
+]}.

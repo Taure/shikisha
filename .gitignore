@@ -1,0 +1,12 @@
+_build/
+.rebar3/
+rebar3.crashdump
+*.beam
+*.plt
+doc/
+bom.xml
+ct_run.*
+ct_log_cache
+all_runs.html
+suite.log.latest.html
+variables-*

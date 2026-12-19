@@ -1,0 +1,332 @@
+-module(shikisha_session).
+-behaviour(gen_statem).
+
+-include_lib("kernel/include/logger.hrl").
+
+-export([start_link/1, request/2]).
+-export([init/1, callback_mode/0, handle_event/4, terminate/3]).
+
+-type id() :: pos_integer().
+-type state() :: idle | working | awaiting_permission | exited.
+-type opts() :: #{
+    id := id(),
+    cwd := binary(),
+    command := [string()],
+    prompt => binary(),
+    model => binary(),
+    mode => binary(),
+    args => [string()]
+}.
+-type info() :: #{
+    id := id(),
+    state := state(),
+    since := integer(),
+    cwd := binary(),
+    model := binary(),
+    mode := binary(),
+    title := binary(),
+    session_id := binary() | undefined,
+    os_pid := non_neg_integer() | undefined,
+    pending := [shikisha_proto:permission()],
+    turns := non_neg_integer(),
+    cost := number(),
+    usage := number() | undefined,
+    restarts := non_neg_integer()
+}.
+-type request() ::
+    info
+    | log
+    | {send, binary()}
+    | allow
+    | {deny, binary()}
+    | {mode, binary()}
+    | interrupt.
+
+-export_type([id/0, state/0, opts/0, info/0, request/0]).
+
+-define(MAX_RESTARTS, 3).
+-define(LOG_KEEP, 1000).
+-define(LINE_BYTES, 65536).
+-define(FLAGS, [
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--permission-prompt-tool",
+    "stdio"
+]).
+
+-spec start_link(opts()) -> gen_statem:start_ret().
+start_link(Opts) ->
+    gen_statem:start_link(?MODULE, Opts, []).
+
+%% No spec: what comes back depends on the request (`info()` for `info`, the
+%% lines for `log`, otherwise `ok` or `{error, atom()}`), so each caller says
+%% what it expects.
+request(Pid, Request) ->
+    gen_statem:call(Pid, Request).
+
+callback_mode() ->
+    [handle_event_function, state_enter].
+
+init(#{id := Id, cwd := Cwd, command := Command} = Opts) ->
+    process_flag(trap_exit, true),
+    ok = pg:join(shikisha, sessions, self()),
+    Data = open(#{
+        id => Id,
+        cwd => Cwd,
+        command => Command,
+        args => maps:get(args, Opts, []),
+        model => maps:get(model, Opts, ~""),
+        mode => maps:get(mode, Opts, ~""),
+        wanted => maps:get(mode, Opts, undefined),
+        title => ~"",
+        session_id => undefined,
+        port => undefined,
+        os_pid => undefined,
+        buffer => [],
+        pending => [],
+        log => [],
+        lines => 0,
+        turns => 0,
+        cost => 0,
+        spent => 0,
+        usage => undefined,
+        restarts => 0,
+        since => erlang:monotonic_time(second)
+    }),
+    case maps:get(prompt, Opts, ~"") of
+        ~"" -> {ok, idle, Data};
+        Prompt -> {ok, working, prompt(Prompt, Data)}
+    end.
+
+handle_event(enter, _Old, _State, Data) ->
+    notify(Data),
+    {keep_state, Data#{since := erlang:monotonic_time(second)}};
+handle_event(info, {Port, {data, {noeol, Chunk}}}, _State, #{port := Port} = Data) ->
+    #{buffer := Buffer} = Data,
+    {keep_state, Data#{buffer := [Buffer, Chunk]}};
+handle_event(info, {Port, {data, {eol, Chunk}}}, State, #{port := Port} = Data) ->
+    #{buffer := Buffer} = Data,
+    Line = iolist_to_binary([Buffer, Chunk]),
+    notify(Data),
+    event(shikisha_proto:decode(Line), State, Data#{buffer := []});
+handle_event(info, {Port, {exit_status, Status}}, _State, #{port := Port} = Data) ->
+    exited(Status, Data);
+handle_event(info, _Other, _State, _Data) ->
+    keep_state_and_data;
+handle_event({call, From}, info, State, Data) ->
+    {keep_state_and_data, [{reply, From, info(State, Data)}]};
+handle_event({call, From}, log, _State, #{log := Log}) ->
+    {keep_state_and_data, [{reply, From, lists:reverse(Log)}]};
+handle_event({call, From}, _Request, exited, _Data) ->
+    {keep_state_and_data, [{reply, From, {error, exited}}]};
+handle_event({call, From}, {send, Text}, State, Data) ->
+    case {shikisha_proto:valid(Text), State} of
+        {false, _} -> {keep_state_and_data, [{reply, From, {error, invalid_text}}]};
+        {true, idle} -> {next_state, working, prompt(Text, Data), [{reply, From, ok}]};
+        {true, _} -> {keep_state, prompt(Text, Data), [{reply, From, ok}]}
+    end;
+handle_event({call, From}, allow, awaiting_permission, #{pending := [Request | _]} = Data) ->
+    write(shikisha_proto:allow(Request), Data),
+    answered({[green], ~"  ⎿ allowed"}, From, Data);
+handle_event(
+    {call, From}, {deny, Message}, awaiting_permission, #{pending := [Request | _]} = Data
+) ->
+    case shikisha_proto:valid(Message) of
+        true ->
+            write(shikisha_proto:deny(Request, Message), Data),
+            answered({[red], ~"  ⎿ denied"}, From, Data);
+        false ->
+            {keep_state_and_data, [{reply, From, {error, invalid_text}}]}
+    end;
+handle_event({call, From}, {mode, Mode}, _State, Data) ->
+    case lists:member(Mode, shikisha_proto:modes()) of
+        true ->
+            write(shikisha_proto:mode(request_id(), Mode), Data),
+            {keep_state, Data#{wanted := Mode}, [{reply, From, ok}]};
+        false ->
+            {keep_state_and_data, [{reply, From, {error, invalid_mode}}]}
+    end;
+handle_event({call, From}, interrupt, State, Data) when State =/= idle ->
+    write(shikisha_proto:interrupt(request_id()), Data),
+    {keep_state_and_data, [{reply, From, ok}]};
+handle_event({call, From}, interrupt, idle, _Data) ->
+    {keep_state_and_data, [{reply, From, {error, idle}}]};
+handle_event({call, From}, _Request, _State, _Data) ->
+    {keep_state_and_data, [{reply, From, {error, nothing_pending}}]}.
+
+terminate(_Reason, _State, #{port := Port, os_pid := OsPid}) when is_port(Port) ->
+    try
+        port_close(Port)
+    catch
+        error:badarg -> ok
+    end,
+    kill(OsPid);
+terminate(_Reason, _State, _Data) ->
+    ok.
+
+kill(OsPid) when is_integer(OsPid) ->
+    _ = os:cmd("kill " ++ integer_to_list(OsPid)),
+    ok;
+kill(undefined) ->
+    ok.
+
+event({init, Session, Model, Mode}, _State, Data) ->
+    {keep_state, moded(Mode, Data#{session_id := Session, model := Model})};
+event({mode, Mode}, _State, Data) ->
+    {keep_state, moded(Mode, Data)};
+event({log, Lines}, _State, Data) ->
+    {keep_state, add(Lines, Data)};
+event({permission, #{tool := Tool, summary := Summary} = Request, Detail}, _State, Data) ->
+    #{pending := Pending} = Data,
+    Line = [{[bold, yellow], ~"? permission: "}, {[bold], Tool}, {[], <<" ", Summary/binary>>}],
+    Noted = add([Line], Data#{pending := Pending ++ [Request]}),
+    {next_state, awaiting_permission, add(Detail, Noted)};
+event({cancel, Id}, State, #{pending := Pending} = Data) ->
+    case {State, [Request || #{id := Other} = Request <- Pending, Other =/= Id]} of
+        {awaiting_permission, []} -> {next_state, working, Data#{pending := []}};
+        {_, Rest} -> {keep_state, Data#{pending := Rest}}
+    end;
+event({result, Result}, _State, #{turns := Turns, spent := Spent} = Data) ->
+    #{ok := Ok, cost := Cost, turns := Ran, queued := Queued, reason := Reason} = Result,
+    Line =
+        case Ok of
+            true -> {[green], ~"✓ done"};
+            false -> {[red], <<"✗ "/utf8, Reason/binary>>}
+        end,
+    Next =
+        case Queued of
+            0 -> idle;
+            _ -> working
+        end,
+    {next_state, Next,
+        note([Line], Data#{
+            turns := Turns + Ran,
+            cost := Spent + Cost,
+            restarts := 0,
+            pending := []
+        })};
+event({usage, Used}, _State, Data) ->
+    {keep_state, Data#{usage := Used}};
+event({noise, Line}, _State, Data) ->
+    {keep_state, note([{[yellow], <<"! ", Line/binary>>}], Data)};
+event(ignore, _State, _Data) ->
+    keep_state_and_data.
+
+%% The mode shown is the one the CLI reports, which also changes without the
+%% operator, for instance when a plan is accepted.
+moded(Mode, #{mode := Mode} = Data) -> Data;
+moded(~"", Data) -> Data;
+moded(Mode, #{mode := ~""} = Data) -> Data#{mode := Mode};
+moded(Mode, Data) -> note([{[yellow], <<"· mode "/utf8, Mode/binary>>}], Data#{mode := Mode}).
+
+request_id() ->
+    integer_to_binary(erlang:unique_integer([positive])).
+
+answered(Line, From, #{pending := [_ | Rest]} = Data) ->
+    Next =
+        case Rest of
+            [] -> working;
+            _ -> awaiting_permission
+        end,
+    {next_state, Next, note([Line], Data#{pending := Rest}), [{reply, From, ok}]}.
+
+exited(Status, #{session_id := Session, restarts := Restarts, id := Id} = Data) when
+    Status =/= 0, is_binary(Session), Restarts < ?MAX_RESTARTS
+->
+    ?LOG_WARNING(#{msg => session_resumed, id => Id, status => Status, restarts => Restarts + 1}),
+    Line = iolist_to_binary(io_lib:format("! claude exited with status ~b, resumed", [Status])),
+    #{cost := Cost} = Data,
+    Resumed = open(Data#{restarts := Restarts + 1, pending := [], spent := Cost}),
+    {next_state, idle, note([{[yellow], Line}], Resumed)};
+exited(Status, #{id := Id} = Data) ->
+    ?LOG_NOTICE(#{msg => session_exited, id => Id, status => Status}),
+    Line = iolist_to_binary(io_lib:format("! claude exited with status ~b", [Status])),
+    Closed = Data#{port := undefined, os_pid := undefined, pending := []},
+    {next_state, exited, note([{[red], Line}], Closed)}.
+
+open(#{cwd := Cwd, command := [Executable | Fixed]} = Data) ->
+    Port = open_port({spawn_executable, Executable}, [
+        {args, Fixed ++ ?FLAGS ++ args(Data)},
+        {cd, Cwd},
+        {line, ?LINE_BYTES},
+        binary,
+        exit_status,
+        stderr_to_stdout,
+        hide
+    ]),
+    OsPid =
+        case erlang:port_info(Port, os_pid) of
+            {os_pid, Pid} -> Pid;
+            undefined -> undefined
+        end,
+    Data#{port := Port, os_pid := OsPid, buffer := []}.
+
+args(#{session_id := Session, args := Args} = Data) when is_binary(Session) ->
+    ["--resume", binary_to_list(Session) | wanted(Data) ++ Args];
+args(#{model := ~"", args := Args} = Data) ->
+    wanted(Data) ++ Args;
+args(#{model := Model, args := Args} = Data) ->
+    ["--model", binary_to_list(Model) | wanted(Data) ++ Args].
+
+wanted(#{wanted := undefined}) -> [];
+wanted(#{wanted := Mode}) -> ["--permission-mode", binary_to_list(Mode)].
+
+prompt(Text, #{title := Title} = Data) ->
+    write(shikisha_proto:user(Text), Data),
+    [First | _] = Lines = binary:split(Text, ~"\n", [global]),
+    Titled =
+        case Title of
+            ~"" -> Data#{title := First};
+            _ -> Data
+        end,
+    add([[{[bold, cyan], ~"> "}, {[bold], Line}] || Line <- Lines], Titled).
+
+write(Json, #{port := Port}) ->
+    try
+        true = port_command(Port, Json),
+        ok
+    catch
+        error:badarg -> ok
+    end.
+
+note(Spans, Data) ->
+    add([[Span] || Span <- Spans], Data).
+
+add(Lines, #{log := Log, lines := Count} = Data) ->
+    notify(Data),
+    Added = lists:reverse(Lines, Log),
+    case Count + length(Lines) of
+        Total when Total > 2 * ?LOG_KEEP ->
+            Data#{log := lists:sublist(Added, ?LOG_KEEP), lines := ?LOG_KEEP};
+        Total ->
+            Data#{log := Added, lines := Total}
+    end.
+
+notify(#{id := Id}) ->
+    _ = [Watcher ! {shikisha, Id, changed} || Watcher <- pg:get_members(shikisha, watchers)],
+    ok.
+
+info(State, Data) ->
+    Shown = maps:with(
+        [
+            id,
+            since,
+            cwd,
+            model,
+            mode,
+            title,
+            session_id,
+            os_pid,
+            pending,
+            turns,
+            cost,
+            usage,
+            restarts
+        ],
+        Data
+    ),
+    Shown#{state => State}.

@@ -1,0 +1,148 @@
+# shikisha
+
+指揮者, conductor. Supervised Claude Code sessions with a terminal console.
+
+Each session is one OTP process that owns one `claude` CLI process over a
+port. The sessions live in a background daemon. The console attaches to it,
+lists every session, shows which ones wait on you, and lets you answer
+permission prompts, send messages, interrupt and close them. Detaching leaves
+the sessions running.
+
+Status: spike. It works against Claude Code 2.1; the stream format it reads is
+the CLI's `stream-json`, which can change between CLI versions.
+
+## Run
+
+Needs Erlang/OTP 28 or later, rebar3 and the `claude` CLI on the PATH.
+
+```sh
+rebar3 escriptize
+_build/default/bin/shikisha
+```
+
+| Command | Action |
+| --- | --- |
+| `shikisha` | attach the console, starting the daemon if none is running |
+| `shikisha stop` | close every session and stop the daemon |
+| `shikisha daemon` | run the daemon in the foreground |
+
+| Key | Action |
+| --- | --- |
+| `n` | new session: directory, then an optional first prompt |
+| `i` or `enter` | send a message to the selected session |
+| `a` / `d` | allow or deny the oldest permission request |
+| `D` | deny and tell the session why |
+| `m` | switch the permission mode: ask, edits, auto, plan |
+| `c` | interrupt the running turn |
+| `x` | close the session and kill its `claude` process |
+| `tab` | jump to the next session that waits on you |
+| `up` `down` `j` `k` | select |
+| `pgup` `pgdn` | scroll the log |
+| `q` | detach, the sessions keep running |
+
+While you type, `alt+enter` adds a line and a paste keeps its line breaks. A
+paste is only ever text: outside an input line it is ignored, so pasted
+characters cannot allow a request or close a session. The terminal bell rings
+when a session stops working or asks about a tool call.
+
+The log is coloured by what a line is: your prompts, tool calls, results,
+errors, permission requests and the end of a turn. It renders the markdown in
+assistant messages: headings, bold, italic, strikethrough, inline code, links,
+lists, quotes, rules and fenced code blocks. A code block with a language is
+syntax highlighted (Erlang, Elixir, shell, Python, Ruby, JavaScript and
+TypeScript, Go, Rust, the C family, Lua, SQL, JSON, YAML, TOML, HCL,
+Dockerfile and diffs); the highlighter knows comments, strings, numbers and
+keywords, not grammar. Tables are shown as written.
+
+## Permission modes
+
+Every session has a permission mode, shown in the list. It is the CLI's own
+`--permission-mode`:
+
+| Shown | Mode | The CLI then |
+| --- | --- | --- |
+| `ask` | `default` | asks you about every tool call your settings do not allow |
+| `edits` | `acceptEdits` | accepts file edits, asks about the rest |
+| `auto` | `auto` | decides by itself what is safe and asks about what is not |
+| `plan` | `plan` | plans without changing anything |
+
+A session starts in the mode your Claude Code settings give it. Press `tab` at
+the prompt of a new session to pick another one, or `m` on a running session
+to switch. The list shows what the CLI reports, so it also follows a change
+the session makes itself, such as leaving plan mode. shikisha never sets
+`bypassPermissions` or `dontAsk`, from the console or over the socket.
+
+From `rebar3 shell` the same operations are functions in `shikisha`:
+`start_session/1`, `sessions/0`, `send/2`, `allow/1`, `deny/1`, `deny/2`,
+`mode/2`, `interrupt/1`, `log/1`, `styled/1`, `stop_session/1`, `watch/0`. `log/1` returns plain text
+lines, `styled/1` the same lines as `{Styles, Text}` spans.
+
+## Daemon
+
+The first `shikisha` starts the daemon detached from the terminal. Sessions
+keep running after `q` and after the terminal closes. Any number of consoles
+can attach at the same time and see the same sessions.
+
+- The daemon exits by itself when the last console detaches and no session is
+  left. `shikisha stop` closes the sessions and stops it at once.
+- Console and daemon talk over a unix socket at
+  `~/.cache/shikisha/run/sock`, in a directory only you can enter.
+  `SHIKISHA_SOCKET` picks another path, at most 100 bytes long. Whoever can
+  open the socket can drive your sessions, so its directory has to be mode
+  700; console and daemon refuse anything more open.
+- The daemon keeps the environment and the `SHIKISHA_CLAUDE` setting of the
+  console that started it. Run `shikisha stop` to pick up a change.
+- A console and a daemon from different builds refuse to talk. Run
+  `shikisha stop` and start again.
+- The daemon logs to `~/.cache/shikisha/log/shikisha.log`.
+
+## What a session does
+
+- States: `working`, `awaiting_permission`, `idle` (your turn), `exited`.
+- A permission prompt from the CLI parks the session until you answer it.
+  The prompt shows the first line of the command, at most 200 characters. A
+  trailing `…` means there is more that is not shown.
+- If `claude` dies with a non-zero status the session starts it again with
+  `--resume`, up to three times in a row, and keeps its log and the
+  permission mode you picked.
+- Closing a session closes the port and sends SIGTERM, so `claude` stops the
+  commands it started.
+
+## Admission
+
+A new session is refused when `max_sessions` are live or when less than
+`min_free_mb` of memory is available. Every `claude` process is a Node process
+of a few hundred MB; the limits exist so a burst of sessions cannot freeze the
+machine.
+
+```erlang
+{shikisha, [
+    {claude_cmd, ["claude"]},
+    {max_sessions, 4},
+    {min_free_mb, 1500}
+]}
+```
+
+`SHIKISHA_CLAUDE` overrides `claude_cmd` for the daemon.
+
+## Privacy
+
+Sessions run your own `claude` with your own login and settings. shikisha
+stores nothing but an operational log (session ids and exit statuses, no
+conversation content) in the user log directory, which only you can read. When
+a process crashes, the log records where and why, not what the session said.
+
+## Tests
+
+```sh
+rebar3 eunit
+rebar3 ct
+SHIKISHA_LIVE=1 rebar3 ct --suite=test/shikisha_live_SUITE
+```
+
+`rebar3 ct` runs against a fake `claude`. The live suite runs six short
+prompts through the real CLI and uses your account.
+
+## Licence
+
+Apache-2.0.

@@ -1,0 +1,391 @@
+-module(shikisha_daemon_SUITE).
+
+-include_lib("stdlib/include/assert.hrl").
+-include_lib("kernel/include/file.hrl").
+
+-export([all/0, init_per_suite/1, end_per_suite/1, init_per_testcase/2, end_per_testcase/2]).
+-export([
+    attach/1,
+    events/1,
+    detach_keeps_sessions/1,
+    two_consoles/1,
+    mode/1,
+    private_socket/1,
+    idle_exit/1,
+    never_attached/1,
+    shutdown/1,
+    version/1,
+    bad_requests/1,
+    stale_socket/1,
+    not_a_socket/1,
+    shared_directory/1,
+    daemon/1
+]).
+
+all() ->
+    [
+        attach,
+        events,
+        detach_keeps_sessions,
+        two_consoles,
+        mode,
+        private_socket,
+        idle_exit,
+        never_attached,
+        shutdown,
+        version,
+        bad_requests,
+        stale_socket,
+        not_a_socket,
+        shared_directory,
+        daemon
+    ].
+
+init_per_suite(Config) ->
+    Tests = filename:dirname(filename:dirname(config(data_dir, Config))),
+    Fake = filename:join([Tests, "shikisha_SUITE_data", "fake_claude"]),
+    _ = application:load(shikisha),
+    ok = application:set_env(shikisha, claude_cmd, ["escript", Fake]),
+    ok = application:set_env(shikisha, min_free_mb, 0),
+    [{fake, Fake} | Config].
+
+end_per_suite(_Config) ->
+    application:unload(shikisha).
+
+init_per_testcase(_Case, Config) ->
+    Dir = temp_dir(),
+    Path = filename:join([Dir, "run", "sock"]),
+    ok = application:set_env(shikisha, socket, Path),
+    {ok, _} = application:ensure_all_started(shikisha),
+    [{dir, Dir}, {socket, Path} | Config].
+
+end_per_testcase(_Case, Config) ->
+    _ = application:stop(shikisha),
+    ok = application:unset_env(shikisha, socket),
+    file:del_dir_r(config(dir, Config)).
+
+attach(Config) ->
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    ?assertEqual([], call(Client, sessions)),
+    {ok, Id} = call(Client, {start, #{cwd => dir(Config), prompt => ~"hi"}}),
+    #{title := ~"hi", turns := 1} = state(Client, Id, idle),
+    ?assertEqual(
+        [
+            [{[bold, cyan], ~"> "}, {[bold], ~"hi"}],
+            [{[], ~"echo: hi"}],
+            [{[green], ~"✓ done"}]
+        ],
+        call(Client, {log, Id})
+    ),
+    #{sessions := [#{id := Id, since := Since}], now := Now, free_mb := Free} =
+        call(Client, status),
+    ?assert(Now >= Since),
+    ?assert(Free =:= undefined orelse is_integer(Free)),
+    ok = call(Client, {send, Id, ~"again"}),
+    until(fun() -> maps:get(turns, info(Client, Id)) =:= 2 end),
+    ok = call(Client, {close, Id}),
+    until(fun() -> call(Client, sessions) =:= [] end),
+    ?assertEqual({error, not_found}, call(Client, {log, Id})).
+
+events(Config) ->
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    ok = shikisha_client:watch(Client),
+    {ok, Id} = call(Client, {start, #{cwd => dir(Config), prompt => ~"hi"}}),
+    ok = event(Id, changed),
+    _ = state(Client, Id, idle),
+    ok = call(Client, {close, Id}),
+    ok = event(Id, gone).
+
+detach_keeps_sessions(Config) ->
+    {ok, First} = shikisha_client:attach(path(Config)),
+    {ok, Id} = call(First, {start, #{cwd => dir(Config), prompt => ~"slow"}}),
+    #{os_pid := OsPid} = state(First, Id, working),
+    ok = shikisha_client:close(First),
+    {ok, Second} = shikisha_client:attach(path(Config)),
+    #{state := working, os_pid := OsPid} = info(Second, Id),
+    ?assert(alive(OsPid)),
+    ok = call(Second, {interrupt, Id}),
+    _ = state(Second, Id, idle),
+    [[{[bold, cyan], ~"> "}, {[bold], ~"slow"}] | _] = call(Second, {log, Id}).
+
+two_consoles(Config) ->
+    {ok, One} = shikisha_client:attach(path(Config)),
+    {ok, Two} = shikisha_client:attach(path(Config)),
+    Watcher = self(),
+    Other = spawn_link(fun() ->
+        ok = shikisha_client:watch(Two),
+        Watcher ! watching,
+        receive
+            {shikisha, Id, changed} -> Watcher ! {seen, Id}
+        end
+    end),
+    receive
+        watching -> ok
+    end,
+    {ok, Id} = call(One, {start, #{cwd => dir(Config), prompt => ~"perm"}}),
+    receive
+        {seen, Id} -> ok
+    after 5000 -> ct:fail({no_event, Other})
+    end,
+    #{pending := [#{tool := ~"Bash"}]} = state(Two, Id, awaiting_permission),
+    ok = call(Two, {allow, Id}),
+    #{pending := []} = state(One, Id, idle).
+
+mode(Config) ->
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    {ok, Id} = call(
+        Client, {start, #{cwd => dir(Config), prompt => ~"perm", mode => ~"plan"}}
+    ),
+    #{mode := ~"plan"} = state(Client, Id, awaiting_permission),
+    ok = call(Client, {mode, Id, ~"auto"}),
+    until(fun() -> maps:get(mode, info(Client, Id)) =:= ~"auto" end),
+    ?assertEqual({error, invalid_mode}, call(Client, {mode, Id, ~"dontAsk"})),
+    ?assertEqual(
+        {error, invalid_mode},
+        call(Client, {start, #{cwd => dir(Config), mode => ~"bypassPermissions"}})
+    ),
+    ok = call(Client, {deny, Id, ~"not like this"}),
+    #{mode := ~"auto"} = state(Client, Id, idle),
+    Log = [
+        iolist_to_binary([Text || {_, Text} <- Line])
+     || Line <- call(Client, {log, Id})
+    ],
+    ?assert(lists:member(~"denied: not like this", Log)),
+    ?assert(lists:member(~"· mode auto", Log)).
+
+private_socket(Config) ->
+    Path = path(Config),
+    ?assertEqual(8#600, access(Path)),
+    ?assertEqual(8#700, access(filename:dirname(Path))).
+
+idle_exit(Config) ->
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    {ok, Id} = call(Client, {start, #{cwd => dir(Config)}}),
+    ok = call(Client, {close, Id}),
+    until(fun() -> call(Client, sessions) =:= [] end),
+    ok = shikisha_client:close(Client),
+    ok = shikisha_server:wait(),
+    ?assertNot(exists(path(Config))),
+    ?assertEqual({error, enoent}, shikisha_client:attach(path(Config))).
+
+never_attached(Config) ->
+    {ok, Probe} = shikisha_client:connect(path(Config)),
+    ok = shikisha_client:close(Probe),
+    {ok, Console} = shikisha_client:attach(path(Config)),
+    shikisha_server ! idle,
+    _ = sys:get_state(shikisha_server),
+    ?assert(exists(path(Config))),
+    ?assertEqual([], call(Console, sessions)),
+    ok = application:stop(shikisha),
+    {ok, _} = application:ensure_all_started(shikisha),
+    ?assert(exists(path(Config))),
+    shikisha_server ! idle,
+    ok = shikisha_server:wait(),
+    ?assertNot(exists(path(Config))).
+
+shutdown(Config) ->
+    {ok, Console} = shikisha_client:attach(path(Config)),
+    {ok, Id} = call(Console, {start, #{cwd => dir(Config), prompt => ~"slow"}}),
+    #{os_pid := OsPid} = state(Console, Id, working),
+    {ok, Stopper} = shikisha_client:connect(path(Config)),
+    ok = call(Stopper, shutdown),
+    ok = shikisha_server:wait(),
+    until(fun() -> not alive(OsPid) end),
+    ?assertEqual([], shikisha:sessions()),
+    ?assertNot(exists(path(Config))),
+    ?assertEqual({error, stopping}, shikisha_server:attach()).
+
+version(Config) ->
+    {ok, Old} = shikisha_client:connect(path(Config)),
+    Mine = shikisha_conn:version(),
+    ?assertEqual({error, {version, Mine}}, call(Old, {hello, Mine + 1})),
+    ok = shikisha_client:close(Old),
+    {ok, _} = shikisha_client:attach(path(Config)).
+
+bad_requests(Config) ->
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    Bad = [
+        nonsense,
+        {start, nope},
+        {send, ~"1", ~"hi"},
+        {log, all},
+        {allow, []},
+        {mode, ~"1", ~"auto"},
+        {deny, one, ~"no"}
+    ],
+    _ = [
+        ?assertEqual({error, unsupported}, call(Client, Request))
+     || Request <- Bad
+    ],
+    {ok, Socket} = gen_tcp:connect({local, path(Config)}, 0, [binary, {packet, 4}, {active, false}]),
+    ok = gen_tcp:send(Socket, ~"not a term"),
+    ?assertEqual({reply, {error, unsupported}}, reply(Socket)),
+    ok = gen_tcp:send(Socket, <<131, 100, 0, 22, "shikisha_no_such_atom_">>),
+    ?assertEqual({reply, {error, unsupported}}, reply(Socket)),
+    ok = gen_tcp:send(Socket, term_to_binary(lists:duplicate(1000, a), [compressed])),
+    ?assertEqual({reply, {error, unsupported}}, reply(Socket)),
+    Invalid = [
+        {start, #{cwd => dir(Config), model => fake}},
+        {start, #{cwd => dir(Config), model => <<255>>}},
+        {start, #{cwd => dir(Config), prompt => <<"hi", 255>>}}
+    ],
+    _ = [
+        ?assertEqual({error, invalid_text}, call(Client, Request))
+     || Request <- Invalid
+    ],
+    ?assertEqual([], call(Client, sessions)),
+    {ok, Id} = call(
+        Client, {start, #{cwd => dir(Config), args => ["--resume", "smuggled"]}}
+    ),
+    ?assertEqual({error, invalid_text}, call(Client, {send, Id, <<255>>})),
+    ?assertEqual({error, invalid_text}, call(Client, {send, Id, 2})),
+    ok = call(Client, {send, Id, ~"hi"}),
+    #{session_id := ~"fake-1"} = state(Client, Id, idle).
+
+stale_socket(Config) ->
+    Path = path(Config),
+    ok = application:stop(shikisha),
+    {Pid, Ref} = spawn_monitor(fun() ->
+        {ok, _} = gen_tcp:listen(0, [{ifaddr, {local, Path}}]),
+        exit(kill)
+    end),
+    receive
+        {'DOWN', Ref, process, Pid, _} -> ok
+    end,
+    ?assert(exists(Path)),
+    {ok, _} = application:ensure_all_started(shikisha),
+    {ok, Client} = shikisha_client:attach(Path),
+    ?assertEqual([], call(Client, sessions)).
+
+not_a_socket(Config) ->
+    Path = path(Config),
+    ok = application:stop(shikisha),
+    ok = file:write_file(Path, ~"notes"),
+    ?assertMatch({error, _}, application:ensure_all_started(shikisha)),
+    ?assertEqual({ok, ~"notes"}, file:read_file(Path)).
+
+shared_directory(Config) ->
+    Path = path(Config),
+    Dir = filename:dirname(Path),
+    ok = application:stop(shikisha),
+    ok = file:change_mode(Dir, 8#755),
+    ?assertEqual({error, {shared_directory, Dir}}, shikisha_client:attach(Path)),
+    ?assertMatch({error, _}, application:ensure_all_started(shikisha)),
+    ?assertNot(exists(Path)).
+
+daemon(Config) ->
+    ok = application:stop(shikisha),
+    Dir = config(dir, Config),
+    Path = Dir ++ "/daemon.sock",
+    Env = [
+        {"SHIKISHA_SOCKET", Path},
+        {"SHIKISHA_CLAUDE", "escript " ++ config(fake, Config)},
+        {"XDG_CACHE_HOME", Dir}
+    ],
+    Node = fun() ->
+        {ok, Peer, _} = peer:start(#{
+            connection => standard_io,
+            env => Env,
+            args => ["-pa", ebin()]
+        }),
+        ok = peer:call(Peer, application, set_env, [shikisha, min_free_mb, 0, [{persistent, true}]]),
+        ok = peer:cast(Peer, shikisha, main, [["daemon"]]),
+        {Peer, monitor(process, Peer)}
+    end,
+    {_, First} = Node(),
+    until(fun() -> exists(Path) end),
+    {ok, Console} = shikisha_client:attach(Path),
+    {ok, Id} = call(Console, {start, #{cwd => dir(Config), prompt => ~"slow"}}),
+    #{os_pid := OsPid} = state(Console, Id, working),
+    ok = shikisha_client:close(Console),
+
+    {_, Second} = Node(),
+    receive
+        {'DOWN', Second, process, _, _} -> ok
+    after 10000 -> ct:fail(second_daemon_stayed)
+    end,
+
+    {ok, Again} = shikisha_client:attach(Path),
+    #{state := working, os_pid := OsPid} = info(Again, Id),
+    {ok, Stopper} = shikisha_client:connect(Path),
+    _ = call(Stopper, shutdown),
+    receive
+        {'DOWN', First, process, _, _} -> ok
+    after 10000 -> ct:fail(daemon_stayed)
+    end,
+    until(fun() -> not alive(OsPid) end),
+    ?assertNot(exists(Path)).
+
+%% Without specs these come back untyped, which is what a test wants: it
+%% matches on the one shape it expects, or sends a request the spec forbids.
+call(Client, Request) ->
+    shikisha_client:call(Client, Request).
+
+config(Key, Config) ->
+    proplists:get_value(Key, Config).
+
+temp_dir() ->
+    string:trim(os:cmd("mktemp -d /tmp/shikisha-ct.XXXXXX")).
+
+%% Not code:which/1: under cover that is the atom cover_compiled.
+ebin() ->
+    case code:lib_dir(shikisha) of
+        Lib when is_list(Lib) -> filename:join(Lib, "ebin")
+    end.
+
+access(Path) ->
+    {ok, #file_info{mode = Mode}} = file:read_file_info(Path),
+    true = is_integer(Mode),
+    Mode band 8#777.
+
+reply(Socket) ->
+    case gen_tcp:recv(Socket, 0, 5000) of
+        {ok, Frame} when is_binary(Frame) -> binary_to_term(Frame)
+    end.
+
+path(Config) ->
+    config(socket, Config).
+
+dir(Config) ->
+    unicode:characters_to_binary(config(dir, Config)).
+
+info(Client, Id) ->
+    [Info] = [
+        Info
+     || #{id := Other} = Info <- call(Client, sessions), Other =:= Id
+    ],
+    Info.
+
+state(Client, Id, Wanted) ->
+    until(fun() -> maps:get(state, info(Client, Id)) =:= Wanted end),
+    info(Client, Id).
+
+event(Id, Wanted) ->
+    receive
+        {shikisha, Id, Wanted} -> ok;
+        {shikisha, Id, _Other} -> event(Id, Wanted)
+    after 5000 -> ct:fail({no_event, Wanted})
+    end.
+
+exists(Path) ->
+    file:read_link_info(Path) =/= {error, enoent}.
+
+alive(OsPid) ->
+    filelib:is_dir("/proc/" ++ integer_to_list(OsPid)).
+
+until(Check) ->
+    until(Check, 250).
+
+until(Check, Tries) ->
+    try Check() of
+        true -> ok;
+        false -> again(Check, Tries)
+    catch
+        _:_ -> again(Check, Tries)
+    end.
+
+again(_Check, 0) ->
+    ct:fail(timed_out);
+again(Check, Tries) ->
+    timer:sleep(20),
+    until(Check, Tries - 1).
