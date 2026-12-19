@@ -49,3 +49,13 @@ jobs:
     uses: Taure/erlang-ci/.github/workflows/release.yml@v2.5.0
     permissions:
       contents: write
+
+  # Attaches the built console to the release, when this push made one.
+  escript:
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    uses: ./.github/workflows/escript.yml
+    permissions:
+      contents: write
+    with:
+      tag: ${{ needs.release.outputs.tag }}
