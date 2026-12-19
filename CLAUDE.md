@@ -69,6 +69,9 @@ console is a client that attaches over a unix socket and can detach.
   Set `SHIKISHA_SOCKET` to a private path, as `/try` does.
 - `<<"…">>` with non-ASCII text truncates code points. Use `~"…"` or a
   `/utf8` segment.
+- ELP cannot parse a sigil string that ends in an escaped backslash, such as
+  `~"a\\"`, and reports syntax errors for the rest of the file. Build that
+  binary from parts: `<<"a", $\\>>`.
 
 ## Checks
 
