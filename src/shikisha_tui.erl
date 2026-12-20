@@ -106,8 +106,8 @@ render(#{ui := Ui, client := Client, seen := Seen} = State) ->
     #{selected := Selected} = Settled = shikisha_screen:settle(Ui, Sessions),
     View = Status#{log => log(Client, Selected)},
     Size = {dimension(io:columns(), 80), dimension(io:rows(), 24)},
-    #{bell := Rings} = Sought = shikisha_screen:seek(Settled, View, Size),
-    Bell = [?BELL || Rings andalso shikisha_screen:alert(Seen, Sessions)],
+    Sought = shikisha_screen:seek(Settled, View, Size),
+    Bell = [?BELL || shikisha_screen:rings(Sought, Seen, Sessions)],
     ok = io:put_chars([Bell, shikisha_screen:paint(shikisha_screen:frame(Sought, View, Size))]),
     State#{ui := Sought, seen := Sessions}.
 

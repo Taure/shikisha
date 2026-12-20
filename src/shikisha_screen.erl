@@ -1,10 +1,10 @@
 -module(shikisha_screen).
 
--export([new/2, keys/1, settle/2, seek/3, key/3, alert/2, frame/3, paint/1, reason/1]).
+-export([new/2, keys/1, settle/2, seek/3, key/3, alert/2, rings/3, frame/3, paint/1, reason/1]).
 
 -type id() :: shikisha_session:id().
 -type kind() :: message | reason | directory | search | {prompt, binary(), binary()}.
--type mode() :: normal | help | {view, non_neg_integer()} | {input, kind(), binary()}.
+-type mode() :: normal | help | {view, binary(), non_neg_integer()} | {input, kind(), binary()}.
 %% A search of the log. `at` counts matching lines from the newest one. `seek/3`
 %% fills in how many there are and which log line `at` is, and scrolls to it
 %% when `jump` is set.
@@ -13,7 +13,8 @@
     at := pos_integer(),
     count := non_neg_integer(),
     line := non_neg_integer() | undefined,
-    jump := boolean()
+    jump := boolean(),
+    old => non_neg_integer()
 }.
 -type ui() :: #{
     selected := id() | undefined,
@@ -23,7 +24,8 @@
     cwd := binary(),
     home := binary(),
     bell := boolean(),
-    find := find() | none
+    find := find() | none,
+    page := {binary(), pos_integer(), [line()]} | none
 }.
 -type key() ::
     up
@@ -77,6 +79,10 @@
 ).
 -define(PAGE, 10).
 -define(LINE_MAX, 2000).
+-define(SEARCH_MAX, 512).
+%% Thirty-two or more characters in a row that show as nothing: spaces of any
+%% kind, tabs, and the letters that are drawn blank.
+-define(BLANKS, ~B"[\p{Zs}\t\x{115F}\x{1160}\x{2800}\x{3164}\x{FFA0}]{32,}").
 -define(INPUT_MAX, 100000).
 -define(PASTE_START, "\e[200~").
 -define(PASTE_END, "\e[201~").
@@ -111,7 +117,8 @@ new(Cwd, Home) ->
         cwd => Cwd,
         home => Home,
         bell => true,
-        find => none
+        find => none,
+        page => none
     }.
 
 %% Returns the keys and what is left of a paste whose end has not been read
@@ -186,21 +193,26 @@ settle(#{selected := Selected} = Ui, Sessions) ->
         {false, []} -> viewing(chosen(undefined, Ui), Sessions)
     end.
 
-%% A request that was answered or withdrawn while it was read closes its view.
-viewing(#{mode := {view, _}} = Ui, Sessions) ->
+%% The view is of one request. When that one is answered or withdrawn the
+%% view closes, also when another request waits behind it: what `a` allows is
+%% what was read.
+viewing(#{mode := {view, Request, _}} = Ui, Sessions) ->
     case pending(Ui, Sessions) of
-        [] -> Ui#{mode := normal};
-        [_] -> Ui
+        [#{id := Request}] -> Ui;
+        _ -> Ui#{mode := normal, page := none, note := ~"the request you were reading is gone"}
     end;
 viewing(Ui, _Sessions) ->
-    Ui.
+    Ui#{page := none}.
 
-%% Another session is another log: a search starts over at its newest match.
+%% Another session is another log: a search starts over at its newest match,
+%% and a request that was being read is not this session's.
+chosen(Id, #{find := Find, mode := {view, _, _}} = Ui) ->
+    Ui#{selected := Id, scroll := 0, find := again(Find), mode := normal};
 chosen(Id, #{find := Find} = Ui) ->
     Ui#{selected := Id, scroll := 0, find := again(Find)}.
 
 again(none) -> none;
-again(Find) -> Find#{at := 1, jump := true}.
+again(Find) -> maps:remove(old, Find#{at := 1, jump := true}).
 
 pending(#{selected := Selected}, Sessions) ->
     [Request || #{id := Id, pending := [Request | _]} <- Sessions, Id =:= Selected].
@@ -208,10 +220,10 @@ pending(#{selected := Selected}, Sessions) ->
 %% What only the frame's size and the log can settle, before a frame is drawn:
 %% where a search stands and how far a request can be scrolled.
 -spec seek(ui(), view(), {pos_integer(), pos_integer()}) -> ui().
-seek(#{mode := {view, Scroll}} = Ui, #{sessions := Sessions}, {Cols, Rows}) ->
+seek(#{mode := {view, Request, Scroll}} = Ui, #{sessions := Sessions}, {Cols, Rows}) ->
     {_Room, Body} = layout(Sessions, Rows),
-    Have = length(top(request(Ui, Sessions), most(2, Cols), Scroll + Body, [])),
-    Ui#{mode := {view, least(Scroll, most(0, Have - Body))}};
+    Paged = paged(Ui, Sessions, most(2, Cols)),
+    Paged#{mode := {view, Request, least(Scroll, most(0, length(page(Paged)) - Body))}};
 seek(#{find := #{text := Text, at := At, jump := Jump} = Find} = Ui, View, {Cols, Rows}) ->
     #{sessions := Sessions, log := Log} = View,
     Newest = lists:reverse(Log),
@@ -219,20 +231,39 @@ seek(#{find := #{text := Text, at := At, jump := Jump} = Find} = Ui, View, {Cols
         [] ->
             Ui#{find := Find#{at := 1, count := 0, line := undefined, jump := false}};
         Hits ->
-            Now = most(1, least(length(Hits), At)),
+            Now = most(1, least(length(Hits), stood(Jump, At, Find, Hits, length(Log)))),
             Line = nth(Now, Hits),
             Found = Ui#{
-                find := Find#{at := Now, count := length(Hits), line := Line, jump := false}
+                find := Find#{
+                    at := Now,
+                    count := length(Hits),
+                    line := Line,
+                    jump := false,
+                    old => length(Log) - Line
+                }
             },
-            {_Room, Body} = layout(Sessions, Rows),
-            jump(Jump, below(lists:sublist(Newest, Line), most(2, Cols), 0), Body, Found)
+            case Jump of
+                true ->
+                    {_Room, Body} = layout(Sessions, Rows),
+                    Below = below(lists:sublist(Newest, Line), most(2, Cols), 0),
+                    Found#{scroll := most(0, Below - Body div 2)};
+                false ->
+                    Found
+            end
     end;
 seek(Ui, _View, _Size) ->
     Ui.
 
-%% Puts the match in the middle of the log, counted in rows from the bottom.
-jump(true, Below, Body, Ui) -> Ui#{scroll := most(0, Below - Body div 2)};
-jump(false, _Below, _Body, Ui) -> Ui.
+%% Where the search stands among the matches. A line that arrives moves every
+%% match one further from the newest, so between two steps of the operator the
+%% match is found again by how far it is from the oldest line.
+stood(false, At, #{old := Old}, Hits, Length) ->
+    case [Rank || {Rank, Hit} <- lists:enumerate(Hits), Length - Hit =:= Old] of
+        [Rank] -> Rank;
+        _ -> At
+    end;
+stood(_Jump, At, _Find, _Hits, _Length) ->
+    At.
 
 %% lists:nth/2 is typed for any term; this keeps an index an integer.
 -spec nth(pos_integer(), [non_neg_integer()]) -> non_neg_integer().
@@ -240,7 +271,7 @@ nth(1, [Hit | _]) -> Hit;
 nth(Nth, [_ | Hits]) -> nth(Nth - 1, Hits).
 
 hits([Line | Older], Pattern, Index) ->
-    case hit(shown(Line), Pattern) of
+    case hit(searched(Line), Pattern) of
         true -> [Index | hits(Older, Pattern, Index + 1)];
         false -> hits(Older, Pattern, Index + 1)
     end;
@@ -249,6 +280,15 @@ hits([], _Pattern, _Index) ->
 
 hit(Line, Pattern) ->
     re:run(text(Line), Pattern, [{capture, none}]) =:= match.
+
+%% A line as it is searched. Cutting and cleaning a line costs far more than
+%% matching it, and what can be typed matches the same before and after, so
+%% only a line long enough to be cut on screen is cut here.
+searched(Line) ->
+    case iolist_size([Text || {_, Text} <- Line]) =< ?LINE_MAX of
+        true -> Line;
+        false -> shown(Line)
+    end.
 
 below([Line | Lines], Cols, Rows) ->
     below(Lines, Cols, Rows + length(wrap(shown(Line), Cols)));
@@ -267,8 +307,11 @@ key(Key, #{mode := normal} = Ui, Sessions) ->
     normal(Key, Ui#{note := ~""}, Sessions);
 key(_Key, #{mode := help} = Ui, _Sessions) ->
     {Ui#{mode := normal}, []};
-key(Key, #{mode := {view, Scroll}} = Ui, _Sessions) ->
-    view(Key, Scroll, Ui#{note := ~""});
+key(Key, #{mode := {view, Request, Scroll}} = Ui, Sessions) ->
+    case pending(Ui, Sessions) of
+        [#{id := Request}] -> view(Key, Request, Scroll, Ui#{note := ~""});
+        _ -> {Ui#{mode := normal, note := ~"that request changed, read it again"}, []}
+    end;
 key(Key, #{mode := {input, Kind, Text}} = Ui, _Sessions) ->
     input(Key, Kind, Text, Ui).
 
@@ -316,8 +359,8 @@ normal({char, $D}, Ui, _Sessions) ->
     {Ui#{mode := {input, reason, ~""}}, []};
 normal({char, $v}, Ui, Sessions) ->
     case pending(Ui, Sessions) of
-        [_] -> {Ui#{mode := {view, 0}}, []};
-        [] -> {Ui#{note := reason(nothing_pending)}, []}
+        [#{id := Request}] when is_binary(Request) -> {Ui#{mode := {view, Request, 0}}, []};
+        _ -> {Ui#{note := reason(nothing_pending)}, []}
     end;
 normal({char, $m}, #{selected := Id} = Ui, Sessions) ->
     {Ui, [{mode, Id, next(Mode)} || #{id := Other, mode := Mode} <- Sessions, Other =:= Id]};
@@ -341,25 +384,25 @@ match(Step, #{find := #{at := At} = Find} = Ui) ->
 
 %% The whole of a permission request. It is answered from here as well, so
 %% reading it to the end is not a detour.
-view(Key, Scroll, Ui) when Key =:= up; Key =:= {char, $k} ->
-    {Ui#{mode := {view, most(0, Scroll - 1)}}, []};
-view(Key, Scroll, Ui) when Key =:= down; Key =:= {char, $j} ->
-    {Ui#{mode := {view, Scroll + 1}}, []};
-view(page_up, Scroll, Ui) ->
-    {Ui#{mode := {view, most(0, Scroll - ?PAGE)}}, []};
-view(page_down, Scroll, Ui) ->
-    {Ui#{mode := {view, Scroll + ?PAGE}}, []};
-view({char, $a}, _Scroll, #{selected := Id} = Ui) when is_integer(Id) ->
+view(Key, Request, Scroll, Ui) when Key =:= up; Key =:= {char, $k} ->
+    {Ui#{mode := {view, Request, most(0, Scroll - 1)}}, []};
+view(Key, Request, Scroll, Ui) when Key =:= down; Key =:= {char, $j} ->
+    {Ui#{mode := {view, Request, Scroll + 1}}, []};
+view(page_up, Request, Scroll, Ui) ->
+    {Ui#{mode := {view, Request, most(0, Scroll - ?PAGE)}}, []};
+view(page_down, Request, Scroll, Ui) ->
+    {Ui#{mode := {view, Request, Scroll + ?PAGE}}, []};
+view({char, $a}, _Request, _Scroll, #{selected := Id} = Ui) when is_integer(Id) ->
     {Ui#{mode := normal}, [{allow, Id}]};
-view({char, $d}, _Scroll, #{selected := Id} = Ui) when is_integer(Id) ->
+view({char, $d}, _Request, _Scroll, #{selected := Id} = Ui) when is_integer(Id) ->
     {Ui#{mode := normal}, [{deny, Id}]};
-view({char, $D}, _Scroll, Ui) ->
+view({char, $D}, _Request, _Scroll, Ui) ->
     {Ui#{mode := {input, reason, ~""}}, []};
-view(Key, _Scroll, Ui) when
+view(Key, _Request, _Scroll, Ui) when
     Key =:= esc; Key =:= stop; Key =:= enter; Key =:= {char, $v}; Key =:= {char, $q}
 ->
     {Ui#{mode := normal}, []};
-view(_Key, _Scroll, Ui) ->
+view(_Key, _Request, _Scroll, Ui) ->
     {Ui, []}.
 
 input({char, Char}, Kind, Text, Ui) ->
@@ -394,6 +437,8 @@ submit(reason, Text, #{selected := Id} = Ui) ->
     {Ui, [{deny, Id, Text}]};
 submit(search, ~"", Ui) ->
     {Ui#{find := none}, []};
+submit(search, Text, Ui) when byte_size(Text) > ?SEARCH_MAX ->
+    {Ui#{note := ~"that is too long to search for"}, []};
 submit(search, Text, Ui) ->
     Find = #{text => Text, at => 1, count => 0, line => undefined, jump => true},
     {Ui#{find := Find}, []};
@@ -444,6 +489,11 @@ position(Wanted, Ids) ->
 
 %% True when a session started to need the operator between two views: it
 %% stopped working, or it asks about another tool call.
+%% Whether the terminal bell rings for what changed between two views.
+-spec rings(ui(), [shikisha_session:info()], [shikisha_session:info()]) -> boolean().
+rings(#{bell := Bell}, Before, After) ->
+    Bell andalso alert(Before, After).
+
 -spec alert([shikisha_session:info()], [shikisha_session:info()]) -> boolean().
 alert(Before, After) ->
     Was = #{Id => asks(Info) || #{id := Id} = Info <- Before},
@@ -458,11 +508,13 @@ asks(#{state := State, pending := [#{id := Request} | _]}) -> {State, Request};
 asks(#{state := State}) -> {State, none}.
 
 -spec frame(ui(), view(), {pos_integer(), pos_integer()}) -> [line()].
-frame(#{selected := Selected} = Ui, #{sessions := Sessions} = View, {Cols, Rows}) ->
+frame(#{selected := Selected} = Seen, #{sessions := Sessions} = View, {Cols, Rows}) ->
     {Room, Body} = layout(Sessions, Rows),
+    Ui = paged(Seen, Sessions, most(2, Cols)),
     Chosen = [Info || #{id := Id} = Info <- Sessions, Id =:= Selected],
     Lines =
-        [header(Ui, View)] ++ list(Selected, Sessions, Room, View) ++ [rule(Ui, Chosen, Cols)] ++
+        [header(Ui, View)] ++ list(Selected, Sessions, Room, View) ++
+            [rule(Ui, Chosen, Cols, Body)] ++
             body(Ui, View, Cols, Body) ++ [rule(Cols), footer(Ui, Chosen, Cols)],
     [fit(Line, Cols) || Line <- lists:sublist(Lines, Rows)].
 
@@ -551,16 +603,21 @@ age(Seconds) when Seconds < 60 -> format("~bs", [most(0, Seconds)]);
 age(Seconds) when Seconds < 3600 -> format("~bm", [Seconds div 60]);
 age(Seconds) -> format("~bh", [Seconds div 3600]).
 
-rule(#{mode := help}, _Chosen, Cols) ->
+rule(#{mode := help}, _Chosen, Cols, _Body) ->
     titled(~"── keys ", Cols);
-rule(#{mode := {view, _}}, [#{id := Id, pending := [#{tool := Tool, input := Input} | _]}], Cols) ->
-    Label = format("── ~b · ~ts request · ~b lines ", [Id, Tool, length(shikisha_proto:full(Input))]),
+rule(
+    #{mode := {view, _, Scroll}} = Ui, [#{id := Id, pending := [#{tool := Tool} | _]}], Cols, Body
+) ->
+    Total = length(page(Ui)),
+    Label = format("── ~b · ~ts request · rows ~b-~b of ~b ", [
+        Id, Tool, least(Scroll + 1, Total), least(Scroll + Body, Total), Total
+    ]),
     titled(Label, Cols);
-rule(#{find := #{text := Text, at := At, count := Count}}, [#{id := Id, cwd := Cwd}], Cols) ->
+rule(#{find := #{text := Text, at := At, count := Count}}, [#{id := Id, cwd := Cwd}], Cols, _Body) ->
     titled(format("── ~b · ~ts · search ~ts: ~ts ", [Id, Cwd, Text, matches(At, Count)]), Cols);
-rule(_Ui, [#{id := Id, cwd := Cwd}], Cols) ->
+rule(_Ui, [#{id := Id, cwd := Cwd}], Cols, _Body) ->
     titled(format("── ~b · ~ts ", [Id, Cwd]), Cols);
-rule(_Ui, [], Cols) ->
+rule(_Ui, [], Cols, _Body) ->
     rule(Cols).
 
 rule(Cols) ->
@@ -581,9 +638,9 @@ body(#{mode := help}, _View, _Cols, Body) ->
      || {Key, Text} <- ?KEYS
     ],
     filled(lists:sublist(Keys, Body), Body);
-body(#{mode := {view, Scroll}} = Ui, #{sessions := Sessions}, Cols, Body) ->
-    Rows = top(request(Ui, Sessions), most(2, Cols), Scroll + Body, []),
-    filled(lists:nthtail(least(Scroll, length(Rows)), Rows), Body);
+body(#{mode := {view, _, Scroll}} = Ui, _View, _Cols, Body) ->
+    Rows = page(Ui),
+    filled(lists:sublist(lists:nthtail(least(Scroll, length(Rows)), Rows), Body), Body);
 body(#{scroll := Scroll} = Ui, #{log := Log}, Cols, Body) ->
     Rows = rows(lists:reverse(Log), most(2, Cols), Body + Scroll, marker(Ui), 0, []),
     Kept = lists:sublist(Rows, most(least(Body, length(Rows)), length(Rows) - Scroll)),
@@ -592,17 +649,40 @@ body(#{scroll := Scroll} = Ui, #{log := Log}, Cols, Body) ->
 filled(Shown, Body) ->
     Shown ++ lists:duplicate(Body - length(Shown), []).
 
-request(Ui, Sessions) ->
-    case pending(Ui, Sessions) of
-        [#{input := Input}] -> shikisha_proto:full(Input);
-        [] -> []
-    end.
+%% The rows of the request that is viewed, wrapped once for a width and kept:
+%% a request can be megabytes, and a frame is drawn many times a second.
+-spec paged(ui(), [shikisha_session:info()], pos_integer()) -> ui().
+paged(#{mode := {view, Request, _}, page := {Request, Cols, _}} = Ui, _Sessions, Cols) ->
+    Ui;
+paged(#{mode := {view, Request, _}} = Ui, Sessions, Cols) ->
+    Lines =
+        case pending(Ui, Sessions) of
+            [#{id := Request, input := Input}] when is_map(Input) -> shikisha_proto:full(Input);
+            _ -> []
+        end,
+    Rows = [Row || Line <- Lines, Row <- wrap(clean(blanks(Line)), Cols)],
+    Ui#{page := {Request, Cols, Rows ++ [[{[dim], ~"── end of the request"}]]}};
+paged(Ui, _Sessions, _Cols) ->
+    Ui.
 
-%% The first `Need` rows of lines that are read from the top.
-top([Line | Lines], Cols, Need, Rows) when length(Rows) < Need ->
-    top(Lines, Cols, Need, lists:reverse(wrap(clean(Line), Cols), Rows));
-top(_Lines, _Cols, Need, Rows) ->
-    lists:sublist(lists:reverse(Rows), Need).
+-spec page(ui()) -> [line()].
+page(#{page := {_Request, _Cols, Rows}}) -> Rows;
+page(#{page := none}) -> [].
+
+%% A long run of blanks is said, not shown: it can push what follows it out of
+%% sight, rows below what looks like the end.
+blanks(Line) ->
+    [Part || {Style, Text} <- Line, Part <- blanks(Style, Text)].
+
+blanks(Style, Text) ->
+    case re:run(Text, ?BLANKS, [unicode, {capture, first, index}]) of
+        {match, [{Start, Length}]} ->
+            <<Head:Start/binary, Run:Length/binary, Rest/binary>> = Text,
+            Said = format("[~b blanks]", [string:length(Run)]),
+            [{Style, Head}, {[reverse], Said} | blanks(Style, Rest)];
+        nomatch ->
+            [{Style, Text}]
+    end.
 
 %% The last `Need` rows of the log, whose newest line comes first here.
 rows([Line | Older], Cols, Need, Marker, Index, Rows) when length(Rows) < Need ->
@@ -652,13 +732,19 @@ shade([{Sgr, Text} | Spans], [{Start, Length} | Later] = Ranges, At, Style) ->
             true -> Later;
             false -> Ranges
         end,
-    [{Style ++ (Sgr -- Style), Head} | shade([{Sgr, Rest} | Spans], Left, At + Bytes, Style)].
+    [{(Sgr -- Style) ++ Style, Head} | shade([{Sgr, Rest} | Spans], Left, At + Bytes, Style)].
 
 wrap(Line, Cols) ->
     case take(Line, Cols) of
         {Row, []} -> [Row];
+        {[], [{Style, Text} | Spans]} -> wider(Style, shikisha_width:first(Text), Spans, Cols);
         {Row, Rest} -> [Row | wrap(Rest, Cols)]
     end.
+
+%% A cluster wider than the row gets a row to itself. The terminal cuts it,
+%% and what comes after it starts on the next row where it can be read.
+wider(Style, {Cluster, Tail}, Spans, Cols) ->
+    [[{Style, Cluster}] | wrap([{Style, Tail} | Spans], Cols)].
 
 %% Room is counted in terminal columns, so a wide character takes two.
 take([{Style, Text} | Spans], Room) when Room > 0 ->
@@ -682,7 +768,7 @@ footer(#{mode := {input, Kind, Text}}, _Chosen, Cols) ->
     [{[bold], <<Label/binary, Tail/binary, "▏"/utf8>>}];
 footer(#{mode := help}, _Chosen, _Cols) ->
     [{[dim], ~" any key closes this"}];
-footer(#{mode := {view, _}}, _Chosen, _Cols) ->
+footer(#{mode := {view, _, _}}, _Chosen, _Cols) ->
     [
         {
             [bold, red],
@@ -752,9 +838,16 @@ reason(invalid_text) ->
 reason(Other) ->
     format("~0tp", [Other]).
 
+%% A cluster wider than the frame is drawn and cut by the terminal: a row is
+%% never empty because its first character did not fit.
 fit(Line, Cols) ->
-    {Row, _} = take(clean(Line), Cols),
-    Row.
+    case take(clean(Line), Cols) of
+        {[], [{Style, Text} | _]} ->
+            {Cluster, _Rest} = shikisha_width:first(Text),
+            [{Style, Cluster}];
+        {Row, _} ->
+            Row
+    end.
 
 clean(Line) ->
     [{Style, plain(Text)} || {Style, Text} <- Line, Text =/= <<>>].

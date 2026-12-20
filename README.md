@@ -72,14 +72,23 @@ call. `b` turns it off for this console, and `SHIKISHA_BELL=off` starts the
 console with it off.
 
 The log shows the first 200 lines of a long permission request. `v` shows all
-of it, every field whole, and `a`, `d` and `D` answer from there. A search
-matches the text as typed, without regard to case, and marks every match; the
-rule above the log says which one you are at.
+of it, every field whole, and `a`, `d` and `D` answer from there. The rule
+above it says which rows of how many you are looking at, the last row says
+that the request ends there, and a run of 32 or more blanks is written out as
+`[5000 blanks]`, so nothing can sit out of sight below what looks like the
+end. The view is of one request: when that one is answered elsewhere or
+withdrawn, the view closes, and no key answers the request behind it.
+
+A search matches the text as typed, without regard to case, and marks every
+match; the rule above the log says which one you are at. It stays on that
+match while new lines arrive. A search is at most 512 bytes long.
 
 Lines are measured in terminal columns: CJK, Hangul, fullwidth forms and
-emoji count as two. The table behind that is an approximation, and a terminal
-that draws a symbol at another width than the table says will show that line
-a column off.
+emoji count as two, and a character built from several counts each of them.
+Where terminals differ the table takes the larger number, so a line may end a
+few columns early, and is never cut off by the terminal with text still on
+it. A single character wider than the whole row is the one exception: it gets
+a row to itself.
 
 The log is coloured by what a line is: your prompts, tool calls, results,
 errors, permission requests and the end of a turn. It renders the markdown in
