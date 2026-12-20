@@ -23,7 +23,12 @@ console is a client that attaches over a unix socket and can detach.
 - `shikisha_highlight`: pure. Styles one line of a fenced code block by
   language: comments, strings, numbers, keywords. A lexer, not a parser.
 - `shikisha_screen`: pure. Key parsing, the key-to-action reducer and the
-  frame as a list of lines, each a list of `{Styles, Text}` spans.
+  frame as a list of lines, each a list of `{Styles, Text}` spans. `seek/3`
+  runs before each frame and settles what needs the log and the size: where
+  a search stands, how far a request view can scroll.
+- `shikisha_width`: pure. Terminal columns of text, and cutting, padding and
+  tailing by columns. Every width in `shikisha_screen` goes through it. It
+  counts too many columns for a cluster before it counts too few.
 - `shikisha_server`: daemon only, started when the `socket` env is set. Owns
   the listening unix socket, counts attached consoles and decides when the
   daemon is done (`wait/0` returns).
@@ -62,6 +67,20 @@ console is a client that attaches over a unix socket and can detach.
 - A paste is text, never keys. `shikisha_screen:keys/1` turns a bracketed
   paste into one `{paste, Text}` key and the reducer ignores it outside an
   input line. Keep `paste_test` passing.
+- A key acts on a session only where the operator sees that session's log or
+  request. The key that closes the help list does nothing else, and in the
+  request view only `a`, `d` and `D` reach the session. Keep `help_test` and
+  `view_test` passing.
+- The request view is of one request, named by its id in the mode. It closes
+  when that request is no longer the oldest of the selected session, and a
+  key pressed before it closed answers nothing. Keep
+  `view_of_one_request_test` passing.
+- The terminal does not wrap (`?7l`), so a row that is wider than the frame
+  loses its end unseen. A width from `shikisha_width` may be too large, never
+  too small, and the request view says where it ends and writes long runs of
+  blanks out. Keep `view_blanks_test` and `view_wide_cluster_test_` passing.
+- What is typed in a search is text, never a pattern: `pattern/1` in
+  `shikisha_screen` escapes it before it is compiled.
 - Console and daemon are two BEAMs. Anything the console shows comes from a
   reply, including the clock (`status` carries the daemon's `now`).
 - Session text never reaches the log. Log maps of ids and statuses only; crash

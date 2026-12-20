@@ -31,7 +31,8 @@ init(Client) ->
     _ = erlang:send_after(?TICK_MS, self(), tick),
     {ok, Here} = file:get_cwd(),
     Ui = shikisha_screen:new(utf8(Here), utf8(os:getenv("HOME", Here))),
-    {ok, render(#{ui => Ui, due => false, client => Client, unread => <<>>, seen => []})}.
+    Rung = Ui#{bell := os:getenv("SHIKISHA_BELL", "on") =/= "off"},
+    {ok, render(#{ui => Rung, due => false, client => Client, unread => <<>>, seen => []})}.
 
 handle_call(_Request, _From, State) ->
     {reply, ok, State}.
@@ -105,9 +106,10 @@ render(#{ui := Ui, client := Client, seen := Seen} = State) ->
     #{selected := Selected} = Settled = shikisha_screen:settle(Ui, Sessions),
     View = Status#{log => log(Client, Selected)},
     Size = {dimension(io:columns(), 80), dimension(io:rows(), 24)},
-    Bell = [?BELL || shikisha_screen:alert(Seen, Sessions)],
-    ok = io:put_chars([Bell, shikisha_screen:paint(shikisha_screen:frame(Settled, View, Size))]),
-    State#{ui := Settled, seen := Sessions}.
+    Sought = shikisha_screen:seek(Settled, View, Size),
+    Bell = [?BELL || shikisha_screen:rings(Sought, Seen, Sessions)],
+    ok = io:put_chars([Bell, shikisha_screen:paint(shikisha_screen:frame(Sought, View, Size))]),
+    State#{ui := Sought, seen := Sessions}.
 
 status(Client) ->
     case shikisha_client:call(Client, status) of
