@@ -1,0 +1,56 @@
+name: Escript
+
+# Builds the console and attaches it to a release. CI calls this for the
+# release it just created; a release made with the workflow token starts no
+# workflow of its own. Started by hand, it does the same for an existing tag.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag to build and attach to'
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and attach to'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  attach:
+    name: Attach shikisha to ${{ inputs.tag }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ inputs.tag }}
+          # The version in the escript comes from the tag.
+          fetch-depth: 0
+          persist-credentials: false
+      # Built on the oldest OTP the project supports, so it runs on every
+      # later one.
+      - uses: Taure/erlang-ci@v2.5.0
+        with:
+          otp-version: '28'
+      - name: Build
+        run: rebar3 escriptize
+      - name: Check that it starts
+        run: |
+          set +e
+          _build/default/bin/shikisha help
+          test $? -eq 64
+      - name: Attach
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          cd _build/default/bin
+          sha256sum shikisha > shikisha.sha256
+          gh release upload "$TAG" shikisha shikisha.sha256 --clobber --repo "$GITHUB_REPOSITORY"

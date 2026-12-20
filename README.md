@@ -1,5 +1,7 @@
 # shikisha
 
+[![CI](https://github.com/Taure/shikisha/actions/workflows/ci.yml/badge.svg)](https://github.com/Taure/shikisha/actions/workflows/ci.yml)
+
 指揮者, conductor. Supervised Claude Code sessions with a terminal console.
 
 Each session is one OTP process that owns one `claude` CLI process over a
@@ -11,14 +13,30 @@ the sessions running.
 Status: spike. It works against Claude Code 2.1; the stream format it reads is
 the CLI's `stream-json`, which can change between CLI versions.
 
-## Run
+## Install
 
-Needs Erlang/OTP 28 or later, rebar3 and the `claude` CLI on the PATH.
+shikisha is one file. It needs Erlang/OTP 28 or later and the `claude` CLI on
+the PATH, and it has only been run on Linux.
+
+Download `shikisha` from the
+[latest release](https://github.com/Taure/shikisha/releases/latest), make it
+executable and put it on your PATH:
+
+```sh
+curl -fLO https://github.com/Taure/shikisha/releases/latest/download/shikisha
+chmod +x shikisha
+./shikisha
+```
+
+`shikisha.sha256` beside it holds the checksum. Or build it from source, which
+also needs rebar3:
 
 ```sh
 rebar3 escriptize
 _build/default/bin/shikisha
 ```
+
+## Use
 
 | Command | Action |
 | --- | --- |
