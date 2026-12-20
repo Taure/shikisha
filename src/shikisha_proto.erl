@@ -1,6 +1,6 @@
 -module(shikisha_proto).
 
--export([decode/1, valid/1, modes/0, user/1, allow/1, deny/2, interrupt/1, mode/2]).
+-export([decode/1, valid/1, modes/0, user/1, allow/1, deny/2, interrupt/1, mode/2, full/1]).
 
 -type permission() :: #{
     id := binary(),
@@ -215,6 +215,13 @@ unseen(Summary, _Whole, _Rest, Input) -> {Summary, Input}.
 
 encoded(Value) ->
     iolist_to_binary(json:encode(Value)).
+
+%% Every field of a tool call, whole: what the operator reads before
+%% answering a request whose detail the log cut short.
+-spec full(map()) -> [shikisha_screen:line()].
+full(Input) ->
+    Ordered = lists:sort([{order(Key), Key, Value} || Key := Value <- Input, is_binary(Key)]),
+    [[Span] || {_, Key, Value} <- Ordered, Span <- field(Key, Value)].
 
 detail(Input) ->
     {_Summary, Unseen} = summarise(Input),

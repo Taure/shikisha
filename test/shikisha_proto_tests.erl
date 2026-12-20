@@ -220,6 +220,40 @@ change_test() ->
         Detail
     ).
 
+%% Nothing is cut or left out, the field the summary shows included.
+full_test() ->
+    <<"\n", Content/binary>> = iolist_to_binary([
+        [~"\n", integer_to_binary(N)]
+     || N <- lists:seq(1, 500)
+    ]),
+    Wide = binary:copy(~"é", 2500),
+    Input = #{
+        ~"file_path" => ~"/tmp/a",
+        ~"content" => Content,
+        ~"old_string" => ~"a\nc",
+        ~"new_string" => Wide,
+        ~"replace_all" => true
+    },
+    Lines = shikisha_proto:full(Input),
+    ?assertEqual(
+        [
+            [{[], ~"old_string:"}],
+            [{[red], ~"  a"}],
+            [{[red], ~"  c"}],
+            [{[green], <<"new_string: ", Wide/binary>>}],
+            [{[], ~"content:"}],
+            [{[green], ~"  1"}]
+        ],
+        lists:sublist(Lines, 6)
+    ),
+    ?assertEqual(
+        [[{[green], ~"  500"}], [{[], ~"file_path: /tmp/a"}], [{[], ~"replace_all: true"}]],
+        lists:nthtail(length(Lines) - 3, Lines)
+    ),
+    ?assertEqual(507, length(Lines)),
+    ?assertEqual([], shikisha_proto:full(#{})),
+    ?assertEqual([[{[], ~"n: 1"}]], shikisha_proto:full(#{~"n" => 1, n => 2})).
+
 detail_cap_test() ->
     <<"\n", Content/binary>> = iolist_to_binary([
         [~"\n", integer_to_binary(N)]

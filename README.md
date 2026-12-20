@@ -51,18 +51,35 @@ _build/default/bin/shikisha
 | `i` or `enter` | send a message to the selected session |
 | `a` / `d` | allow or deny the oldest permission request |
 | `D` | deny and tell the session why |
+| `v` | read the whole permission request before you answer |
 | `m` | switch the permission mode: ask, edits, auto, plan |
 | `c` | interrupt the running turn |
 | `x` | close the session and kill its `claude` process |
 | `tab` | jump to the next session that waits on you |
 | `up` `down` `j` `k` | select |
 | `pgup` `pgdn` | scroll the log |
+| `/` | search the log; `[` older match, `]` newer, `esc` clears |
+| `b` | bell on or off |
+| `?` | list the keys |
 | `q` | detach, the sessions keep running |
 
 While you type, `alt+enter` adds a line and a paste keeps its line breaks. A
 paste is only ever text: outside an input line it is ignored, so pasted
-characters cannot allow a request or close a session. The terminal bell rings
-when a session stops working or asks about a tool call.
+characters cannot allow a request or close a session.
+
+The terminal bell rings when a session stops working or asks about a tool
+call. `b` turns it off for this console, and `SHIKISHA_BELL=off` starts the
+console with it off.
+
+The log shows the first 200 lines of a long permission request. `v` shows all
+of it, every field whole, and `a`, `d` and `D` answer from there. A search
+matches the text as typed, without regard to case, and marks every match; the
+rule above the log says which one you are at.
+
+Lines are measured in terminal columns: CJK, Hangul, fullwidth forms and
+emoji count as two. The table behind that is an approximation, and a terminal
+that draws a symbol at another width than the table says will show that line
+a column off.
 
 The log is coloured by what a line is: your prompts, tool calls, results,
 errors, permission requests and the end of a turn. It renders the markdown in

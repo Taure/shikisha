@@ -1,17 +1,29 @@
 -module(shikisha_screen).
 
--export([new/2, keys/1, settle/2, key/3, alert/2, frame/3, paint/1, reason/1]).
+-export([new/2, keys/1, settle/2, seek/3, key/3, alert/2, frame/3, paint/1, reason/1]).
 
 -type id() :: shikisha_session:id().
--type kind() :: message | reason | directory | {prompt, binary(), binary()}.
--type mode() :: normal | {input, kind(), binary()}.
+-type kind() :: message | reason | directory | search | {prompt, binary(), binary()}.
+-type mode() :: normal | help | {view, non_neg_integer()} | {input, kind(), binary()}.
+%% A search of the log. `at` counts matching lines from the newest one. `seek/3`
+%% fills in how many there are and which log line `at` is, and scrolls to it
+%% when `jump` is set.
+-type find() :: #{
+    text := binary(),
+    at := pos_integer(),
+    count := non_neg_integer(),
+    line := non_neg_integer() | undefined,
+    jump := boolean()
+}.
 -type ui() :: #{
     selected := id() | undefined,
     mode := mode(),
     scroll := non_neg_integer(),
     note := binary(),
     cwd := binary(),
-    home := binary()
+    home := binary(),
+    bell := boolean(),
+    find := find() | none
 }.
 -type key() ::
     up
@@ -69,12 +81,38 @@
 -define(PASTE_START, "\e[200~").
 -define(PASTE_END, "\e[201~").
 -define(HINTS,
-    ~"n new · i message · a allow · d/D deny · m mode · c interrupt · x close · tab next · q detach"
+    ~"n new · i message · a allow · d/D deny · m mode · c interrupt · x close · tab next · ? keys · q detach"
 ).
+-define(KEYS, [
+    {~"up down j k", ~"select a session"},
+    {~"tab", ~"jump to the next session that waits on you"},
+    {~"n", ~"new session: directory, then a first prompt; tab picks its mode"},
+    {~"i enter", ~"write a message; alt+enter adds a line"},
+    {~"a  d", ~"allow or deny the oldest permission request"},
+    {~"D", ~"deny and tell the session why"},
+    {~"v", ~"read the whole request before you answer"},
+    {~"m", ~"switch the permission mode: ask, edits, auto, plan"},
+    {~"c", ~"interrupt the running turn"},
+    {~"x", ~"close the session and stop its claude"},
+    {~"pgup pgdn", ~"scroll the log"},
+    {~"/", ~"search the log; [ older match, ] newer, esc clears"},
+    {~"b", ~"bell on or off"},
+    {~"q", ~"detach; the sessions keep running"},
+    {~"?", ~"this list"}
+]).
 
 -spec new(binary(), binary()) -> ui().
 new(Cwd, Home) ->
-    #{selected => undefined, mode => normal, scroll => 0, note => ~"", cwd => Cwd, home => Home}.
+    #{
+        selected => undefined,
+        mode => normal,
+        scroll => 0,
+        note => ~"",
+        cwd => Cwd,
+        home => Home,
+        bell => true,
+        find => none
+    }.
 
 %% Returns the keys and what is left of a paste whose end has not been read
 %% yet. The caller puts that in front of the next bytes it reads.
@@ -143,14 +181,94 @@ sequence(<<>>) -> <<>>.
 settle(#{selected := Selected} = Ui, Sessions) ->
     Ids = [Id || #{id := Id} <- Sessions],
     case {lists:member(Selected, Ids), Ids} of
-        {true, _} -> Ui;
-        {false, [First | _]} -> Ui#{selected := First, scroll := 0};
-        {false, []} -> Ui#{selected := undefined, scroll := 0}
+        {true, _} -> viewing(Ui, Sessions);
+        {false, [First | _]} -> viewing(chosen(First, Ui), Sessions);
+        {false, []} -> viewing(chosen(undefined, Ui), Sessions)
     end.
+
+%% A request that was answered or withdrawn while it was read closes its view.
+viewing(#{mode := {view, _}} = Ui, Sessions) ->
+    case pending(Ui, Sessions) of
+        [] -> Ui#{mode := normal};
+        [_] -> Ui
+    end;
+viewing(Ui, _Sessions) ->
+    Ui.
+
+%% Another session is another log: a search starts over at its newest match.
+chosen(Id, #{find := Find} = Ui) ->
+    Ui#{selected := Id, scroll := 0, find := again(Find)}.
+
+again(none) -> none;
+again(Find) -> Find#{at := 1, jump := true}.
+
+pending(#{selected := Selected}, Sessions) ->
+    [Request || #{id := Id, pending := [Request | _]} <- Sessions, Id =:= Selected].
+
+%% What only the frame's size and the log can settle, before a frame is drawn:
+%% where a search stands and how far a request can be scrolled.
+-spec seek(ui(), view(), {pos_integer(), pos_integer()}) -> ui().
+seek(#{mode := {view, Scroll}} = Ui, #{sessions := Sessions}, {Cols, Rows}) ->
+    {_Room, Body} = layout(Sessions, Rows),
+    Have = length(top(request(Ui, Sessions), most(2, Cols), Scroll + Body, [])),
+    Ui#{mode := {view, least(Scroll, most(0, Have - Body))}};
+seek(#{find := #{text := Text, at := At, jump := Jump} = Find} = Ui, View, {Cols, Rows}) ->
+    #{sessions := Sessions, log := Log} = View,
+    Newest = lists:reverse(Log),
+    case hits(Newest, pattern(Text), 0) of
+        [] ->
+            Ui#{find := Find#{at := 1, count := 0, line := undefined, jump := false}};
+        Hits ->
+            Now = most(1, least(length(Hits), At)),
+            Line = nth(Now, Hits),
+            Found = Ui#{
+                find := Find#{at := Now, count := length(Hits), line := Line, jump := false}
+            },
+            {_Room, Body} = layout(Sessions, Rows),
+            jump(Jump, below(lists:sublist(Newest, Line), most(2, Cols), 0), Body, Found)
+    end;
+seek(Ui, _View, _Size) ->
+    Ui.
+
+%% Puts the match in the middle of the log, counted in rows from the bottom.
+jump(true, Below, Body, Ui) -> Ui#{scroll := most(0, Below - Body div 2)};
+jump(false, _Below, _Body, Ui) -> Ui.
+
+%% lists:nth/2 is typed for any term; this keeps an index an integer.
+-spec nth(pos_integer(), [non_neg_integer()]) -> non_neg_integer().
+nth(1, [Hit | _]) -> Hit;
+nth(Nth, [_ | Hits]) -> nth(Nth - 1, Hits).
+
+hits([Line | Older], Pattern, Index) ->
+    case hit(shown(Line), Pattern) of
+        true -> [Index | hits(Older, Pattern, Index + 1)];
+        false -> hits(Older, Pattern, Index + 1)
+    end;
+hits([], _Pattern, _Index) ->
+    [].
+
+hit(Line, Pattern) ->
+    re:run(text(Line), Pattern, [{capture, none}]) =:= match.
+
+below([Line | Lines], Cols, Rows) ->
+    below(Lines, Cols, Rows + length(wrap(shown(Line), Cols)));
+below([], _Cols, Rows) ->
+    Rows.
+
+%% The text as typed, matched without regard to case: everything that could
+%% mean something in a pattern is escaped.
+pattern(Text) ->
+    Quoted = re:replace(Text, ~B"[^A-Za-z0-9 ]", ~B"\\&", [global, unicode, {return, binary}]),
+    {ok, Pattern} = re:compile(Quoted, [caseless, unicode]),
+    Pattern.
 
 -spec key(key(), ui(), [shikisha_session:info()]) -> {ui(), [action()]}.
 key(Key, #{mode := normal} = Ui, Sessions) ->
     normal(Key, Ui#{note := ~""}, Sessions);
+key(_Key, #{mode := help} = Ui, _Sessions) ->
+    {Ui#{mode := normal}, []};
+key(Key, #{mode := {view, Scroll}} = Ui, _Sessions) ->
+    view(Key, Scroll, Ui#{note := ~""});
 key(Key, #{mode := {input, Kind, Text}} = Ui, _Sessions) ->
     input(Key, Kind, Text, Ui).
 
@@ -174,6 +292,14 @@ normal({char, $q}, Ui, _Sessions) ->
     {Ui, [quit]};
 normal(stop, Ui, _Sessions) ->
     {Ui, [quit]};
+normal({char, $?}, Ui, _Sessions) ->
+    {Ui#{mode := help}, []};
+normal({char, $b}, #{bell := true} = Ui, _Sessions) ->
+    {Ui#{bell := false, note := ~"bell off"}, []};
+normal({char, $b}, #{bell := false} = Ui, _Sessions) ->
+    {Ui#{bell := true, note := ~"bell on"}, []};
+normal(esc, Ui, _Sessions) ->
+    {Ui#{find := none}, []};
 normal({paste, _Text}, Ui, _Sessions) ->
     {Ui#{note := ~"paste ignored, press i to write a message first"}, []};
 normal(_Key, #{selected := undefined} = Ui, _Sessions) ->
@@ -188,22 +314,61 @@ normal({char, $d}, #{selected := Id} = Ui, _Sessions) ->
     {Ui, [{deny, Id}]};
 normal({char, $D}, Ui, _Sessions) ->
     {Ui#{mode := {input, reason, ~""}}, []};
+normal({char, $v}, Ui, Sessions) ->
+    case pending(Ui, Sessions) of
+        [_] -> {Ui#{mode := {view, 0}}, []};
+        [] -> {Ui#{note := reason(nothing_pending)}, []}
+    end;
 normal({char, $m}, #{selected := Id} = Ui, Sessions) ->
     {Ui, [{mode, Id, next(Mode)} || #{id := Other, mode := Mode} <- Sessions, Other =:= Id]};
 normal({char, $c}, #{selected := Id} = Ui, _Sessions) ->
     {Ui, [{interrupt, Id}]};
 normal({char, $x}, #{selected := Id} = Ui, _Sessions) ->
     {Ui, [{close, Id}]};
+normal({char, $/}, Ui, _Sessions) ->
+    {Ui#{mode := {input, search, ~""}}, []};
+normal({char, $[}, Ui, _Sessions) ->
+    {match(1, Ui), []};
+normal({char, $]}, Ui, _Sessions) ->
+    {match(-1, Ui), []};
 normal(_Key, Ui, _Sessions) ->
+    {Ui, []}.
+
+match(_Step, #{find := none} = Ui) ->
+    Ui#{note := ~"nothing is searched for, press / first"};
+match(Step, #{find := #{at := At} = Find} = Ui) ->
+    Ui#{find := Find#{at := most(1, At + Step), jump := true}}.
+
+%% The whole of a permission request. It is answered from here as well, so
+%% reading it to the end is not a detour.
+view(Key, Scroll, Ui) when Key =:= up; Key =:= {char, $k} ->
+    {Ui#{mode := {view, most(0, Scroll - 1)}}, []};
+view(Key, Scroll, Ui) when Key =:= down; Key =:= {char, $j} ->
+    {Ui#{mode := {view, Scroll + 1}}, []};
+view(page_up, Scroll, Ui) ->
+    {Ui#{mode := {view, most(0, Scroll - ?PAGE)}}, []};
+view(page_down, Scroll, Ui) ->
+    {Ui#{mode := {view, Scroll + ?PAGE}}, []};
+view({char, $a}, _Scroll, #{selected := Id} = Ui) when is_integer(Id) ->
+    {Ui#{mode := normal}, [{allow, Id}]};
+view({char, $d}, _Scroll, #{selected := Id} = Ui) when is_integer(Id) ->
+    {Ui#{mode := normal}, [{deny, Id}]};
+view({char, $D}, _Scroll, Ui) ->
+    {Ui#{mode := {input, reason, ~""}}, []};
+view(Key, _Scroll, Ui) when
+    Key =:= esc; Key =:= stop; Key =:= enter; Key =:= {char, $v}; Key =:= {char, $q}
+->
+    {Ui#{mode := normal}, []};
+view(_Key, _Scroll, Ui) ->
     {Ui, []}.
 
 input({char, Char}, Kind, Text, Ui) ->
     {Ui#{mode := {input, Kind, <<Text/binary, Char/utf8>>}}, []};
 input({paste, Pasted}, _Kind, Text, Ui) when byte_size(Text) + byte_size(Pasted) > ?INPUT_MAX ->
     {Ui#{note := ~"that paste is too long"}, []};
-input({paste, Pasted}, directory, Text, Ui) ->
+input({paste, Pasted}, Kind, Text, Ui) when Kind =:= directory; Kind =:= search ->
     Line = binary:replace(Pasted, ~"\n", <<>>, [global]),
-    {Ui#{mode := {input, directory, <<Text/binary, Line/binary>>}}, []};
+    {Ui#{mode := {input, Kind, <<Text/binary, Line/binary>>}}, []};
 input({paste, Pasted}, Kind, Text, Ui) ->
     {Ui#{mode := {input, Kind, <<Text/binary, Pasted/binary>>}}, []};
 input(tab, {prompt, Dir, Mode}, Text, Ui) ->
@@ -227,6 +392,11 @@ submit(reason, ~"", #{selected := Id} = Ui) ->
     {Ui, [{deny, Id}]};
 submit(reason, Text, #{selected := Id} = Ui) ->
     {Ui, [{deny, Id, Text}]};
+submit(search, ~"", Ui) ->
+    {Ui#{find := none}, []};
+submit(search, Text, Ui) ->
+    Find = #{text => Text, at => 1, count => 0, line => undefined, jump => true},
+    {Ui#{find := Find}, []};
 submit(message, ~"", Ui) ->
     {Ui, []};
 submit(message, Text, #{selected := Id} = Ui) ->
@@ -251,14 +421,14 @@ step(Delta, #{selected := Selected} = Ui, Sessions) ->
             Ui;
         Index ->
             Next = most(1, least(length(Ids), Index + Delta)),
-            Ui#{selected := lists:nth(Next, Ids), scroll := 0}
+            chosen(lists:nth(Next, Ids), Ui)
     end.
 
 waiting(#{selected := Selected} = Ui, Sessions) ->
     Waiting = [Id || #{id := Id, state := State} <- Sessions, waits(State)],
     case {[Id || Id <- Waiting, Id > Selected], Waiting} of
-        {[Next | _], _} -> Ui#{selected := Next, scroll := 0};
-        {[], [First | _]} -> Ui#{selected := First, scroll := 0};
+        {[Next | _], _} -> chosen(Next, Ui);
+        {[], [First | _]} -> chosen(First, Ui);
         {[], []} -> Ui
     end.
 
@@ -289,16 +459,21 @@ asks(#{state := State}) -> {State, none}.
 
 -spec frame(ui(), view(), {pos_integer(), pos_integer()}) -> [line()].
 frame(#{selected := Selected} = Ui, #{sessions := Sessions} = View, {Cols, Rows}) ->
-    Room = most(1, Rows div 3),
-    List = list(Selected, Sessions, Room, View),
-    Body = most(0, Rows - length(List) - 4),
+    {Room, Body} = layout(Sessions, Rows),
     Chosen = [Info || #{id := Id} = Info <- Sessions, Id =:= Selected],
     Lines =
-        [header(View)] ++ List ++ [rule(Chosen, Cols)] ++
-            body(Ui, View, Cols, Body) ++ [rule([], Cols), footer(Ui, Chosen, Cols)],
+        [header(Ui, View)] ++ list(Selected, Sessions, Room, View) ++ [rule(Ui, Chosen, Cols)] ++
+            body(Ui, View, Cols, Body) ++ [rule(Cols), footer(Ui, Chosen, Cols)],
     [fit(Line, Cols) || Line <- lists:sublist(Lines, Rows)].
 
-header(#{sessions := Sessions, free_mb := Free}) ->
+%% How many rows the session list may take, and how many are left for the body
+%% between the two rules.
+layout(Sessions, Rows) ->
+    Room = most(1, Rows div 3),
+    Listed = most(1, least(Room, length(Sessions))),
+    {Room, most(0, Rows - Listed - 4)}.
+
+header(#{bell := Bell}, #{sessions := Sessions, free_mb := Free}) ->
     Waiting = length([State || #{state := State} <- Sessions, waits(State)]),
     Used = lists:sort([Usage || #{usage := Usage} <- Sessions, is_number(Usage)]),
     Parts =
@@ -308,7 +483,8 @@ header(#{sessions := Sessions, free_mb := Free}) ->
             format("~b waiting on you", [Waiting])
         ] ++
             [format("~.1f GB free", [Free / 1024]) || is_integer(Free)] ++
-            [limit(lists:last(Used)) || Used =/= []],
+            [limit(lists:last(Used)) || Used =/= []] ++
+            [~"bell off" || not Bell],
     [{[bold], join(Parts, ~"  ·  ")}].
 
 limit(Usage) when is_number(Usage) ->
@@ -334,13 +510,13 @@ row(#{id := Id, state := State} = Info, Selected, Now) ->
             Selected -> ~"▸";
             _ -> ~" "
         end,
-    Text = format("~ts~3b  ~-10ts  ~-6ts  ~-12ts  ~-14ts  ~4ts  ~3bt  ~7ts  ~ts", [
+    Text = format("~ts~3b  ~ts  ~ts  ~ts  ~ts  ~4ts  ~3bt  ~7ts  ~ts", [
         Mark,
         Id,
-        label(State),
-        string:slice(mode(Mode), 0, 6),
-        string:slice(model(Model), 0, 12),
-        string:slice(filename:basename(Cwd), 0, 14),
+        shikisha_width:pad(label(State), 10),
+        shikisha_width:pad(mode(Mode), 6),
+        shikisha_width:pad(model(Model), 12),
+        shikisha_width:pad(base(Cwd), 14),
         age(Now - Since),
         Turns,
         format("$~.2f", [Cost * 1.0]),
@@ -363,6 +539,11 @@ colour(working) -> [yellow];
 colour(awaiting_permission) -> [bold, red];
 colour(exited) -> [dim].
 
+base(Cwd) ->
+    case filename:basename(Cwd) of
+        Base when is_binary(Base) -> Base
+    end.
+
 model(<<"claude-", Model/binary>>) -> Model;
 model(Model) -> Model.
 
@@ -370,26 +551,108 @@ age(Seconds) when Seconds < 60 -> format("~bs", [most(0, Seconds)]);
 age(Seconds) when Seconds < 3600 -> format("~bm", [Seconds div 60]);
 age(Seconds) -> format("~bh", [Seconds div 3600]).
 
-rule([#{id := Id, cwd := Cwd}], Cols) ->
-    Label = format("── ~b · ~ts ", [Id, Cwd]),
-    [{[dim], <<Label/binary, (dashes(Cols))/binary>>}];
-rule([], Cols) ->
+rule(#{mode := help}, _Chosen, Cols) ->
+    titled(~"── keys ", Cols);
+rule(#{mode := {view, _}}, [#{id := Id, pending := [#{tool := Tool, input := Input} | _]}], Cols) ->
+    Label = format("── ~b · ~ts request · ~b lines ", [Id, Tool, length(shikisha_proto:full(Input))]),
+    titled(Label, Cols);
+rule(#{find := #{text := Text, at := At, count := Count}}, [#{id := Id, cwd := Cwd}], Cols) ->
+    titled(format("── ~b · ~ts · search ~ts: ~ts ", [Id, Cwd, Text, matches(At, Count)]), Cols);
+rule(_Ui, [#{id := Id, cwd := Cwd}], Cols) ->
+    titled(format("── ~b · ~ts ", [Id, Cwd]), Cols);
+rule(_Ui, [], Cols) ->
+    rule(Cols).
+
+rule(Cols) ->
     [{[dim], dashes(Cols)}].
+
+titled(Label, Cols) ->
+    [{[dim], <<Label/binary, (dashes(Cols))/binary>>}].
+
+matches(_At, 0) -> ~"no match";
+matches(At, Count) -> format("~b of ~b, [ older ] newer, esc clears", [At, Count]).
 
 dashes(Cols) ->
     binary:copy(~"─", Cols).
 
-body(#{scroll := Scroll}, #{log := Log}, Cols, Body) ->
-    Rows = rows(lists:reverse(Log), most(1, Cols), Body + Scroll, []),
+body(#{mode := help}, _View, _Cols, Body) ->
+    Keys = [
+        [{[bold], shikisha_width:pad(<<"  ", Key/binary>>, 16)}, {[], Text}]
+     || {Key, Text} <- ?KEYS
+    ],
+    filled(lists:sublist(Keys, Body), Body);
+body(#{mode := {view, Scroll}} = Ui, #{sessions := Sessions}, Cols, Body) ->
+    Rows = top(request(Ui, Sessions), most(2, Cols), Scroll + Body, []),
+    filled(lists:nthtail(least(Scroll, length(Rows)), Rows), Body);
+body(#{scroll := Scroll} = Ui, #{log := Log}, Cols, Body) ->
+    Rows = rows(lists:reverse(Log), most(2, Cols), Body + Scroll, marker(Ui), 0, []),
     Kept = lists:sublist(Rows, most(least(Body, length(Rows)), length(Rows) - Scroll)),
-    Shown = lists:nthtail(most(0, length(Kept) - Body), Kept),
+    filled(lists:nthtail(most(0, length(Kept) - Body), Kept), Body).
+
+filled(Shown, Body) ->
     Shown ++ lists:duplicate(Body - length(Shown), []).
 
-rows([Line | Older], Cols, Need, Rows) when length(Rows) < Need ->
-    {Head, _} = take(Line, ?LINE_MAX),
-    rows(Older, Cols, Need, wrap(clean(Head), Cols) ++ Rows);
-rows(_Log, _Cols, _Need, Rows) ->
+request(Ui, Sessions) ->
+    case pending(Ui, Sessions) of
+        [#{input := Input}] -> shikisha_proto:full(Input);
+        [] -> []
+    end.
+
+%% The first `Need` rows of lines that are read from the top.
+top([Line | Lines], Cols, Need, Rows) when length(Rows) < Need ->
+    top(Lines, Cols, Need, lists:reverse(wrap(clean(Line), Cols), Rows));
+top(_Lines, _Cols, Need, Rows) ->
+    lists:sublist(lists:reverse(Rows), Need).
+
+%% The last `Need` rows of the log, whose newest line comes first here.
+rows([Line | Older], Cols, Need, Marker, Index, Rows) when length(Rows) < Need ->
+    Marked = marked(shown(Line), Index, Marker),
+    rows(Older, Cols, Need, Marker, Index + 1, wrap(Marked, Cols) ++ Rows);
+rows(_Log, _Cols, _Need, _Marker, _Index, Rows) ->
     Rows.
+
+shown(Line) ->
+    {Head, _} = take(Line, ?LINE_MAX),
+    clean(Head).
+
+marker(#{find := #{text := Text, line := Line}}) -> {pattern(Text), Line};
+marker(#{find := none}) -> none.
+
+marked(Line, _Index, none) -> Line;
+marked(Line, Index, {Pattern, Index}) -> mark(Line, Pattern, [reverse, bold, yellow]);
+marked(Line, _Index, {Pattern, _Current}) -> mark(Line, Pattern, [reverse]).
+
+%% Styles what the pattern matches. A match may run across spans, so it is
+%% found in the text of the whole line and the spans are cut where it starts
+%% and ends.
+mark(Line, Pattern, Style) ->
+    case re:run(text(Line), Pattern, [global, {capture, first, index}]) of
+        {match, Found} -> shade(Line, [Range || [Range] <- Found], 0, Style);
+        _ -> Line
+    end.
+
+shade(Spans, [], _At, _Style) ->
+    Spans;
+shade([], _Ranges, _At, _Style) ->
+    [];
+shade([{_Sgr, <<>>} | Spans], Ranges, At, Style) ->
+    shade(Spans, Ranges, At, Style);
+shade([{Sgr, Text} | Spans], [{Start, _} | _] = Ranges, At, Style) when
+    Start >= At + byte_size(Text)
+->
+    [{Sgr, Text} | shade(Spans, Ranges, At + byte_size(Text), Style)];
+shade([{Sgr, Text} | Spans], [{Start, _} | _] = Ranges, At, Style) when Start > At ->
+    <<Head:(Start - At)/binary, Rest/binary>> = Text,
+    [{Sgr, Head} | shade([{Sgr, Rest} | Spans], Ranges, Start, Style)];
+shade([{Sgr, Text} | Spans], [{Start, Length} | Later] = Ranges, At, Style) ->
+    Bytes = least(byte_size(Text), Start + Length - At),
+    <<Head:Bytes/binary, Rest/binary>> = Text,
+    Left =
+        case At + Bytes >= Start + Length of
+            true -> Later;
+            false -> Ranges
+        end,
+    [{Style ++ (Sgr -- Style), Head} | shade([{Sgr, Rest} | Spans], Left, At + Bytes, Style)].
 
 wrap(Line, Cols) ->
     case take(Line, Cols) of
@@ -397,13 +660,15 @@ wrap(Line, Cols) ->
         {Row, Rest} -> [Row | wrap(Rest, Cols)]
     end.
 
+%% Room is counted in terminal columns, so a wide character takes two.
 take([{Style, Text} | Spans], Room) when Room > 0 ->
-    Head = slice(Text, 0, Room),
-    case Text of
-        Head ->
-            {Row, Rest} = take(Spans, Room - string:length(Head)),
-            {[{Style, Head} | Row], Rest};
-        <<Head:(byte_size(Head))/binary, Tail/binary>> ->
+    case shikisha_width:cut(Text, Room) of
+        {Text, <<>>, Used} ->
+            {Row, Rest} = take(Spans, Room - Used),
+            {[{Style, Text} | Row], Rest};
+        {<<>>, _Tail, _Used} ->
+            {[], [{Style, Text} | Spans]};
+        {Head, Tail, _Used} ->
             {[{Style, Head}], [{Style, Tail} | Spans]}
     end;
 take(Spans, _Room) ->
@@ -411,23 +676,32 @@ take(Spans, _Room) ->
 
 footer(#{mode := {input, Kind, Text}}, _Chosen, Cols) ->
     Label = prompt(Kind),
-    Room = most(1, Cols - string:length(Label) - 1),
+    Room = most(1, Cols - shikisha_width:width(Label) - 1),
     Shown = binary:replace(Text, ~"\n", ~"↵", [global]),
-    Tail = slice(Shown, most(0, string:length(Shown) - Room), infinity),
+    Tail = shikisha_width:tail(Shown, Room),
     [{[bold], <<Label/binary, Tail/binary, "▏"/utf8>>}];
+footer(#{mode := help}, _Chosen, _Cols) ->
+    [{[dim], ~" any key closes this"}];
+footer(#{mode := {view, _}}, _Chosen, _Cols) ->
+    [
+        {
+            [bold, red],
+            ~" a allow · d deny · D deny and say why · up down pgup pgdn scroll · esc back"
+        }
+    ];
 footer(#{note := Note}, _Chosen, _Cols) when Note =/= ~"" ->
     [{[yellow], <<" ", Note/binary>>}];
 footer(_Ui, [#{pending := [#{tool := Tool, summary := Summary, lines := 0} | _]}], _Cols) ->
     [{[bold, red], format(" a allow · d deny · ~ts ~ts", [Tool, Summary])}];
-footer(_Ui, [#{pending := [#{tool := Tool, summary := Summary, lines := Lines} | _]}], _Cols) ->
-    Text = format(" a allow · d deny · ~b more lines in the log · ~ts ~ts", [Lines, Tool, Summary]),
-    [{[bold, red], Text}];
+footer(_Ui, [#{pending := [#{tool := Tool, summary := Summary} | _]}], _Cols) ->
+    [{[bold, red], format(" a allow · d deny · v reads all of it · ~ts ~ts", [Tool, Summary])}];
 footer(_Ui, _Chosen, _Cols) ->
     [{[dim], <<" ", ?HINTS/binary>>}].
 
 prompt(message) -> ~" message> ";
 prompt(reason) -> ~" deny, tell it why (enter for no reason)> ";
 prompt(directory) -> ~" directory (enter for here)> ";
+prompt(search) -> ~" search the log (enter for none)> ";
 prompt({prompt, _Dir, ~""}) -> ~" prompt (enter for none, tab picks a mode)> ";
 prompt({prompt, _Dir, Mode}) -> format(" prompt (enter for none, tab mode: ~ts)> ", [mode(Mode)]).
 
@@ -487,6 +761,9 @@ clean(Line) ->
 
 plain(Text) ->
     re:replace(Text, ?UNSAFE, ~" ", [global, unicode, {return, binary}]).
+
+text(Line) ->
+    iolist_to_binary([Text || {_, Text} <- Line]).
 
 join([First | Parts], Separator) ->
     iolist_to_binary([First | [[Separator, Part] || Part <- Parts]]).
