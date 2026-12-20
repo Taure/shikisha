@@ -16,7 +16,9 @@ the CLI's `stream-json`, which can change between CLI versions.
 ## Install
 
 shikisha is one file. It needs Erlang/OTP 28 or later and the `claude` CLI on
-the PATH, and it has only been run on Linux.
+the PATH. It runs on Linux and macOS: the test suites and a run of the console
+in a terminal pass on both for every change. On macOS that is all the use it
+has had so far.
 
 Download `shikisha` from the
 [latest release](https://github.com/Taure/shikisha/releases/latest), make it
@@ -214,6 +216,8 @@ can attach at the same time and see the same sessions.
   save them, so the upgrade from v0.1 still closes them. `shikisha stop` from
   a build other than the daemon's also closes them, and says so.
 - The daemon logs to `~/.cache/shikisha/log/shikisha.log`.
+- On macOS the socket is `~/Library/Caches/shikisha/run/sock` and the log
+  `~/Library/Logs/shikisha/shikisha.log`.
 
 ### A new build without stopping
 

@@ -1,0 +1,73 @@
+#!/bin/sh
+# Drives the built console in a terminal of its own against the fake CLI:
+# start, a session that asks for permission, allow, list from the shell,
+# detach, stop. The suites cannot do this, they have no terminal.
+#
+# Needs tmux, and `rebar3 escriptize` to have run. Uses a private socket.
+set -eu
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+bin=$root/_build/default/bin/shikisha
+dir=$(mktemp -d /tmp/shikisha-smoke.XXXXXX)
+tmux="tmux -L shikisha-smoke-$$"
+export SHIKISHA_SOCKET="$dir/run/sock"
+export XDG_CACHE_HOME="$dir/cache"
+export SHIKISHA_CLAUDE="escript $root/test/shikisha_SUITE_data/fake_claude"
+
+finish() {
+    status=$?
+    if [ "$status" -ne 0 ]; then
+        echo "--- the screen when it failed"
+        $tmux capture-pane -p 2>/dev/null || true
+    fi
+    $tmux kill-server 2>/dev/null || true
+    "$bin" stop --forget >/dev/null 2>&1 || true
+    rm -rf "$dir"
+    exit "$status"
+}
+trap finish EXIT
+
+# Waits until the screen shows the text, for at most twenty seconds.
+shows() {
+    tries=0
+    until $tmux capture-pane -p | grep -q -- "$1"; do
+        tries=$((tries + 1))
+        if [ "$tries" -gt 100 ]; then
+            echo "the screen never showed: $1"
+            return 1
+        fi
+        sleep 0.2
+    done
+}
+
+$tmux new-session -d -x 110 -y 28 "$bin; echo \$? > $dir/status"
+shows "0 sessions"
+
+$tmux send-keys n Enter
+shows "prompt"
+$tmux send-keys -l perm
+$tmux send-keys Enter
+shows "1 waiting on you"
+shows "a allow"
+
+listed=$("$bin" ls)
+echo "$listed" | grep -q "awaiting_permission" || {
+    echo "ls did not list the waiting session: $listed"
+    exit 1
+}
+
+$tmux send-keys a
+shows "your turn"
+
+$tmux send-keys q
+tries=0
+until [ -s "$dir/status" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -le 100 ] || { echo "the console did not exit"; exit 1; }
+    sleep 0.2
+done
+[ "$(cat "$dir/status")" = 0 ] || { echo "the console exited with $(cat "$dir/status")"; exit 1; }
+
+"$bin" ls | grep -q "idle" || { echo "the session did not outlive the console"; exit 1; }
+"$bin" stop --forget
+echo "console smoke test passed"

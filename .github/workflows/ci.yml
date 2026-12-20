@@ -42,9 +42,34 @@ jobs:
       enable-elp-eqwalize: true
       enable-summary: true
 
-  # Tags and releases a push to main once ci passed.
+  # The shared workflow runs on Linux. This runs the suites on macOS, and the
+  # console in a terminal there, where no person tries it by hand.
+  macos:
+    name: macOS
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Install Erlang, rebar3 and tmux
+        run: brew install erlang rebar3 tmux
+      - name: Versions
+        run: |
+          sw_vers
+          erl -noshell -eval 'io:format("OTP ~s~n", [erlang:system_info(otp_release)]), halt().'
+      - name: EUnit
+        run: rebar3 eunit
+      - name: Common Test
+        run: rebar3 ct
+      - name: Console in a terminal
+        run: |
+          rebar3 escriptize
+          .github/scripts/console-smoke.sh
+
+  # Tags and releases a push to main once ci and macos passed.
   release:
-    needs: ci
+    needs: [ci, macos]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     uses: Taure/erlang-ci/.github/workflows/release.yml@v2.5.1
     permissions:

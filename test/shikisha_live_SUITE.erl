@@ -92,8 +92,12 @@ stop(Config) ->
     until(fun() -> running("sleep 17[4]") end, 1500),
     #{os_pid := OsPid} = info(Id),
     ok = shikisha:stop_session(Id),
-    until(fun() -> not filelib:is_dir("/proc/" ++ integer_to_list(OsPid)) end, 500),
+    until(fun() -> not alive(OsPid) end, 500),
     until(fun() -> not running("sleep 17[4]") end, 500).
+
+%% Not /proc, which macOS does not have.
+alive(OsPid) ->
+    os:cmd("kill -0 " ++ integer_to_list(OsPid) ++ " 2>/dev/null && echo alive") =/= [].
 
 running(Pattern) ->
     os:cmd("pgrep -f '" ++ Pattern ++ "'") =/= [].
@@ -131,7 +135,7 @@ restart(Config) ->
         }),
         #{session_id := Session, os_pid := OsPid} = state(Id, idle),
         ok = application:stop(shikisha),
-        until(fun() -> not filelib:is_dir("/proc/" ++ integer_to_list(OsPid)) end, 500),
+        until(fun() -> not alive(OsPid) end, 500),
         {ok, _} = application:ensure_all_started(shikisha),
         #{state := idle, session_id := Session, turns := Turns} = info(Id),
         ?assertEqual([~"! resumed after the daemon restarted"], log(Id)),

@@ -13,7 +13,8 @@ console is a client that attaches over a unix socket and can detach.
   pending permission requests. Restarts `claude` with `--resume` when it dies.
 - `shikisha_fleet`: registry (id to pid) and admission. Rebuilds itself from
   `shikisha_session_sup` when it restarts.
-- `shikisha_admission`: pure limits check and `/proc/meminfo` reader.
+- `shikisha_admission`: pure limits check, and the free memory from
+  `/proc/meminfo` on Linux and `vm_stat` on macOS.
 - `shikisha_store`: the saved sessions file beside the socket. Encodes,
   decodes and validates entries; the fleet is the only one that writes it and
   resumes what it holds when the daemon starts. `shikisha stop --forget`
@@ -150,6 +151,11 @@ console is a client that attaches over a unix socket and can detach.
 - `shikisha_reload:beams/1` unpacks only the entries it will load, at most
   256 of them and 32 MB, from a file no larger than 64 MB that is not
   world-writable. Keep `bounded_test_` and `shared_build_test` passing.
+
+- Linux and macOS are both supported. Nothing in `src` reads `/proc` or
+  runs a command that only one of them has without a branch on `os:type/0`,
+  and the suites use `kill -0`, not `/proc`, to see a process. The `macos`
+  job in CI runs the suites and `.github/scripts/console-smoke.sh` there.
 
 ## Checks
 

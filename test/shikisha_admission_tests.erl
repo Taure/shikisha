@@ -20,8 +20,24 @@ parse_test() ->
     ?assertEqual(11328, shikisha_admission:parse(Meminfo)),
     ?assertEqual(undefined, shikisha_admission:parse(~"MemTotal: 1 kB\n")).
 
+pages_test() ->
+    Stat = <<
+        "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
+        "Pages free:                               10000.\n"
+        "Pages active:                            300000.\n"
+        "Pages inactive:                          200000.\n"
+        "Pages speculative:                         5000.\n"
+        "Pages wired down:                        100000.\n"
+    >>,
+    ?assertEqual(3359, shikisha_admission:pages(Stat)),
+    ?assertEqual(undefined, shikisha_admission:pages(~"Pages free:   10000.\n")),
+    ?assertEqual(undefined, shikisha_admission:pages(~"vm_stat: command not found\n")),
+    ?assertEqual(undefined, shikisha_admission:pages(<<>>)).
+
+%% Linux and macOS are the systems shikisha runs on, and on both it knows.
 free_mb_test() ->
-    case filelib:is_file("/proc/meminfo") of
-        true -> ?assert(is_integer(shikisha_admission:free_mb()));
-        false -> ?assertEqual(undefined, shikisha_admission:free_mb())
+    case {os:type(), filelib:is_file("/proc/meminfo")} of
+        {{unix, darwin}, _} -> ?assert(is_integer(shikisha_admission:free_mb()));
+        {_, true} -> ?assert(is_integer(shikisha_admission:free_mb()));
+        {_, false} -> ?assertEqual(undefined, shikisha_admission:free_mb())
     end.
