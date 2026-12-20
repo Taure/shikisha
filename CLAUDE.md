@@ -39,8 +39,11 @@ console is a client that attaches over a unix socket and can detach.
   OTP crash and supervisor reports to the process, the error and the stack.
 - `shikisha_tui`: raw-mode terminal process. Reads keys, runs the reducer,
   performs the actions through `shikisha_client`, paints the frame.
+- `shikisha_cli`: pure. The commands for scripts: turns the arguments into a
+  command, the command into one request, and the reply into what is printed.
 - `shikisha`: public API and the escript entry point: `shikisha` attaches and
-  starts the daemon if needed, `shikisha daemon`, `shikisha stop`.
+  starts the daemon if needed, `shikisha daemon`, `shikisha stop`, and the
+  commands of `shikisha_cli`.
 
 ## Rules
 
@@ -49,8 +52,20 @@ console is a client that attaches over a unix socket and can detach.
   paths and account rate-limit data. Tests use
   `test/shikisha_SUITE_data/fake_claude`.
 - Text from a session reaches the terminal only through
-  `shikisha_screen:frame/3`, which strips control characters. Do not write
-  session text to the terminal any other way.
+  `shikisha_screen:frame/3`, or through `shikisha_screen:safe/1` for a command
+  that prints without a frame. Both strip control characters, and `safe/1`
+  also the format characters and line separators. Do not write session text
+  to the terminal any other way. Keep `ls_unsafe_test`, `show_unsafe_test`
+  and `safe_test_` passing.
+- The commands for scripts never start a daemon and never go around
+  `shikisha_conn`: a command is one request from the closed set. A reply
+  they cannot read is an error with exit status 1, never a crash. Keep
+  `shell` and `shell_stranger` passing: they hold the exit statuses and what
+  goes to stdout and stderr.
+- An answer to a permission request names the request, in the session, over
+  the socket, in the console and in the shell, and only the oldest request
+  of a session is answered. Never add a way to answer "whatever waits". Keep
+  `two_requests`, `answers` and `answer_names_the_request_test` passing.
 - Styling is a list of atoms on a span, turned into escape codes only in
   `shikisha_screen:paint/1`. Never put an escape sequence in span text.
 - A session must never leave a `claude` process behind. `stop_kills` and the

@@ -44,6 +44,11 @@ _build/default/bin/shikisha
 | `shikisha stop` | stop the daemon; its sessions resume at the next start |
 | `shikisha stop --forget` | close every session for good and stop the daemon |
 | `shikisha daemon` | run the daemon in the foreground |
+| `shikisha ls` | list the sessions, one per line |
+| `shikisha show ID` | print the permission request a session waits on, all of it |
+| `shikisha send ID TEXT` | send a message to a session |
+| `shikisha allow ID REQUEST` | allow that permission request |
+| `shikisha deny ID REQUEST [REASON]` | deny it, and tell the session why |
 
 | Key | Action |
 | --- | --- |
@@ -78,6 +83,11 @@ that the request ends there, and a run of 32 or more blanks is written out as
 `[5000 blanks]`, so nothing can sit out of sight below what looks like the
 end. The view is of one request: when that one is answered elsewhere or
 withdrawn, the view closes, and no key answers the request behind it.
+
+An answer is always for one request. `a`, `d` and `D` send the id of the
+request the footer or the view shows, and the daemon refuses an answer for
+any other: if the session has moved on to another request while you typed a
+reason, nothing is denied or allowed and the console says so.
 
 A search matches the text as typed, without regard to case, and marks every
 match; the rule above the log says which one you are at. It stays on that
@@ -117,9 +127,53 @@ to switch. The list shows what the CLI reports, so it also follows a change
 the session makes itself, such as leaving plan mode. shikisha never sets
 `bypassPermissions` or `dontAsk`, from the console or over the socket.
 
+## From the shell
+
+`ls`, `show`, `send`, `allow` and `deny` talk to a daemon that is already
+running and never start one.
+
+```sh
+$ shikisha ls
+1	awaiting_permission	default	3	0.12	/home/me/app	toolu_01ab	Bash rebar3 ct	fix the flaky test
+2	idle	plan	1	0.02	/home/me/lib	-	-	plan the release
+$ shikisha show 1
+toolu_01ab	Bash
+command: rebar3 ct
+description: Run the suites
+$ shikisha allow 1 toolu_01ab
+$ shikisha send 2 go ahead with the plan
+```
+
+A line of `ls` is the id, the state, the permission mode, the turns, the cost
+in dollars, the directory, the id of the request the session waits on, what
+that request asks and the title, with a tab between them and `-` for a field
+that is empty.
+
+- What `ls` prints of a request is a summary for a person: the tool and the
+  first line of its command or path, cut at 200 characters. It is not the
+  request.
+  `show` prints the request: its id and the tool on the first line, then
+  every field of the input, whole.
+- `allow` and `deny` name the request they answer, with the id that `ls` and
+  `show` print. Only the oldest request of a session can be answered, and an
+  answer for any other is refused with exit status 1. So what a script allows
+  is what it read, never a request that arrived in between.
+- A command prints nothing on stderr and exits with 0 when it worked. It
+  exits with 1 and one line on stderr when it did not: no daemon, a session
+  or request that is gone, a daemon from another build, or no answer within
+  ten seconds. It exits with 64 and the usage on stderr when the arguments
+  are not a command.
+- Text from a session never holds a tab, a line break or another control or
+  format character here: each is printed as a space, so a field is always one
+  field and a line one line. A field that is not UTF-8 is printed as `?`.
+- Arguments are read as UTF-8 and output is written as UTF-8, whatever the
+  locale says.
+
 From `rebar3 shell` the same operations are functions in `shikisha`:
-`start_session/1`, `sessions/0`, `send/2`, `allow/1`, `deny/1`, `deny/2`,
-`mode/2`, `interrupt/1`, `log/1`, `styled/1`, `stop_session/1`, `watch/0`. `log/1` returns plain text
+`start_session/1`, `sessions/0`, `send/2`, `allow/2`, `deny/2`, `deny/3`,
+`mode/2`, `interrupt/1`, `log/1`, `styled/1`, `stop_session/1`, `watch/0`.
+`allow` and `deny` take the session and the id of the request, as `info/1`
+lists it under `pending`. `log/1` returns plain text
 lines, `styled/1` the same lines as `{Styles, Text}` spans. A session
 started with `args` is not saved for the next daemon: the arguments are not
 in the sessions file, and without them it would come back as another session.

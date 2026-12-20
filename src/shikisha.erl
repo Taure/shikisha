@@ -8,9 +8,9 @@
     log/1,
     styled/1,
     send/2,
-    allow/1,
-    deny/1,
+    allow/2,
     deny/2,
+    deny/3,
     mode/2,
     interrupt/1,
     watch/0
@@ -24,6 +24,7 @@
 -define(ATTACH_TRIES, 100).
 -define(ATTACH_MS, 50).
 -define(SOCKET_BYTES, 100).
+-define(ANSWER_MS, 10000).
 
 -spec start_session(shikisha_fleet:opts()) -> {ok, id()} | {error, term()}.
 start_session(Opts) ->
@@ -60,17 +61,19 @@ styled(Id) ->
 send(Id, Text) ->
     request(Id, {send, Text}).
 
--spec allow(id()) -> ok | {error, atom()}.
-allow(Id) ->
-    request(Id, allow).
-
--spec deny(id()) -> ok | {error, atom()}.
-deny(Id) ->
-    deny(Id, ~"Denied by the operator").
+%% `Request` is the id of the permission request, as `info/1` lists it under
+%% `pending`. Only the oldest one is answered.
+-spec allow(id(), binary()) -> ok | {error, atom()}.
+allow(Id, Request) ->
+    request(Id, {allow, Request}).
 
 -spec deny(id(), binary()) -> ok | {error, atom()}.
-deny(Id, Message) ->
-    request(Id, {deny, Message}).
+deny(Id, Request) ->
+    deny(Id, Request, ~"Denied by the operator").
+
+-spec deny(id(), binary(), binary()) -> ok | {error, atom()}.
+deny(Id, Request, Message) ->
+    request(Id, {deny, Request, Message}).
 
 -spec mode(id(), binary()) -> ok | {error, atom()}.
 mode(Id, Mode) ->
@@ -84,7 +87,7 @@ interrupt(Id) ->
 watch() ->
     pg:join(shikisha, watchers, self()).
 
--spec main([string()]) -> no_return().
+-spec main([term()]) -> no_return().
 main([]) ->
     ok = log_to_file(),
     case attach(socket()) of
@@ -113,14 +116,60 @@ main(["stop"]) ->
     stop(keep);
 main(["stop", "--forget"]) ->
     stop(forget);
-main(_Args) ->
-    io:put_chars(
-        "usage: shikisha                 attach the console, starting the daemon if needed\n"
-        "       shikisha daemon          run the daemon in the foreground\n"
-        "       shikisha stop            stop the daemon, its sessions resume at the next start\n"
-        "       shikisha stop --forget   close every session for good and stop the daemon\n"
-    ),
-    halt(64).
+main(Args) ->
+    case shikisha_cli:command(Args) of
+        {ok, Command} ->
+            run(Command);
+        usage ->
+            ok = io:put_chars(standard_error, shikisha_cli:usage()),
+            halt(64)
+    end.
+
+%% A command for a script: one request to a daemon that is already there. It
+%% never starts one, and it does not wait for an answer for ever.
+-spec run(shikisha_cli:command()) -> no_return().
+run(Command) ->
+    ok = logger:set_primary_config(level, none),
+    ok = io:setopts(standard_io, [{encoding, unicode}]),
+    ok = io:setopts(standard_error, [{encoding, unicode}]),
+    _ = application:load(shikisha),
+    Socket = socket(),
+    Main = self(),
+    _ = spawn_link(fun() -> Main ! {answered, asked(Command, Socket)} end),
+    receive
+        {answered, {fail, Reason}} -> fail(Reason);
+        {answered, {ok, Output}} -> answer(0, standard_io, Output);
+        {answered, {error, Message}} -> answer(1, standard_error, complaint(Message))
+    after patience(application:get_env(shikisha, answer_ms)) ->
+        answer(1, standard_error, complaint(~"the daemon did not answer"))
+    end.
+
+-spec asked(shikisha_cli:command(), file:filename_all()) ->
+    {ok, iodata()} | {error, binary()} | {fail, term()}.
+asked(Command, Socket) ->
+    case shikisha_client:attach(Socket) of
+        {ok, Client} ->
+            Reply = shikisha_client:call(Client, shikisha_cli:request(Command)),
+            shikisha_cli:reply(Command, Reply);
+        {error, {Final, _} = Reason} when Final =:= version; Final =:= shared_directory ->
+            {fail, Reason};
+        {error, Reason} when Reason =:= enoent; Reason =:= econnrefused ->
+            {error, ~"no daemon is running"};
+        {error, Reason} ->
+            Shown = shikisha_screen:safe(shikisha_screen:reason(Reason)),
+            {error, <<"the daemon could not be reached: ", Shown/binary>>}
+    end.
+
+patience({ok, Ms}) when is_integer(Ms), Ms > 0 -> Ms;
+patience(_Unset) -> ?ANSWER_MS.
+
+complaint(Message) ->
+    [~"shikisha: ", Message, $\n].
+
+-spec answer(0 | 1, standard_io | standard_error, iodata()) -> no_return().
+answer(Status, Device, Output) ->
+    ok = io:put_chars(Device, Output),
+    halt(Status).
 
 -spec stop(keep | forget) -> no_return().
 stop(How) ->

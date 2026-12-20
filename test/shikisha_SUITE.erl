@@ -9,6 +9,7 @@
     idle_start/1,
     allow/1,
     deny/1,
+    two_requests/1,
     long_permission/1,
     mode/1,
     mode_resumed/1,
@@ -36,6 +37,7 @@ all() ->
         idle_start,
         allow,
         deny,
+        two_requests,
         long_permission,
         mode,
         mode_resumed,
@@ -102,13 +104,15 @@ markdown(_Config) ->
 idle_start(_Config) ->
     {ok, Id} = shikisha:start_session(#{}),
     #{state := idle, title := ~"", turns := 0} = info(Id),
-    ?assertEqual({error, nothing_pending}, shikisha:allow(Id)),
+    ?assertEqual({error, nothing_pending}, shikisha:allow(Id, ~"r")),
+    ?assertEqual({error, nothing_pending}, shikisha:deny(Id, ~"r")),
     ?assertEqual({error, idle}, shikisha:interrupt(Id)).
 
 allow(_Config) ->
     {ok, Id} = shikisha:start_session(#{prompt => ~"perm"}),
-    #{pending := [#{tool := ~"Bash", summary := ~"touch x"}]} = state(Id, awaiting_permission),
-    ok = shikisha:allow(Id),
+    #{pending := [#{id := Request, tool := ~"Bash", summary := ~"touch x"}]} =
+        state(Id, awaiting_permission),
+    ok = shikisha:allow(Id, Request),
     #{pending := []} = state(Id, idle),
     ?assertEqual(
         [
@@ -125,10 +129,26 @@ allow(_Config) ->
 
 deny(_Config) ->
     {ok, Id} = shikisha:start_session(#{prompt => ~"perm"}),
-    _ = state(Id, awaiting_permission),
-    ok = shikisha:deny(Id, ~"not today"),
+    ok = shikisha:deny(Id, asked(Id), ~"not today"),
     _ = state(Id, idle),
     ?assert(lists:member(~"denied: not today", log(Id))).
+
+%% An answer is for the request it names, and only the oldest can be answered.
+two_requests(_Config) ->
+    {ok, Id} = shikisha:start_session(#{prompt => ~"two"}),
+    until(fun() -> length(maps:get(pending, info(Id))) =:= 2 end),
+    #{pending := [#{id := First}, #{id := Second}], os_pid := OsPid} = info(Id),
+    ?assertEqual({error, another_request}, shikisha:allow(Id, Second)),
+    ?assertEqual({error, another_request}, shikisha:deny(Id, Second, ~"no")),
+    ?assertEqual({error, another_request}, shikisha:allow(Id, ~"req-z")),
+    #{state := awaiting_permission, pending := [_, _], os_pid := OsPid} = info(Id),
+    ok = shikisha:deny(Id, First, ~"no"),
+    ?assertEqual({error, another_request}, shikisha:allow(Id, First)),
+    ok = shikisha:allow(Id, Second),
+    #{pending := []} = state(Id, idle),
+    ?assertEqual({error, nothing_pending}, shikisha:allow(Id, Second)),
+    ?assert(lists:member(~"a deny", log(Id))),
+    ?assert(lists:member(~"b allow", log(Id))).
 
 long_permission(_Config) ->
     {ok, Id} = shikisha:start_session(#{prompt => ~"long"}),
@@ -144,7 +164,7 @@ long_permission(_Config) ->
         ],
         log(Id)
     ),
-    ok = shikisha:deny(Id),
+    ok = shikisha:deny(Id, asked(Id)),
     _ = state(Id, idle).
 
 mode(_Config) ->
@@ -270,9 +290,9 @@ invalid_text(_Config) ->
     {ok, Id} = shikisha:start_session(#{prompt => ~"perm"}),
     #{os_pid := OsPid} = state(Id, awaiting_permission),
     ?assertEqual({error, invalid_text}, shikisha:send(Id, <<255>>)),
-    ?assertEqual({error, invalid_text}, shikisha:deny(Id, <<255>>)),
+    ?assertEqual({error, invalid_text}, shikisha:deny(Id, asked(Id), <<255>>)),
     #{state := awaiting_permission, os_pid := OsPid, pending := [_]} = info(Id),
-    ok = shikisha:deny(Id, ~"nej tack"),
+    ok = shikisha:deny(Id, asked(Id), ~"nej tack"),
     _ = state(Id, idle),
     ?assert(lists:member(~"denied: nej tack", log(Id))).
 
@@ -358,6 +378,10 @@ gone(Id) ->
         {shikisha, Id, changed} -> gone(Id)
     after 5000 -> ct:fail(not_gone)
     end.
+
+asked(Id) ->
+    #{pending := [#{id := Request} | _]} = state(Id, awaiting_permission),
+    Request.
 
 state(Id, Wanted) ->
     until(fun() -> maps:get(state, info(Id)) =:= Wanted end),

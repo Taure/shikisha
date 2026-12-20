@@ -9,7 +9,7 @@ attaches to the user's real daemon and their live sessions.
    `tmux -L shikisha-try new-session -d -x 110 -y 28 "env SHIKISHA_SOCKET=/tmp/shikisha-try/run/sock XDG_CACHE_HOME=/tmp/shikisha-try/cache SHIKISHA_CLAUDE='escript $PWD/test/shikisha_SUITE_data/fake_claude' _build/try/bin/shikisha"`
 3. Send keys with `tmux -L shikisha-try send-keys`, read the screen with
    `tmux -L shikisha-try capture-pane -p`. The fake reacts to the prompts
-   `perm`, `long`, `plan`, `slow`, `crash`, `noise` and `big`; anything else is
+   `perm`, `two`, `long`, `plan`, `slow`, `crash`, `noise` and `big`; anything else is
    echoed.
 4. `q` detaches and leaves the sessions running. Start the same command in a
    second tmux window to attach again or to try two consoles at once.
