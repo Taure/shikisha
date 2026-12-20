@@ -4,10 +4,11 @@
 -include_lib("kernel/include/logger.hrl").
 -include_lib("kernel/include/file.hrl").
 
--export([start_link/1, attach/0, shutdown/1, wait/0, guarded/1]).
--export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
+-export([start_link/1, attach/0, detach/0, shutdown/1, wait/0, wait/1, guarded/1]).
+-export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
 
 -define(IDLE_MS, 30000).
+-define(WAIT_MS, 1000).
 -define(FRAME_MAX, 1 bsl 20).
 -define(TYPE_BITS, 8#170000).
 -define(SOCKET_BITS, 8#140000).
@@ -32,14 +33,30 @@ shutdown(How) ->
         Kept when is_integer(Kept), Kept >= 0 -> Kept
     end.
 
+%% Closes the connection of every attached console.
+-spec detach() -> ok.
+detach() ->
+    ok = gen_server:call(?MODULE, detach).
+
 -spec wait() -> ok.
 wait() ->
-    try
-        ok = gen_server:call(?MODULE, wait, infinity)
+    case wait(?WAIT_MS) of
+        ok -> ok;
+        timeout -> ?MODULE:wait()
+    end.
+
+%% With a time limit for a caller that has to come back, as the daemon's main
+%% process does to leave code a reload replaced.
+-spec wait(timeout()) -> ok | timeout.
+wait(Ms) ->
+    try gen_server:call(?MODULE, wait, Ms) of
+        ok -> ok
     catch
+        exit:{timeout, _} ->
+            timeout;
         exit:_ ->
             timer:sleep(100),
-            wait()
+            timeout
     end.
 
 -spec guarded(file:filename_all()) -> ok | {error, term()}.
@@ -77,8 +94,14 @@ handle_call({shutdown, How}, _From, State) ->
     {reply, Kept, close(State)};
 handle_call(wait, _From, #{listen := closed} = State) ->
     {reply, ok, State};
-handle_call(wait, From, #{waiters := Waiters} = State) ->
-    {noreply, State#{waiters := [From | Waiters]}}.
+handle_call(wait, {Pid, _Tag} = From, #{waiters := Waiters} = State) ->
+    Others = [Waiter || {Other, _} = Waiter <- Waiters, Other =/= Pid],
+    {noreply, State#{waiters := [From | Others]}};
+%% Not the caller: the connection that asked for the reload has its answer
+%% still to send.
+handle_call(detach, {Caller, _Tag}, #{clients := Clients} = State) ->
+    _ = [exit(Pid, shutdown) || Pid <- Clients, Pid =/= Caller],
+    {reply, ok, State}.
 
 handle_cast({accepted, Pid}, #{acceptor := Pid} = State) ->
     {noreply, accept(State)};
@@ -102,6 +125,9 @@ handle_info(_Info, State) ->
 terminate(_Reason, State) ->
     _ = close(State),
     ok.
+
+code_change(_Vsn, State, _Extra) ->
+    {ok, State}.
 
 listen(Path) ->
     Options = [

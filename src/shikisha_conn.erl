@@ -1,7 +1,7 @@
 -module(shikisha_conn).
 
 -export([start_link/1, version/0]).
--export([init/1]).
+-export([init/1, serve/1]).
 
 -type id() :: shikisha_session:id().
 -type request() ::
@@ -18,11 +18,13 @@
     | {interrupt, id()}
     | {close, id()}
     | shutdown
-    | {shutdown, keep | forget}.
+    | {shutdown, keep | forget}
+    | reload.
 
 -export_type([request/0]).
 
 -define(VERSION, 5).
+-define(TURN_MS, 5000).
 
 -spec start_link(gen_tcp:socket()) -> pid().
 start_link(Listen) ->
@@ -32,30 +34,42 @@ start_link(Listen) ->
 version() ->
     ?VERSION.
 
+%% `init/1` and `serve/1` call themselves by their full name, and at least
+%% every ?TURN_MS, so that a connection leaves the code a reload replaced.
 -spec init(gen_tcp:socket()) -> ok.
 init(Listen) ->
-    case gen_tcp:accept(Listen) of
+    case gen_tcp:accept(Listen, ?TURN_MS) of
         {ok, Socket} ->
             ok = gen_server:cast(shikisha_server, {accepted, self()}),
-            serve(Socket);
+            ?MODULE:serve(Socket);
+        {error, timeout} ->
+            ?MODULE:init(Listen);
         {error, closed} ->
             ok;
         {error, Reason} ->
             exit({accept, Reason})
     end.
 
+-spec serve(gen_tcp:socket()) -> ok.
 serve(Socket) ->
-    ok = inet:setopts(Socket, [{active, once}]),
-    receive
-        {tcp, Socket, Frame} -> push(Socket, {reply, handle(decode(Frame))});
-        {shikisha, Id, Event} -> push(Socket, {event, Id, Event});
-        {tcp_closed, Socket} -> ok;
-        {tcp_error, Socket, _Reason} -> ok
+    %% A socket that closed while this loop came round cannot be set, and
+    %% then there is nobody left to serve.
+    case inet:setopts(Socket, [{active, once}]) of
+        ok ->
+            receive
+                {tcp, Socket, Frame} -> push(Socket, {reply, handle(decode(Frame))});
+                {shikisha, Id, Event} -> push(Socket, {event, Id, Event});
+                {tcp_closed, Socket} -> ok;
+                {tcp_error, Socket, _Reason} -> ok
+            after ?TURN_MS -> ?MODULE:serve(Socket)
+            end;
+        {error, _} ->
+            ok
     end.
 
 push(Socket, Term) ->
     case gen_tcp:send(Socket, term_to_binary(Term)) of
-        ok -> serve(Socket);
+        ok -> ?MODULE:serve(Socket);
         {error, _} -> ok
     end.
 
@@ -111,5 +125,16 @@ handle({shutdown, keep}) ->
 handle({shutdown, forget}) ->
     _ = shikisha_server:shutdown(forget),
     ok;
+handle(reload) ->
+    reloaded(shikisha_reload:run());
 handle(_Request) ->
     {error, unsupported}.
+
+%% This clause is the code from before the reload, `?MODULE:version/0` the code
+%% after it. A console that attached to the old protocol cannot stay.
+reloaded({ok, Modules}) ->
+    Detached = ?MODULE:version() =/= ?VERSION,
+    _ = Detached andalso shikisha_server:detach(),
+    {ok, #{loaded => Modules, detached => Detached, path => shikisha_reload:path()}};
+reloaded({error, Reason}) ->
+    {error, Reason}.

@@ -34,6 +34,9 @@ console is a client that attaches over a unix socket and can detach.
   daemon is done (`wait/0` returns).
 - `shikisha_conn`: one process per connection. Decodes a request, calls
   `shikisha`, forwards session events. The request set is closed.
+- `shikisha_reload`: loads the modules that changed in the daemon's own
+  escript, with the processes that keep state held still, then has them carry
+  their state over through `code_change`.
 - `shikisha_client`: the console's end of the socket.
 - `shikisha_log`: pure. The logger filter for the daemon's log file. Reduces
   OTP crash and supervisor reports to the process, the error and the stack.
@@ -42,8 +45,8 @@ console is a client that attaches over a unix socket and can detach.
 - `shikisha_cli`: pure. The commands for scripts: turns the arguments into a
   command, the command into one request, and the reply into what is printed.
 - `shikisha`: public API and the escript entry point: `shikisha` attaches and
-  starts the daemon if needed, `shikisha daemon`, `shikisha stop`, and the
-  commands of `shikisha_cli`.
+  starts the daemon if needed, `shikisha daemon`, `shikisha stop`,
+  `shikisha reload`, and the commands of `shikisha_cli`.
 
 ## Rules
 
@@ -126,6 +129,27 @@ console is a client that attaches over a unix socket and can detach.
 - ELP cannot parse a sigil string that ends in an escaped backslash, such as
   `~"a\\"`, and reports syntax errors for the rest of the file. Build that
   binary from parts: `<<"a", $\\>>`.
+- `reload` loads from the escript the daemon was started from and from
+  nowhere else. The request is the bare atom; never add a path or code to it.
+  `shikisha_reload:beams/1` takes only `shikisha/ebin/shikisha*.beam` whose
+  module is the file's name. Keep `beams_test` passing.
+- A process that lives as long as the daemon must not stay in old code. A
+  loop outside a behaviour calls itself by its full name and at least every
+  few seconds: `shikisha_conn:serve/1`, `shikisha:await/0`. Never block
+  forever in a local call. `reload_daemon` loads the same modules twice and
+  fails if one of them does.
+- A change to what a session, the fleet or the server keeps in its state
+  comes with a `code_change` clause that takes the old shape.
+- The swap runs in a process of its own, never in the connection that asked:
+  a process that dies between suspend and resume leaves the fleet and the
+  sessions held for good. Nothing is loaded unless every holder is
+  suspended, and every holder is resumed whatever happened. The sessions
+  are suspended before the fleet and the server, and all within two
+  seconds: a console calls the fleet with a five second limit. Keep
+  `reload_slow` and `reload_carries` passing.
+- `shikisha_reload:beams/1` unpacks only the entries it will load, at most
+  256 of them and 32 MB, from a file no larger than 64 MB that is not
+  world-writable. Keep `bounded_test_` and `shared_build_test` passing.
 
 ## Checks
 

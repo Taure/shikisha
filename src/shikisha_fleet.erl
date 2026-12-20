@@ -4,7 +4,7 @@
 -include_lib("kernel/include/logger.hrl").
 
 -export([start_link/0, start/1, stop/1, stop_all/1, pid/1, pids/0, keep/1, forget/1]).
--export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
+-export([init/1, handle_call/3, handle_cast/2, handle_info/2, code_change/3]).
 
 -type opts() :: #{
     cwd => binary(),
@@ -194,6 +194,9 @@ close(Id, Pid) ->
 gone(Id) ->
     _ = [Watcher ! {shikisha, Id, gone} || Watcher <- pg:get_members(shikisha, watchers)],
     ok.
+
+code_change(_Vsn, State, _Extra) ->
+    {ok, State}.
 
 adopt(Pid) ->
     _ = monitor(process, Pid),
