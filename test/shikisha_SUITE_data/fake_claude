@@ -62,6 +62,21 @@ handle(
 handle(
     #{
         ~"type" := ~"control_response",
+        ~"response" := #{
+            ~"request_id" := <<"req-", Which/binary>>,
+            ~"response" := #{~"behavior" := Behavior}
+        }
+    },
+    _Session
+) when Which =:= ~"a"; Which =:= ~"b" ->
+    say(<<Which/binary, " ", Behavior/binary>>),
+    case Which of
+        ~"a" -> ok;
+        ~"b" -> result(~"success", false)
+    end;
+handle(
+    #{
+        ~"type" := ~"control_response",
         ~"response" := #{~"request_id" := ~"req-1", ~"response" := Response}
     },
     _Session
@@ -102,6 +117,18 @@ user(~"long", _Session) ->
         request_id => ~"req-1",
         request => #{subtype => can_use_tool, tool_name => ~"Bash", input => Input}
     });
+user(~"two", _Session) ->
+    _ = [
+        emit(#{
+            type => control_request,
+            request_id => Id,
+            request => #{
+                subtype => can_use_tool, tool_name => ~"Bash", input => #{command => Command}
+            }
+        })
+     || {Id, Command} <- [{~"req-a", ~"ls"}, {~"req-b", ~"rm -rf x"}]
+    ],
+    ok;
 user(~"plan", _Session) ->
     put(mode, ~"default"),
     emit(#{type => system, subtype => status, status => null, permissionMode => ~"default"}),

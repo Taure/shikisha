@@ -41,8 +41,8 @@
     info
     | log
     | {send, binary()}
-    | allow
-    | {deny, binary()}
+    | {allow, binary()}
+    | {deny, binary(), binary()}
     | {mode, binary()}
     | interrupt
     | entry.
@@ -148,11 +148,21 @@ handle_event({call, From}, {send, Text}, State, Data) ->
         {true, idle} -> {next_state, working, keep(prompt(Text, Data)), [{reply, From, ok}]};
         {true, _} -> {keep_state, keep(prompt(Text, Data)), [{reply, From, ok}]}
     end;
-handle_event({call, From}, allow, awaiting_permission, #{pending := [Request | _]} = Data) ->
+%% An answer names the request it is for, and only the oldest one can be
+%% answered: what is allowed is what the caller was shown.
+handle_event(
+    {call, From},
+    {allow, Id},
+    awaiting_permission,
+    #{pending := [#{id := Id} = Request | _]} = Data
+) ->
     write(shikisha_proto:allow(Request), Data),
     answered({[green], ~"  ⎿ allowed"}, From, Data);
 handle_event(
-    {call, From}, {deny, Message}, awaiting_permission, #{pending := [Request | _]} = Data
+    {call, From},
+    {deny, Id, Message},
+    awaiting_permission,
+    #{pending := [#{id := Id} = Request | _]} = Data
 ) ->
     case shikisha_proto:valid(Message) of
         true ->
@@ -161,6 +171,10 @@ handle_event(
         false ->
             {keep_state_and_data, [{reply, From, {error, invalid_text}}]}
     end;
+handle_event({call, From}, {allow, _Other}, awaiting_permission, _Data) ->
+    {keep_state_and_data, [{reply, From, {error, another_request}}]};
+handle_event({call, From}, {deny, _Other, _Message}, awaiting_permission, _Data) ->
+    {keep_state_and_data, [{reply, From, {error, another_request}}]};
 handle_event({call, From}, {mode, Mode}, _State, Data) ->
     case lists:member(Mode, shikisha_proto:modes()) of
         true ->

@@ -63,15 +63,50 @@ mode_test() ->
     ?assertMatch({_, []}, shikisha_screen:key({char, $m}, ui(), [])).
 
 reason_input_test() ->
-    Sessions = [session(7, awaiting_permission)],
+    Sessions = [asking(7, ~"r", ~"Bash", #{})],
     Ui = (ui())#{selected := 7},
     {Asking, []} = shikisha_screen:key({char, $D}, Ui, Sessions),
-    ?assertMatch(#{mode := {input, reason, ~""}}, Asking),
-    ?assertEqual({Ui, [{deny, 7}]}, shikisha_screen:key(enter, Asking, Sessions)),
+    ?assertMatch(#{mode := {input, {reason, ~"r"}, ~""}}, Asking),
+    ?assertEqual({Ui, [{deny, 7, ~"r"}]}, shikisha_screen:key(enter, Asking, Sessions)),
     Typed = type([{char, $n}, {char, $o}], Asking),
-    ?assertEqual({Ui, [{deny, 7, ~"no"}]}, shikisha_screen:key(enter, Typed, Sessions)),
+    ?assertEqual({Ui, [{deny, 7, ~"r", ~"no"}]}, shikisha_screen:key(enter, Typed, Sessions)),
     ?assertEqual({Ui, []}, shikisha_screen:key(esc, Typed, Sessions)),
-    ?assertMatch({#{mode := normal}, []}, shikisha_screen:key({char, $D}, ui(), [])).
+    ?assertMatch({#{mode := normal}, []}, shikisha_screen:key({char, $D}, ui(), [])),
+    ?assertMatch(
+        {#{mode := normal, note := ~"no permission request is waiting"}, []},
+        shikisha_screen:key({char, $D}, Ui, [session(7)])
+    ).
+
+%% An answer names the request the operator saw. When another one has taken
+%% its place while the reason was typed, the answer still names the first, and
+%% the daemon refuses it.
+answer_names_the_request_test() ->
+    Ui = (ui())#{selected := 7},
+    First = asking(7, ~"r1", ~"Bash", #{}),
+    Second = asking(7, ~"r2", ~"Bash", #{}),
+    Typed = type([{char, $D}, {char, $n}, {char, $o}], Ui, [First]),
+    ?assertEqual({Ui, [{deny, 7, ~"r1", ~"no"}]}, shikisha_screen:key(enter, Typed, [Second])),
+    ?assertEqual({Ui, [{allow, 7, ~"r2"}]}, shikisha_screen:key({char, $a}, Ui, [Second])),
+    Gone = Typed#{selected := undefined},
+    ?assertMatch(
+        {#{mode := normal, note := ~"that session is gone"}, []},
+        shikisha_screen:key(enter, Gone, [])
+    ).
+
+safe_test_() ->
+    [
+        ?_assertEqual(Expected, shikisha_screen:safe(Text))
+     || {Text, Expected} <- [
+            {~"plain text", ~"plain text"},
+            {~"a\tb\nc\e[2Jd", ~"a b c [2Jd"},
+            {<<"a", 16#2028/utf8, "b", 16#2029/utf8, "c">>, ~"a b c"},
+            {<<"a", 16#202E/utf8, "b", 16#200B/utf8, "c", 16#FEFF/utf8>>, ~"a b c "},
+            {<<"a", 16#E0041/utf8, 16#9B/utf8, "b">>, ~"a  b"},
+            {~"日本語", ~"日本語"},
+            {<<"a", 255>>, ~"?"},
+            {<<>>, <<>>}
+        ]
+    ].
 
 alert_test() ->
     Asking = fun(Request) ->
@@ -133,8 +168,18 @@ waiting_test() ->
 actions_test() ->
     Ui = (ui())#{selected := 7, note := ~"old"},
     Sessions = [session(7)],
-    ?assertEqual({Ui#{note := ~""}, [{allow, 7}]}, shikisha_screen:key({char, $a}, Ui, Sessions)),
-    ?assertMatch({_, [{deny, 7}]}, shikisha_screen:key({char, $d}, Ui, Sessions)),
+    Asking = [asking(7, ~"r", ~"Bash", #{})],
+    ?assertEqual(
+        {Ui#{note := ~""}, [{allow, 7, ~"r"}]}, shikisha_screen:key({char, $a}, Ui, Asking)
+    ),
+    ?assertMatch({_, [{deny, 7, ~"r"}]}, shikisha_screen:key({char, $d}, Ui, Asking)),
+    _ = [
+        ?assertEqual(
+            {Ui#{note := ~"no permission request is waiting"}, []},
+            shikisha_screen:key({char, Key}, Ui, Sessions)
+        )
+     || Key <- [$a, $d, $D, $v]
+    ],
     ?assertMatch({_, [{interrupt, 7}]}, shikisha_screen:key({char, $c}, Ui, Sessions)),
     ?assertMatch({_, [{close, 7}]}, shikisha_screen:key({char, $x}, Ui, Sessions)),
     ?assertMatch({_, [quit]}, shikisha_screen:key({char, $q}, Ui, Sessions)),
@@ -383,7 +428,7 @@ frame_footer_test() ->
     ),
     ?assertEqual(
         [{[bold], ~" deny, tell it why (enter for no reason)"}],
-        Footer(Ui#{mode := {input, reason, ~""}}, [Pending])
+        Footer(Ui#{mode := {input, {reason, ~"r"}, ~""}}, [Pending])
     ),
     Long = binary:copy(~"ab", 40),
     [{[bold], Text}] = Footer(Ui#{mode := {input, message, Long}}, []),
@@ -475,10 +520,11 @@ view_test() ->
         #{mode := {view, ~"r", 20}, page := {~"r", 40, [_ | _]}}, seek(Down, [Asking], Size)
     ),
     ?assertEqual(Frame(Down), Frame(seek(Down, [Asking], Size))),
-    ?assertEqual({Ui, [{allow, 7}]}, shikisha_screen:key({char, $a}, Down, [Asking])),
-    ?assertEqual({Ui, [{deny, 7}]}, shikisha_screen:key({char, $d}, Down, [Asking])),
+    ?assertEqual({Ui, [{allow, 7, ~"r"}]}, shikisha_screen:key({char, $a}, Down, [Asking])),
+    ?assertEqual({Ui, [{deny, 7, ~"r"}]}, shikisha_screen:key({char, $d}, Down, [Asking])),
     ?assertMatch(
-        {#{mode := {input, reason, ~""}}, []}, shikisha_screen:key({char, $D}, Down, [Asking])
+        {#{mode := {input, {reason, ~"r"}, ~""}}, []},
+        shikisha_screen:key({char, $D}, Down, [Asking])
     ),
     _ = [
         ?assertEqual({Ui, []}, shikisha_screen:key(Key, Down, [Asking]))

@@ -1,0 +1,225 @@
+-module(shikisha_cli_tests).
+
+-include_lib("eunit/include/eunit.hrl").
+
+command_test_() ->
+    [
+        ?_assertEqual({ok, Expected}, shikisha_cli:command(Args))
+     || {Args, Expected} <- [
+            {["ls"], ls},
+            {["show", "3"], {show, 3}},
+            {["send", "3", "hello", "there"], {send, 3, ~"hello there"}},
+            {["send", "3", "a  b"], {send, 3, ~"a  b"}},
+            {["send", "3", "", "x"], {send, 3, ~" x"}},
+            {["send", "12", [26085, 26412]], {send, 12, ~"日本"}},
+            {["send", "999999999", "hi"], {send, 999999999, ~"hi"}},
+            {["allow", "3", "req-1"], {allow, 3, ~"req-1"}},
+            {["deny", "3", "req-1"], {deny, 3, ~"req-1"}},
+            {["deny", "3", "req-1", "not", "now"], {deny, 3, ~"req-1", ~"not now"}}
+        ]
+    ].
+
+usage_test_() ->
+    [
+        ?_assertEqual(usage, shikisha_cli:command(Args))
+     || Args <- [
+            [],
+            ["nonsense"],
+            ["ls", "-l"],
+            ["ls", "3"],
+            ["show"],
+            ["show", "3", "req-1"],
+            ["send"],
+            ["send", "3"],
+            ["send", "3", ""],
+            ["send", "3", "", ""],
+            ["send", "3", " ", "\t"],
+            ["send", "x", "hi"],
+            ["send", "3x", "hi"],
+            ["send", "0", "hi"],
+            ["send", "05", "hi"],
+            ["send", "+5", "hi"],
+            ["send", "-1", "hi"],
+            ["send", "", "hi"],
+            ["send", "1000000000", "hi"],
+            ["send", "3", [16#D800]],
+            ["allow"],
+            ["allow", "3"],
+            ["allow", "3", ""],
+            ["allow", "3", "req-1", "now"],
+            ["allow", "3", lists:duplicate(257, $r)],
+            ["deny"],
+            ["deny", "3"],
+            ["deny", "3", "", "why"],
+            ["deny", "3", "req-1", ""],
+            ["close", "3"],
+            ["mode", "3", "bypassPermissions"],
+            ["stop", "now"],
+            ["daemon", "3"]
+        ]
+    ].
+
+%% An argument that is not UTF-8 does not reach the runtime as a string.
+not_text_test_() ->
+    [
+        ?_assertEqual(usage, shikisha_cli:command(Args))
+     || Args <- [
+            [{error, [], <<255>>}],
+            ["ls", {error, [], <<255>>}],
+            ["send", "3", {incomplete, "a", <<195>>}],
+            ["send", "3", ~"hi"],
+            ["send", "3", [a]],
+            ["send", "3", improper($a, $b)],
+            ["send", 3, "hi"],
+            ls,
+            ["ls", $s]
+        ]
+    ].
+
+improper(Head, Tail) ->
+    [Head | Tail].
+
+request_test_() ->
+    [
+        ?_assertEqual(Request, shikisha_cli:request(Command))
+     || {Command, Request} <- [
+            {ls, sessions},
+            {{show, 3}, sessions},
+            {{send, 3, ~"hi"}, {send, 3, ~"hi"}},
+            {{allow, 3, ~"r"}, {allow, 3, ~"r"}},
+            {{deny, 3, ~"r"}, {deny, 3, ~"r"}},
+            {{deny, 3, ~"r", ~"no"}, {deny, 3, ~"r", ~"no"}}
+        ]
+    ].
+
+session() ->
+    #{
+        id => 7,
+        state => awaiting_permission,
+        since => 100,
+        cwd => ~"/work/app",
+        model => ~"fake",
+        mode => ~"acceptEdits",
+        title => ~"fix the build",
+        session_id => ~"s",
+        os_pid => 1,
+        pending => [
+            request(~"r", ~"Bash", #{~"command" => ~"make test"}, ~"make test"),
+            request(~"q", ~"Write", #{~"file_path" => ~"/tmp/x"}, ~"/tmp/x")
+        ],
+        turns => 3,
+        cost => 0.126,
+        usage => undefined,
+        restarts => 0
+    }.
+
+request(Id, Tool, Input, Summary) ->
+    #{id => Id, tool => Tool, input => Input, summary => Summary, lines => 0}.
+
+printed({ok, Output}) ->
+    iolist_to_binary(Output).
+
+ls_test() ->
+    Quiet = (session())#{
+        id := 8, state := idle, pending := [], mode := ~"", title := ~"", cost := 0
+    },
+    ?assertEqual(
+        [
+            ~"7\tawaiting_permission\tacceptEdits\t3\t0.13\t/work/app\tr\tBash make test\tfix the build",
+            ~"8\tidle\t-\t3\t0.00\t/work/app\t-\t-\t-",
+            ~""
+        ],
+        binary:split(printed(shikisha_cli:reply(ls, [session(), Quiet])), ~"\n", [global])
+    ),
+    ?assertEqual({ok, []}, shikisha_cli:reply(ls, [])).
+
+%% What a session wrote cannot add a field, a line or an escape sequence.
+ls_unsafe_test() ->
+    Crafted = (session())#{
+        title := <<"a\tb\nc\e[2Jd", 16#202E/utf8, "e", 16#2028/utf8, "f">>,
+        cwd := <<"/w", 16#9B/utf8, "x">>,
+        pending := [request(~"r\t9", ~"Bash\t", #{}, <<"ls\r\n9", 16#2029/utf8, "8">>)]
+    },
+    ?assertEqual(
+        ~"7\tawaiting_permission\tacceptEdits\t3\t0.13\t/w x\tr 9\tBash  ls  9 8\ta b c [2Jd e f\n",
+        printed(shikisha_cli:reply(ls, [Crafted]))
+    ),
+    ?assertEqual(
+        ~"7\tawaiting_permission\tacceptEdits\t3\t0.13\t/work/app\tr\tBash make test\t?\n",
+        printed(shikisha_cli:reply(ls, [(session())#{title := <<"a", 255>>}]))
+    ).
+
+show_test() ->
+    Input = #{~"command" => ~"make test\nrm -rf x", ~"description" => ~"Run the tests"},
+    Asking = (session())#{pending := [request(~"r", ~"Bash", Input, ~"make test…")]},
+    ?assertEqual(
+        ~"r\tBash\ncommand:\n  make test\n  rm -rf x\ndescription: Run the tests\n",
+        printed(shikisha_cli:reply({show, 7}, [(session())#{id := 6}, Asking]))
+    ),
+    %% Only the oldest request is shown: it is the only one that can be answered.
+    ?assertEqual(
+        ~"r\tBash\ncommand: make test\n", printed(shikisha_cli:reply({show, 7}, [session()]))
+    ),
+    ?assertEqual(
+        {error, ~"no permission request is waiting"},
+        shikisha_cli:reply({show, 7}, [(session())#{pending := []}])
+    ),
+    ?assertEqual({error, ~"that session is gone"}, shikisha_cli:reply({show, 8}, [session()])).
+
+show_unsafe_test() ->
+    Input = #{~"command" => <<"ls\e[2J\tx", 16#2028/utf8, "rm -rf /">>},
+    Asking = (session())#{pending := [request(~"r\n", ~"Ba\tsh", Input, ~"ls")]},
+    ?assertEqual(
+        ~"r \tBa sh\ncommand: ls [2J x rm -rf /\n",
+        printed(shikisha_cli:reply({show, 7}, [Asking]))
+    ).
+
+reply_test_() ->
+    Unknown = {error, ~"the daemon gave an answer this build does not know"},
+    [
+        ?_assertEqual({ok, []}, shikisha_cli:reply({allow, 7, ~"r"}, ok)),
+        ?_assertEqual({ok, []}, shikisha_cli:reply({send, 7, ~"hi"}, ok)),
+        ?_assertEqual(
+            {error, ~"that session is gone"},
+            shikisha_cli:reply({allow, 7, ~"r"}, {error, not_found})
+        ),
+        ?_assertEqual(
+            {error, ~"no permission request is waiting"},
+            shikisha_cli:reply({deny, 7, ~"r"}, {error, nothing_pending})
+        ),
+        ?_assertEqual(
+            {error, ~"that is not the request that is waiting now, read it again"},
+            shikisha_cli:reply({deny, 7, ~"r", ~"no"}, {error, another_request})
+        ),
+        ?_assertEqual(
+            {error, ~"that session has exited"},
+            shikisha_cli:reply({send, 7, ~"hi"}, {error, exited})
+        ),
+        ?_assertEqual(
+            {error, ~"/x [2J is not a directory"},
+            shikisha_cli:reply({allow, 7, ~"r"}, {error, {not_a_directory, ~"/x\e[2J"}})
+        ),
+        ?_assertEqual(
+            {error, ~"the daemon went away before it answered"},
+            shikisha_cli:reply(ls, {error, disconnected})
+        )
+        | [
+            ?_assertEqual(Unknown, shikisha_cli:reply(Command, Reply))
+         || {Command, Reply} <- [
+                {{allow, 7, ~"r"}, {ok, 3}},
+                {ls, ok},
+                {{show, 7}, ok},
+                {ls, nonsense},
+                {ls, [nonsense]},
+                {ls, [#{id => ~"7"}]},
+                {ls, improper(session(), nonsense)},
+                {ls, [(session())#{cost := 1 bsl 2000}]},
+                {ls, [(session())#{cost := -1}]},
+                {ls, [(session())#{pending := nonsense}]},
+                {ls, [(session())#{pending := [#{id => 3}]}]},
+                {{show, 7}, [(session())#{pending := [#{id => ~"r", tool => ~"Bash"}]}]},
+                {{show, 7}, [session(), session()]},
+                {{send, 7, ~"hi"}, {error, {not_a_directory, 3}}}
+            ]
+        ]
+    ].

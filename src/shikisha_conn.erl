@@ -11,9 +11,9 @@
     | {log, id()}
     | {start, shikisha_fleet:opts()}
     | {send, id(), binary()}
-    | {allow, id()}
-    | {deny, id()}
+    | {allow, id(), binary()}
     | {deny, id(), binary()}
+    | {deny, id(), binary(), binary()}
     | {mode, id(), binary()}
     | {interrupt, id()}
     | {close, id()}
@@ -22,7 +22,7 @@
 
 -export_type([request/0]).
 
--define(VERSION, 4).
+-define(VERSION, 5).
 
 -spec start_link(gen_tcp:socket()) -> pid().
 start_link(Listen) ->
@@ -89,12 +89,12 @@ handle({start, Opts}) when is_map(Opts) ->
     shikisha:start_session(maps:with([cwd, prompt, model, mode], Opts));
 handle({send, Id, Text}) when is_integer(Id) ->
     shikisha:send(Id, Text);
-handle({allow, Id}) when is_integer(Id) ->
-    shikisha:allow(Id);
-handle({deny, Id}) when is_integer(Id) ->
-    shikisha:deny(Id);
-handle({deny, Id, Message}) when is_integer(Id) ->
-    shikisha:deny(Id, Message);
+handle({allow, Id, Request}) when is_integer(Id), is_binary(Request) ->
+    shikisha:allow(Id, Request);
+handle({deny, Id, Request}) when is_integer(Id), is_binary(Request) ->
+    shikisha:deny(Id, Request);
+handle({deny, Id, Request, Message}) when is_integer(Id), is_binary(Request) ->
+    shikisha:deny(Id, Request, Message);
 handle({mode, Id, Mode}) when is_integer(Id) ->
     shikisha:mode(Id, Mode);
 handle({interrupt, Id}) when is_integer(Id) ->

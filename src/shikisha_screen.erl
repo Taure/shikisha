@@ -1,9 +1,12 @@
 -module(shikisha_screen).
 
--export([new/2, keys/1, settle/2, seek/3, key/3, alert/2, rings/3, frame/3, paint/1, reason/1]).
+-export([
+    new/2, keys/1, settle/2, seek/3, key/3, alert/2, rings/3, frame/3, paint/1, reason/1, safe/1
+]).
 
 -type id() :: shikisha_session:id().
--type kind() :: message | reason | directory | search | {prompt, binary(), binary()}.
+-type kind() ::
+    message | {reason, binary()} | directory | search | {prompt, binary(), binary()}.
 -type mode() :: normal | help | {view, binary(), non_neg_integer()} | {input, kind(), binary()}.
 %% A search of the log. `at` counts matching lines from the newest one. `seek/3`
 %% fills in how many there are and which log line `at` is, and scrolls to it
@@ -42,9 +45,9 @@
 -type action() ::
     {start, shikisha_fleet:opts()}
     | {send, id(), binary()}
-    | {allow, id()}
-    | {deny, id()}
+    | {allow, id(), binary()}
     | {deny, id(), binary()}
+    | {deny, id(), binary(), binary()}
     | {mode, id(), binary()}
     | {interrupt, id()}
     | {close, id()}
@@ -77,6 +80,10 @@
 -define(UNSAFE,
     ~B"[\x00-\x1f\x7f\x{80}-\x{9f}\x{61c}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}]"
 ).
+%% What `safe/1` takes out: every control and format character, and the line
+%% and paragraph separators. A frame keeps the format characters that join an
+%% emoji, a line for a script does not need them.
+-define(HIDDEN, ~B"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]").
 -define(PAGE, 10).
 -define(LINE_MAX, 2000).
 -define(SEARCH_MAX, 512).
@@ -351,17 +358,14 @@ normal(enter, Ui, _Sessions) ->
     {Ui#{mode := {input, message, ~""}}, []};
 normal({char, $i}, Ui, _Sessions) ->
     {Ui#{mode := {input, message, ~""}}, []};
-normal({char, $a}, #{selected := Id} = Ui, _Sessions) ->
-    {Ui, [{allow, Id}]};
-normal({char, $d}, #{selected := Id} = Ui, _Sessions) ->
-    {Ui, [{deny, Id}]};
-normal({char, $D}, Ui, _Sessions) ->
-    {Ui#{mode := {input, reason, ~""}}, []};
+normal({char, $a}, #{selected := Id} = Ui, Sessions) ->
+    asked(Ui, Sessions, fun(Request) -> {Ui, [{allow, Id, Request}]} end);
+normal({char, $d}, #{selected := Id} = Ui, Sessions) ->
+    asked(Ui, Sessions, fun(Request) -> {Ui, [{deny, Id, Request}]} end);
+normal({char, $D}, Ui, Sessions) ->
+    asked(Ui, Sessions, fun(Request) -> {Ui#{mode := {input, {reason, Request}, ~""}}, []} end);
 normal({char, $v}, Ui, Sessions) ->
-    case pending(Ui, Sessions) of
-        [#{id := Request}] when is_binary(Request) -> {Ui#{mode := {view, Request, 0}}, []};
-        _ -> {Ui#{note := reason(nothing_pending)}, []}
-    end;
+    asked(Ui, Sessions, fun(Request) -> {Ui#{mode := {view, Request, 0}}, []} end);
 normal({char, $m}, #{selected := Id} = Ui, Sessions) ->
     {Ui, [{mode, Id, next(Mode)} || #{id := Other, mode := Mode} <- Sessions, Other =:= Id]};
 normal({char, $c}, #{selected := Id} = Ui, _Sessions) ->
@@ -376,6 +380,14 @@ normal({char, $]}, Ui, _Sessions) ->
     {match(-1, Ui), []};
 normal(_Key, Ui, _Sessions) ->
     {Ui, []}.
+
+%% An answer carries the id of the request it is for, the one the footer
+%% shows when the key is pressed. The daemon refuses it for any other.
+asked(Ui, Sessions, Answer) ->
+    case pending(Ui, Sessions) of
+        [#{id := Request}] when is_binary(Request) -> Answer(Request);
+        _ -> {Ui#{note := reason(nothing_pending)}, []}
+    end.
 
 match(_Step, #{find := none} = Ui) ->
     Ui#{note := ~"nothing is searched for, press / first"};
@@ -392,12 +404,12 @@ view(page_up, Request, Scroll, Ui) ->
     {Ui#{mode := {view, Request, most(0, Scroll - ?PAGE)}}, []};
 view(page_down, Request, Scroll, Ui) ->
     {Ui#{mode := {view, Request, Scroll + ?PAGE}}, []};
-view({char, $a}, _Request, _Scroll, #{selected := Id} = Ui) when is_integer(Id) ->
-    {Ui#{mode := normal}, [{allow, Id}]};
-view({char, $d}, _Request, _Scroll, #{selected := Id} = Ui) when is_integer(Id) ->
-    {Ui#{mode := normal}, [{deny, Id}]};
-view({char, $D}, _Request, _Scroll, Ui) ->
-    {Ui#{mode := {input, reason, ~""}}, []};
+view({char, $a}, Request, _Scroll, #{selected := Id} = Ui) when is_integer(Id) ->
+    {Ui#{mode := normal}, [{allow, Id, Request}]};
+view({char, $d}, Request, _Scroll, #{selected := Id} = Ui) when is_integer(Id) ->
+    {Ui#{mode := normal}, [{deny, Id, Request}]};
+view({char, $D}, Request, _Scroll, Ui) ->
+    {Ui#{mode := {input, {reason, Request}, ~""}}, []};
 view(Key, _Request, _Scroll, Ui) when
     Key =:= esc; Key =:= stop; Key =:= enter; Key =:= {char, $v}; Key =:= {char, $q}
 ->
@@ -431,10 +443,12 @@ submit(directory, Text, Ui) ->
 submit({prompt, Dir, Mode}, Text, Ui) ->
     Opts = #{cwd => Dir, prompt => Text, mode => Mode},
     {Ui, [{start, #{Key => Value || Key := Value <- Opts, Value =/= ~""}}]};
-submit(reason, ~"", #{selected := Id} = Ui) ->
-    {Ui, [{deny, Id}]};
-submit(reason, Text, #{selected := Id} = Ui) ->
-    {Ui, [{deny, Id, Text}]};
+submit({reason, Request}, ~"", #{selected := Id} = Ui) when is_integer(Id) ->
+    {Ui, [{deny, Id, Request}]};
+submit({reason, Request}, Text, #{selected := Id} = Ui) when is_integer(Id) ->
+    {Ui, [{deny, Id, Request, Text}]};
+submit({reason, _Request}, _Text, Ui) ->
+    {Ui#{note := reason(not_found)}, []};
 submit(search, ~"", Ui) ->
     {Ui#{find := none}, []};
 submit(search, Text, Ui) when byte_size(Text) > ?SEARCH_MAX ->
@@ -785,7 +799,7 @@ footer(_Ui, _Chosen, _Cols) ->
     [{[dim], <<" ", ?HINTS/binary>>}].
 
 prompt(message) -> ~" message> ";
-prompt(reason) -> ~" deny, tell it why (enter for no reason)> ";
+prompt({reason, _}) -> ~" deny, tell it why (enter for no reason)> ";
 prompt(directory) -> ~" directory (enter for here)> ";
 prompt(search) -> ~" search the log (enter for none)> ";
 prompt({prompt, _Dir, ~""}) -> ~" prompt (enter for none, tab picks a mode)> ";
@@ -825,6 +839,8 @@ reason({not_found, Name}) ->
     format("~ts was not found on the PATH", [Name]);
 reason(nothing_pending) ->
     ~"no permission request is waiting";
+reason(another_request) ->
+    ~"that is not the request that is waiting now, read it again";
 reason(idle) ->
     ~"nothing to interrupt";
 reason(exited) ->
@@ -840,6 +856,15 @@ reason(Other) ->
 
 %% A cluster wider than the frame is drawn and cut by the terminal: a row is
 %% never empty because its first character did not fit.
+%% Text that is fit to print outside a frame, on a line of its own or as one
+%% field of a line. Text that is not UTF-8 is not printed at all.
+-spec safe(binary()) -> binary().
+safe(Text) ->
+    case unicode:characters_to_binary(Text) of
+        Text -> re:replace(Text, ?HIDDEN, ~" ", [global, unicode, {return, binary}]);
+        _ -> ~"?"
+    end.
+
 fit(Line, Cols) ->
     case take(clean(Line), Cols) of
         {[], [{Style, Text} | _]} ->

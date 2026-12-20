@@ -28,6 +28,11 @@
     args_not_saved/1,
     version/1,
     bad_requests/1,
+    answers/1,
+    commands/1,
+    shell/1,
+    shell_locale/1,
+    shell_stranger/1,
     stale_socket/1,
     not_a_socket/1,
     shared_directory/1,
@@ -59,6 +64,11 @@ all() ->
         args_not_saved,
         version,
         bad_requests,
+        answers,
+        commands,
+        shell,
+        shell_locale,
+        shell_stranger,
         stale_socket,
         not_a_socket,
         shared_directory,
@@ -151,8 +161,8 @@ two_consoles(Config) ->
         {seen, Id} -> ok
     after 5000 -> ct:fail({no_event, Other})
     end,
-    #{pending := [#{tool := ~"Bash"}]} = state(Two, Id, awaiting_permission),
-    ok = call(Two, {allow, Id}),
+    #{pending := [#{id := Request, tool := ~"Bash"}]} = state(Two, Id, awaiting_permission),
+    ok = call(Two, {allow, Id, Request}),
     #{pending := []} = state(One, Id, idle).
 
 mode(Config) ->
@@ -168,7 +178,8 @@ mode(Config) ->
         {error, invalid_mode},
         call(Client, {start, #{cwd => dir(Config), mode => ~"bypassPermissions"}})
     ),
-    ok = call(Client, {deny, Id, ~"not like this"}),
+    #{pending := [#{id := Request}]} = info(Client, Id),
+    ok = call(Client, {deny, Id, Request, ~"not like this"}),
     #{mode := ~"auto"} = state(Client, Id, idle),
     Log = [
         iolist_to_binary([Text || {_, Text} <- Line])
@@ -441,8 +452,13 @@ bad_requests(Config) ->
         {send, ~"1", ~"hi"},
         {log, all},
         {allow, []},
+        {allow, 1},
+        {allow, 1, request},
+        {allow, one, ~"r"},
         {mode, ~"1", ~"auto"},
-        {deny, one, ~"no"}
+        {deny, 1},
+        {deny, one, ~"r"},
+        {deny, 1, [~"r"], ~"no"}
     ],
     _ = [
         ?assertEqual({error, unsupported}, call(Client, Request))
@@ -561,6 +577,205 @@ daemon(Config) ->
     end,
     ?assert(filelib:is_regular(shikisha_store:beside(Path))),
     ?assertEqual({ok, []}, shikisha_store:load(shikisha_store:beside(Path))).
+
+%% An answer over the socket is for the request it names.
+answers(Config) ->
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    {ok, Id} = call(Client, {start, #{cwd => dir(Config), prompt => ~"two"}}),
+    until(fun() -> length(maps:get(pending, info(Client, Id))) =:= 2 end),
+    #{pending := [#{id := First}, #{id := Second}]} = info(Client, Id),
+    ?assertEqual({error, another_request}, call(Client, {allow, Id, Second})),
+    ?assertEqual({error, another_request}, call(Client, {deny, Id, Second})),
+    ?assertEqual({error, another_request}, call(Client, {deny, Id, Second, ~"no"})),
+    #{pending := [_, _]} = info(Client, Id),
+    ok = call(Client, {deny, Id, First}),
+    ok = call(Client, {allow, Id, Second}),
+    #{pending := []} = state(Client, Id, idle),
+    ?assertEqual({error, nothing_pending}, call(Client, {allow, Id, Second})),
+    ?assertEqual({error, not_found}, call(Client, {allow, Id + 1, Second})).
+
+%% What a command asks the daemon and what it prints for the answer.
+commands(Config) ->
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    ?assertEqual({ok, []}, command(Client, ["ls"])),
+    {ok, Id} = call(Client, {start, #{cwd => dir(Config), prompt => ~"long"}}),
+    _ = state(Client, Id, awaiting_permission),
+    Arg = integer_to_list(Id),
+    {ok, Asking} = command(Client, ["ls"]),
+    ?assertEqual(
+        iolist_to_binary([
+            Arg,
+            ~"\tawaiting_permission\tdefault\t0\t0.00\t",
+            dir(Config),
+            ~"\treq-1\tBash echo hi…\tlong\n"
+        ]),
+        iolist_to_binary(Asking)
+    ),
+    {ok, Shown} = command(Client, ["show", Arg]),
+    ?assertEqual(
+        ~"req-1\tBash\ncommand:\n  echo hi\n  rm -rf x\ndescription: Say hi\n",
+        iolist_to_binary(Shown)
+    ),
+    Refused = {error, ~"that is not the request that is waiting now, read it again"},
+    ?assertEqual(Refused, command(Client, ["allow", Arg, "req-9"])),
+    ?assertEqual(Refused, command(Client, ["deny", Arg, "req-9", "no"])),
+    ?assertEqual({ok, []}, command(Client, ["deny", Arg, "req-1", "not", "now"])),
+    _ = state(Client, Id, idle),
+    Log = [iolist_to_binary([Text || {_, Text} <- Line]) || Line <- call(Client, {log, Id})],
+    ?assert(lists:member(~"denied: not now", Log)),
+    Nothing = {error, ~"no permission request is waiting"},
+    ?assertEqual(Nothing, command(Client, ["allow", Arg, "req-1"])),
+    ?assertEqual(Nothing, command(Client, ["show", Arg])),
+    ?assertEqual({ok, []}, command(Client, ["send", Arg, "perm"])),
+    _ = state(Client, Id, awaiting_permission),
+    ?assertEqual({ok, []}, command(Client, ["allow", Arg, "req-1"])),
+    #{turns := 2} = state(Client, Id, idle),
+    {ok, Idle} = command(Client, ["ls"]),
+    ?assertEqual(
+        iolist_to_binary([Arg, ~"\tidle\tdefault\t2\t0.01\t", dir(Config), ~"\t-\t-\tlong\n"]),
+        iolist_to_binary(Idle)
+    ),
+    Gone = {error, ~"that session is gone"},
+    ?assertEqual(Gone, command(Client, ["send", "99", "hi"])),
+    ?assertEqual(Gone, command(Client, ["deny", "99", "req-1"])),
+    ?assertEqual(Gone, command(Client, ["show", "99"])).
+
+%% The contract a script relies on: the exit status, and what goes to stdout
+%% and what to stderr.
+shell(Config) ->
+    Socket = path(Config),
+    {ok, Client} = shikisha_client:attach(Socket),
+    ?assertEqual({0, <<>>, <<>>}, shell(Socket, Config, ["ls"])),
+    {ok, Id} = call(Client, {start, #{cwd => dir(Config), prompt => ~"perm"}}),
+    _ = state(Client, Id, awaiting_permission),
+    Arg = integer_to_list(Id),
+    {0, Listed, <<>>} = shell(Socket, Config, ["ls"]),
+    ?assertMatch(
+        [_, ~"awaiting_permission", _, _, _, _, ~"req-1", ~"Bash touch x", ~"perm\n"],
+        fields(Listed)
+    ),
+    ?assertEqual(
+        {0, ~"req-1\tBash\ncommand: touch x\n", <<>>}, shell(Socket, Config, ["show", Arg])
+    ),
+    ?assertEqual(
+        {1, <<>>, ~"shikisha: that is not the request that is waiting now, read it again\n"},
+        shell(Socket, Config, ["allow", Arg, "req-2"])
+    ),
+    #{state := awaiting_permission} = info(Client, Id),
+    ?assertEqual({0, <<>>, <<>>}, shell(Socket, Config, ["allow", Arg, "req-1"])),
+    _ = state(Client, Id, idle),
+    ?assertEqual(
+        {1, <<>>, ~"shikisha: no permission request is waiting\n"},
+        shell(Socket, Config, ["deny", Arg, "req-1"])
+    ),
+    ?assertEqual(
+        {1, <<>>, ~"shikisha: that session is gone\n"}, shell(Socket, Config, ["send", "99", "hi"])
+    ),
+    _ = [
+        begin
+            {Status, Out, Usage} = shell(Socket, Config, Args),
+            ?assertEqual({64, <<>>}, {Status, Out}),
+            ?assertMatch(<<"usage: shikisha ", _/binary>>, Usage)
+        end
+     || Args <- [["nonsense"], ["allow", Arg], ["send", "+1", "hi"], ["ls", <<255>>]]
+    ],
+    Nowhere = filename:join(config(dir, Config), "nowhere/sock"),
+    ?assertEqual(
+        {1, <<>>, ~"shikisha: no daemon is running\n"}, shell(Nowhere, Config, ["ls"])
+    ),
+    ?assertNot(exists(filename:dirname(Nowhere))).
+
+%% The locale decides nothing: arguments are UTF-8 and so is what is printed.
+shell_locale(Config) ->
+    Socket = path(Config),
+    {ok, Client} = shikisha_client:attach(Socket),
+    {ok, Id} = call(Client, {start, #{cwd => dir(Config)}}),
+    Arg = integer_to_list(Id),
+    Env = [{"LANG", "C"}, {"LC_ALL", "C"}],
+    ?assertEqual({0, <<>>, <<>>}, shell(Socket, Config, ["send", Arg, ~"日本語 ok"], Env)),
+    #{title := ~"日本語 ok"} = state(Client, Id, idle),
+    {0, Listed, <<>>} = shell(Socket, Config, ["ls"], Env),
+    ?assertMatch([_, ~"idle", _, _, _, _, ~"-", ~"-", ~"日本語 ok\n"], fields(Listed)).
+
+%% A daemon from another build, and one that never answers.
+shell_stranger(Config) ->
+    Dir = filename:join(config(dir, Config), "stranger"),
+    ok = file:make_dir(Dir),
+    ok = file:change_mode(Dir, 8#700),
+    Socket = filename:join(Dir, "sock"),
+    {ok, Listen} = gen_tcp:listen(0, [
+        binary, {packet, 4}, {active, false}, {ifaddr, {local, Socket}}
+    ]),
+    _ = stranger(Listen, {error, {version, 99}}),
+    {1, <<>>, Version} = shell(Socket, Config, ["ls"]),
+    ?assertMatch(<<"shikisha: the running daemon speaks protocol 99, ", _/binary>>, Version),
+    _ = stranger(Listen, silent),
+    ?assertEqual(
+        {1, <<>>, ~"shikisha: the daemon did not answer\n"}, shell(Socket, Config, ["ls"])
+    ),
+    _ = stranger(Listen, ok),
+    ?assertEqual(
+        {1, <<>>, ~"shikisha: the daemon gave an answer this build does not know\n"},
+        shell(Socket, Config, ["ls"])
+    ),
+    gen_tcp:close(Listen).
+
+%% Answers the first frame of one connection, then every later one the same.
+stranger(Listen, Reply) ->
+    spawn_link(fun() ->
+        {ok, Socket} = gen_tcp:accept(Listen),
+        strange(Socket, Reply)
+    end).
+
+strange(Socket, Reply) ->
+    case gen_tcp:recv(Socket, 0) of
+        {ok, _Frame} when Reply =:= silent ->
+            strange(Socket, Reply);
+        {ok, _Frame} ->
+            ok = gen_tcp:send(Socket, term_to_binary({reply, Reply})),
+            strange(Socket, Reply);
+        {error, _} ->
+            ok
+    end.
+
+command(Client, Args) ->
+    {ok, Command} = shikisha_cli:command(Args),
+    shikisha_cli:reply(Command, call(Client, shikisha_cli:request(Command))).
+
+shell(Socket, Config, Args) ->
+    shell(Socket, Config, Args, []).
+
+%% Runs the entry point as the escript does, in a node of its own, with the
+%% flags of `escript_emu_args`. Answers the status, stdout and stderr.
+shell(Socket, Config, Args, Env) ->
+    Errors = config(priv_dir, Config) ++ "/stderr",
+    Erl = filename:join([code:root_dir(), "bin", "erl"]),
+    Command =
+        [Erl, "-noshell", "+fnu", "-boot", "no_dot_erlang", "-pa", ebin()] ++
+            ["-shikisha", "answer_ms", "1500"] ++
+            ["-eval", "shikisha:main(init:get_plain_arguments())", "-extra" | Args],
+    Port = open_port({spawn_executable, "/bin/sh"}, [
+        {args, ["-c", "exec \"$@\" 2>\"$ERRORS\"", "sh" | [bytes(Word) || Word <- Command]]},
+        {env, [{"SHIKISHA_SOCKET", Socket}, {"ERRORS", Errors} | Env]},
+        exit_status,
+        binary
+    ]),
+    {Status, Output} = output(Port, <<>>),
+    {ok, Written} = file:read_file(Errors),
+    {Status, Output, Written}.
+
+output(Port, Output) ->
+    receive
+        {Port, {data, Bytes}} -> output(Port, <<Output/binary, Bytes/binary>>);
+        {Port, {exit_status, Status}} -> {Status, Output}
+    after 30000 -> ct:fail(shell_did_not_exit)
+    end.
+
+bytes(Word) when is_binary(Word) -> Word;
+bytes(Word) -> unicode:characters_to_binary(Word).
+
+fields(Line) ->
+    binary:split(Line, ~"\t", [global]).
 
 %% Without specs these come back untyped, which is what a test wants: it
 %% matches on the one shape it expects, or sends a request the spec forbids.

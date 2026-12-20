@@ -28,11 +28,12 @@ end_per_testcase(_Case, _Config) ->
 permission(Config) ->
     Dir = dir(Config),
     {ok, Id} = start(Dir, ~"Run the bash command: touch live-probe . Then reply with: done"),
-    #{pending := [#{tool := ~"Bash", summary := Summary}], session_id := Session} =
+    #{pending := [#{id := Request, tool := ~"Bash", summary := Summary}], session_id := Session} =
         state(Id, awaiting_permission),
     ?assertNotEqual(nomatch, binary:match(Summary, ~"touch live-probe")),
     ?assert(is_binary(Session)),
-    ok = shikisha:allow(Id),
+    ?assertEqual({error, another_request}, shikisha:allow(Id, <<Request/binary, "x">>)),
+    ok = shikisha:allow(Id, Request),
     #{cost := First, turns := Turns} = state(Id, idle),
     ?assert(filelib:is_file(filename:join(Dir, "live-probe"))),
     ?assert(First > 0),
@@ -51,8 +52,8 @@ deny(Config) ->
     {ok, Id} = start(
         Dir, ~"Run the bash command: touch denied-probe . If it is refused, do not retry."
     ),
-    _ = state(Id, awaiting_permission),
-    ok = shikisha:deny(Id),
+    #{pending := [#{id := Request} | _]} = state(Id, awaiting_permission),
+    ok = shikisha:deny(Id, Request),
     _ = state(Id, idle),
     ct:pal("~ts", [lists:join(~"\n", log(Id))]),
     ?assertNot(filelib:is_file(filename:join(Dir, "denied-probe"))).
