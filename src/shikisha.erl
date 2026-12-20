@@ -261,10 +261,15 @@ script() ->
 reloaded({ok, #{loaded := []}}) ->
     {ok, "the daemon already runs this build"};
 reloaded({ok, #{loaded := Modules, detached := Detached} = Reply}) when is_list(Modules) ->
+    From =
+        case Reply of
+            #{path := Path} when is_list(Path) -> [" from ", shown(Path)];
+            _ -> []
+        end,
     {ok, [
         "loaded",
         [[" ", atom_to_list(Module)] || Module <- Modules, is_atom(Module)],
-        [[" from ", shown(Path)] || path := Path <- Reply, is_list(Path)],
+        From,
         ", the sessions kept running",
         [
             ". This build speaks another protocol: the attached consoles were "
@@ -290,6 +295,10 @@ reloaded({error, {shared_build, Path}}) ->
         shown(Path),
         " can be written by any user, so it is not loaded. Take that away with chmod o-w"
     ]};
+reloaded({error, {refused, _Why}}) ->
+    {error,
+        "the build cannot be loaded by this daemon. If it was built with another Erlang/OTP, "
+        "run shikisha stop, then start again"};
 reloaded({error, {slow, Modules}}) ->
     {error,
         io_lib:format(

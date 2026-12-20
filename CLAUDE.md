@@ -143,8 +143,10 @@ console is a client that attaches over a unix socket and can detach.
 - The swap runs in a process of its own, never in the connection that asked:
   a process that dies between suspend and resume leaves the fleet and the
   sessions held for good. Nothing is loaded unless every holder is
-  suspended, and every holder is resumed whatever happened. Keep
-  `reload_slow` passing.
+  suspended, and every holder is resumed whatever happened. The sessions
+  are suspended before the fleet and the server, and all within two
+  seconds: a console calls the fleet with a five second limit. Keep
+  `reload_slow` and `reload_carries` passing.
 - `shikisha_reload:beams/1` unpacks only the entries it will load, at most
   256 of them and 32 MB, from a file no larger than 64 MB that is not
   world-writable. Keep `bounded_test_` and `shared_build_test` passing.

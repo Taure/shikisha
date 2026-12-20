@@ -117,7 +117,11 @@ one_at_a_time_test() ->
         held -> ok
     end,
     ?assertEqual({error, reloading}, shikisha_reload:run("/nowhere")),
-    Holder ! stop.
+    Ref = monitor(process, Holder),
+    Holder ! stop,
+    receive
+        {'DOWN', Ref, process, Holder, _} -> ok
+    end.
 
 no_escript_test() ->
     ?assertEqual(undefined, application:get_env(shikisha, escript)),
@@ -150,6 +154,10 @@ reloaded_test_() ->
             Said({ok, #{loaded => [shikisha_fleet], detached => false, path => undefined}})
         ),
         ?_assertMatch({error, <<"the reload stopped half way", _/binary>>}, Said({error, crashed})),
+        ?_assertMatch(
+            {error, <<"the build cannot be loaded by this daemon", _/binary>>},
+            Said({error, {refused, [{shikisha_fleet, badfile}]}})
+        ),
         ?_assertMatch(
             {error, <<"/tmp/x can be written by any user", _/binary>>},
             Said({error, {shared_build, "/tmp/x"}})

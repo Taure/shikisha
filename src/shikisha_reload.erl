@@ -11,7 +11,8 @@
 -define(BEAMS_MAX, 256).
 -define(BEAMS_BYTES, (32 bsl 20)).
 -define(WORLD_WRITABLE, 8#002).
--define(SUSPEND_MS, 5000).
+-define(HOLD_MS, 2000).
+-define(CHANGE_MS, 5000).
 
 -type reason() ::
     no_escript
@@ -82,9 +83,12 @@ load(Path) ->
         {ok, Prepared} ?= prepared([{Module, Path, Beam} || {Module, _, Beam} <- New]),
         ok ?= swap(Prepared, Modules),
         Sums = [{Module, binary:encode_hex(Md5, lowercase)} || {Module, Md5, _} <- New],
-        _ = Modules =/= [] andalso ?LOG_NOTICE(#{msg => reloaded, path => Path, modules => Sums}),
+        ok = noted(Path, Sums),
         {ok, Modules}
     end.
+
+noted(_Path, []) -> ok;
+noted(Path, Sums) -> ?LOG_NOTICE(#{msg => reloaded, path => Path, modules => Sums}).
 
 %% The modules of this application in an escript, and nothing else that is in
 %% the archive: only they are unpacked, and only so many and so large. A file
@@ -170,40 +174,83 @@ prepared(Changed) ->
 %% them, and then asked to carry their state over. Unless every one of them
 %% is held nothing is loaded: one that ran on would meet the new code with
 %% the state of the old.
+%%
+%% The sessions are asked first and the fleet and the server last, and all of
+%% it within `?HOLD_MS`: a console calls the fleet with a time limit, so the
+%% fleet is never held while a busy session is waited for.
 swap(Prepared, Modules) ->
-    Holders = [{Pid, Module, vsn(Module)} || Module <- Modules, Pid <- holders(Module)],
+    Deadline = erlang:monotonic_time(millisecond) + ?HOLD_MS,
     try
-        case held(Holders, []) of
-            {ok, Held} ->
-                case code:finish_loading(Prepared) of
-                    ok -> carried(Held);
-                    {error, Why} -> {error, {refused, Why}}
-                end;
-            {slow, Module} ->
-                ?LOG_WARNING(#{msg => reload_refused, slow => Module}),
-                {error, {slow, [Module]}}
+        maybe
+            {ok, Sessions} ?= held(sessions(Modules, []), Deadline, []),
+            {ok, Keepers} ?= held(keepers(Modules), Deadline, []),
+            %% With the fleet held no session starts. One that started while
+            %% the others were asked is asked now.
+            {ok, Late} ?= held(sessions(Modules, Sessions), Deadline, []),
+            ok ?= finished(Prepared),
+            carried(Sessions ++ Late ++ Keepers)
         end
     after
-        %% Also the ones that did not answer in time: the request to stop is
-        %% still in their mailbox. The last one held is let go first, so the
-        %% fleet does not run before its sessions do.
-        [resumed(Pid) || {Pid, _, _} <- lists:reverse(Holders)]
+        released(sessions(Modules, []) ++ keepers(Modules))
     end.
 
+finished(Prepared) ->
+    case code:finish_loading(Prepared) of
+        ok -> ok;
+        {error, Why} -> {error, {refused, Why}}
+    end.
+
+%% A holder is a process, its module and the version it runs, or `hold` for
+%% one that only has to keep still.
+sessions(Modules, Known) ->
+    case lists:member(shikisha_session, Modules) of
+        true ->
+            Vsn = vsn(shikisha_session),
+            Pids = shikisha_session_sup:pids() -- [Pid || {Pid, _, _} <- Known],
+            [{Pid, shikisha_session, {change, Vsn}} || Pid <- Pids];
+        false ->
+            []
+    end.
+
+%% The fleet starts the sessions, so it keeps still when their code changes,
+%% also when its own does not.
+keepers(Modules) ->
+    Session = lists:member(shikisha_session, Modules),
+    [
+        {Pid, Module, How}
+     || Module <- [shikisha_fleet, shikisha_server],
+        How <- how(
+            lists:member(Module, Modules), Session andalso Module =:= shikisha_fleet, Module
+        ),
+        Pid <- [whereis(Module)],
+        is_pid(Pid)
+    ].
+
+how(true, _Starter, Module) -> [{change, vsn(Module)}];
+how(false, true, _Module) -> [hold];
+how(false, false, _Module) -> [].
+
 %% A process that is gone has no state to carry.
-held([{Pid, Module, _} = Holder | Holders], Held) ->
-    case {suspended(Pid), is_process_alive(Pid)} of
-        {true, _} -> held(Holders, [Holder | Held]);
-        {false, false} -> held(Holders, Held);
-        {false, true} -> {slow, Module}
+held([{Pid, Module, _} = Holder | Holders], Deadline, Held) ->
+    Left = Deadline - erlang:monotonic_time(millisecond),
+    case {Left > 0 andalso suspended(Pid, Left), is_process_alive(Pid)} of
+        {true, _} ->
+            held(Holders, Deadline, [Holder | Held]);
+        {false, false} ->
+            held(Holders, Deadline, Held);
+        {false, true} ->
+            ?LOG_WARNING(#{msg => reload_refused, slow => Module}),
+            {error, {slow, [Module]}}
     end;
-held([], Held) ->
+held([], _Deadline, Held) ->
     {ok, Held}.
 
 carried(Held) ->
     Lost = [
         Module
-     || {Pid, Module, Vsn} <- Held, not changed(Pid, Module, Vsn), is_process_alive(Pid)
+     || {Pid, Module, {change, Vsn}} <- Held,
+        not changed(Pid, Module, Vsn),
+        is_process_alive(Pid)
     ],
     case lists:usort(Lost) of
         [] ->
@@ -213,36 +260,36 @@ carried(Held) ->
             {error, {state, Modules}}
     end.
 
-holders(shikisha_session) -> shikisha_session_sup:pids();
-holders(shikisha_fleet) -> named(shikisha_fleet);
-holders(shikisha_server) -> named(shikisha_server);
-holders(_Module) -> [].
-
-named(Name) ->
-    [Pid || Pid <- [whereis(Name)], is_pid(Pid)].
-
 vsn(Module) ->
     case code:is_loaded(Module) of
         {file, _} -> proplists:get_value(vsn, Module:module_info(attributes));
         false -> undefined
     end.
 
-suspended(Pid) ->
-    try sys:suspend(Pid, ?SUSPEND_MS) of
+suspended(Pid, Ms) ->
+    try sys:suspend(Pid, Ms) of
         ok -> true
     catch
         exit:_ -> false
     end.
 
-resumed(Pid) ->
-    try sys:resume(Pid, ?SUSPEND_MS) of
-        ok -> true
-    catch
-        exit:_ -> false
-    end.
+%% Every holder is told to go on, the ones that did not answer in time as
+%% well: the request to stop is still in their mailbox, and this one lands
+%% behind it. The answers are not waited for, so one that is busy holds
+%% nobody else up.
+released(Holders) ->
+    _ = [
+        try
+            sys:resume(Pid, 0)
+        catch
+            exit:_ -> ok
+        end
+     || {Pid, _, _} <- Holders
+    ],
+    ok.
 
 changed(Pid, Module, Vsn) ->
-    try sys:change_code(Pid, Module, Vsn, reload, ?SUSPEND_MS) of
+    try sys:change_code(Pid, Module, Vsn, reload, ?CHANGE_MS) of
         ok -> true;
         {error, _} -> false
     catch

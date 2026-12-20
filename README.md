@@ -235,10 +235,12 @@ shikisha: loaded shikisha_fleet shikisha_session from /home/me/shikisha/_build/d
   answer and the daemon's log name the file they came from, and the log the
   checksum of each. A file that any user may write to is not loaded.
 - All or nothing: the fleet and every session are paused while the code
-  changes. If one of them does not pause within five seconds, nothing is
+  changes. If one of them does not pause within two seconds, nothing is
   loaded and `reload` says so; try again when that session is less busy.
 - If the new build speaks another protocol version, the attached consoles are
-  disconnected. Start them again from the new build.
+  disconnected. Start them again from the new build. With no session open
+  the daemon then has nothing left to do and exits, as it does when the last
+  console detaches; the next `shikisha` starts the new build.
 - Erlang keeps two versions of a module. A process that still runs the
   version from before the previous reload blocks the next one; `reload` then
   says which module, and works a few seconds later.

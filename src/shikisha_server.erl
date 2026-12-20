@@ -42,7 +42,7 @@ detach() ->
 wait() ->
     case wait(?WAIT_MS) of
         ok -> ok;
-        timeout -> wait()
+        timeout -> ?MODULE:wait()
     end.
 
 %% With a time limit for a caller that has to come back, as the daemon's main

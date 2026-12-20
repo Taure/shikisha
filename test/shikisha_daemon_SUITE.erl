@@ -40,6 +40,7 @@
     reload/1,
     reload_daemon/1,
     reload_slow/1,
+    reload_carries/1,
     detach/1,
     wait_limit/1
 ]).
@@ -81,6 +82,7 @@ all() ->
         reload,
         reload_daemon,
         reload_slow,
+        reload_carries,
         detach,
         wait_limit
     ].
@@ -875,9 +877,12 @@ reload_slow(Config) ->
         {asked, Reply} -> ?assertEqual({error, disconnected}, Reply)
     after 5000 -> ct:fail(connection_stayed)
     end,
-    %% The swap goes on without its caller and still holds the lock.
+    %% The swap goes on without its caller and still holds the lock. The
+    %% fleet is not held while the session is waited for: a console that asks
+    %% it something has its answer.
     {ok, Other} = shikisha_client:connect(Path),
     ?assertEqual({error, reloading}, call(Other, reload)),
+    ?assertEqual({error, not_found}, call(Console, {log, Id + 1})),
     until(fun() -> call(Other, reload) =/= {error, reloading} end, 500),
     ?assertEqual({error, {slow, [shikisha_session]}}, call(Other, reload)),
     ?assertEqual(Before, peer:call(Peer, shikisha_session, module_info, [md5])),
@@ -889,6 +894,51 @@ reload_slow(Config) ->
     ?assertNotEqual(Before, peer:call(Peer, shikisha_session, module_info, [md5])),
 
     _ = call(Other, shutdown),
+    receive
+        {'DOWN', Down, process, _, _} -> ok
+    after 10000 -> ct:fail(daemon_stayed)
+    end,
+    until(fun() -> not alive(OsPid) end).
+
+%% What a reload does besides loading: the state goes through `code_change`,
+%% a `code_change` that fails is reported, and a build that speaks another
+%% protocol disconnects the consoles but not the one that asked.
+reload_carries(Config) ->
+    {Peer, Path, Down} = peer_daemon(Config),
+    {ok, Console} = shikisha_client:attach(Path),
+    {ok, Id} = call(Console, {start, #{cwd => dir(Config), prompt => ~"slow"}}),
+    #{os_pid := OsPid} = state(Console, Id, working),
+    {ok, Shell} = shikisha_client:connect(Path),
+    Kept = ~"code_change(_Vsn, State, _Extra) ->\n    {ok, State}.",
+    Carry = fun(Result) ->
+        Changed = <<"code_change(_Vsn, State, _Extra) ->\n    ", Result/binary, ".">>,
+        Build = build(Config, [{shikisha_fleet, patched(Config, shikisha_fleet, Kept, Changed)}]),
+        ok = peer:call(Peer, application, set_env, [shikisha, escript, Build])
+    end,
+
+    ok = Carry(~"{ok, State#{carried => true}}"),
+    Fleet = {ok, #{loaded => [shikisha_fleet], detached => false}},
+    until(fun() -> reloaded(Shell) =:= Fleet end, 500),
+    ?assertMatch(#{carried := true}, peer:call(Peer, sys, get_state, [shikisha_fleet])),
+
+    ok = Carry(~"{error, nope}"),
+    Lost = {error, {state, [shikisha_fleet]}},
+    until(fun() -> call(Shell, reload) =:= Lost end, 500),
+    ?assertMatch(#{carried := true}, peer:call(Peer, sys, get_state, [shikisha_fleet])),
+    ?assertMatch(#{state := working, os_pid := OsPid}, info(Console, Id)),
+
+    Mine = shikisha_conn:version(),
+    Version = fun(Number) -> iolist_to_binary(io_lib:format("-define(VERSION, ~b).", [Number])) end,
+    Conn = patched(Config, shikisha_conn, Version(Mine), Version(Mine + 1)),
+    Newer = build(Config, [{shikisha_conn, Conn}]),
+    ok = peer:call(Peer, application, set_env, [shikisha, escript, Newer]),
+    Detached = {ok, #{loaded => [shikisha_conn], detached => true}},
+    until(fun() -> reloaded(Shell) =:= Detached end, 500),
+    ?assertEqual({error, disconnected}, call(Console, sessions)),
+    ?assertEqual({error, {version, Mine + 1}}, shikisha_client:attach(Path)),
+    ?assertMatch([#{id := Id, state := working, os_pid := OsPid}], call(Shell, sessions)),
+
+    _ = call(Shell, shutdown),
     receive
         {'DOWN', Down, process, _, _} -> ok
     after 10000 -> ct:fail(daemon_stayed)
@@ -958,6 +1008,19 @@ compiled(Module) ->
         Lib when is_list(Lib) ->
             Source = Lib ++ "/src/" ++ atom_to_list(Module) ++ ".erl",
             {ok, Module, Beam} = compile:file(Source, [binary, no_ssa_opt]),
+            Beam
+    end.
+
+%% A module compiled from its source with one piece of it replaced.
+patched(Config, Module, Old, New) ->
+    case code:lib_dir(shikisha) of
+        Lib when is_list(Lib) ->
+            Name = atom_to_list(Module) ++ ".erl",
+            {ok, Source} = file:read_file(Lib ++ "/src/" ++ Name),
+            [_, _] = binary:split(Source, Old, [global]),
+            File = config(dir, Config) ++ "/" ++ Name,
+            ok = file:write_file(File, binary:replace(Source, Old, New)),
+            {ok, Module, Beam} = compile:file(File, [binary]),
             Beam
     end.
 

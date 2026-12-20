@@ -52,13 +52,19 @@ init(Listen) ->
 
 -spec serve(gen_tcp:socket()) -> ok.
 serve(Socket) ->
-    ok = inet:setopts(Socket, [{active, once}]),
-    receive
-        {tcp, Socket, Frame} -> push(Socket, {reply, handle(decode(Frame))});
-        {shikisha, Id, Event} -> push(Socket, {event, Id, Event});
-        {tcp_closed, Socket} -> ok;
-        {tcp_error, Socket, _Reason} -> ok
-    after ?TURN_MS -> ?MODULE:serve(Socket)
+    %% A socket that closed while this loop came round cannot be set, and
+    %% then there is nobody left to serve.
+    case inet:setopts(Socket, [{active, once}]) of
+        ok ->
+            receive
+                {tcp, Socket, Frame} -> push(Socket, {reply, handle(decode(Frame))});
+                {shikisha, Id, Event} -> push(Socket, {event, Id, Event});
+                {tcp_closed, Socket} -> ok;
+                {tcp_error, Socket, _Reason} -> ok
+            after ?TURN_MS -> ?MODULE:serve(Socket)
+            end;
+        {error, _} ->
+            ok
     end.
 
 push(Socket, Term) ->
