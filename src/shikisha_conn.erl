@@ -17,11 +17,12 @@
     | {mode, id(), binary()}
     | {interrupt, id()}
     | {close, id()}
-    | shutdown.
+    | shutdown
+    | {shutdown, keep | forget}.
 
 -export_type([request/0]).
 
--define(VERSION, 3).
+-define(VERSION, 4).
 
 -spec start_link(gen_tcp:socket()) -> pid().
 start_link(Listen) ->
@@ -100,7 +101,15 @@ handle({interrupt, Id}) when is_integer(Id) ->
     shikisha:interrupt(Id);
 handle({close, Id}) when is_integer(Id) ->
     shikisha:stop_session(Id);
+%% The bare request is the one a console from before saved sessions sends,
+%% and that console then says every session is closed. So they are.
 handle(shutdown) ->
-    shikisha_server:shutdown();
+    _ = shikisha_server:shutdown(forget),
+    ok;
+handle({shutdown, keep}) ->
+    {ok, #{saved => shikisha_server:shutdown(keep)}};
+handle({shutdown, forget}) ->
+    _ = shikisha_server:shutdown(forget),
+    ok;
 handle(_Request) ->
     {error, unsupported}.

@@ -110,21 +110,68 @@ main(["daemon"]) ->
             leave(1)
     end;
 main(["stop"]) ->
-    case shikisha_client:connect(socket()) of
-        {ok, Client} ->
-            _ = shikisha_client:call(Client, shutdown),
-            ok = io:put_chars("shikisha: every session is closed and the daemon has stopped\n");
-        {error, _} ->
-            ok = io:put_chars("shikisha: no daemon is running\n")
-    end,
-    halt(0);
+    stop(keep);
+main(["stop", "--forget"]) ->
+    stop(forget);
 main(_Args) ->
     io:put_chars(
-        "usage: shikisha          attach the console, starting the daemon if needed\n"
-        "       shikisha daemon   run the daemon in the foreground\n"
-        "       shikisha stop     close every session and stop the daemon\n"
+        "usage: shikisha                 attach the console, starting the daemon if needed\n"
+        "       shikisha daemon          run the daemon in the foreground\n"
+        "       shikisha stop            stop the daemon, its sessions resume at the next start\n"
+        "       shikisha stop --forget   close every session for good and stop the daemon\n"
     ),
     halt(64).
+
+-spec stop(keep | forget) -> no_return().
+stop(How) ->
+    Socket = socket(),
+    case shikisha_client:connect(Socket) of
+        {ok, Client} ->
+            Hello = shikisha_client:call(Client, {hello, shikisha_conn:version()}),
+            ok = io:put_chars(stopped(How, Hello, Client));
+        {error, _} ->
+            ok = io:put_chars(absent(How, shikisha_store:beside(Socket)))
+    end,
+    halt(0).
+
+stopped(keep, ok, Client) ->
+    case shikisha_client:call(Client, {shutdown, keep}) of
+        {ok, #{saved := Kept}} when is_integer(Kept) -> saved(Kept);
+        _ -> saved(0)
+    end;
+stopped(forget, ok, Client) ->
+    _ = shikisha_client:call(Client, {shutdown, forget}),
+    "shikisha: every session is closed and the daemon has stopped\n";
+%% A daemon from another build. The bare request closes every session in any
+%% of them: one from before sessions were saved knows nothing else.
+stopped(_How, {error, _}, Client) ->
+    _ = shikisha_client:call(Client, shutdown),
+    "shikisha: the daemon is from another build, so its sessions were closed "
+    "and it has stopped\n".
+
+saved(0) ->
+    "shikisha: the daemon has stopped\n";
+saved(Open) ->
+    io_lib:format(
+        "shikisha: the daemon has stopped. Sessions saved: ~b, they resume when it starts "
+        "again. shikisha stop --forget closes them for good.~n",
+        [Open]
+    ).
+
+absent(keep, _File) ->
+    "shikisha: no daemon is running\n";
+absent(forget, File) ->
+    case file:delete(File) of
+        ok ->
+            "shikisha: no daemon is running, saved sessions are forgotten\n";
+        {error, enoent} ->
+            "shikisha: no daemon is running\n";
+        {error, Reason} ->
+            io_lib:format(
+                "shikisha: no daemon is running, and ~ts could not be removed: ~ts~n",
+                [File, file:format_error(Reason)]
+            )
+    end.
 
 log_to_file() ->
     ok = logger:remove_handler(default),
@@ -187,7 +234,7 @@ farewell([]) ->
 farewell(Sessions) when is_list(Sessions) ->
     io_lib:format(
         "shikisha: detached, sessions still open: ~b. "
-        "Run shikisha to attach again, shikisha stop to close them.\r\n",
+        "Run shikisha to attach again, shikisha stop --forget to close them.\r\n",
         [length(Sessions)]
     );
 farewell({error, _}) ->

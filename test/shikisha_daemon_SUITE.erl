@@ -13,7 +13,19 @@
     private_socket/1,
     idle_exit/1,
     never_attached/1,
-    shutdown/1,
+    stop_keeps/1,
+    stop_forgets/1,
+    restart/1,
+    forgotten/1,
+    fleet_restart/1,
+    not_restored/1,
+    damaged_file/1,
+    newer_file/1,
+    old_stop/1,
+    keep_from_stranger/1,
+    stop_keeps_latest/1,
+    start_ignores_saved_fields/1,
+    args_not_saved/1,
     version/1,
     bad_requests/1,
     stale_socket/1,
@@ -32,7 +44,19 @@ all() ->
         private_socket,
         idle_exit,
         never_attached,
-        shutdown,
+        stop_keeps,
+        stop_forgets,
+        restart,
+        forgotten,
+        fleet_restart,
+        not_restored,
+        damaged_file,
+        newer_file,
+        old_stop,
+        keep_from_stranger,
+        stop_keeps_latest,
+        start_ignores_saved_fields,
+        args_not_saved,
         version,
         bad_requests,
         stale_socket,
@@ -183,17 +207,224 @@ never_attached(Config) ->
     ok = shikisha_server:wait(),
     ?assertNot(exists(path(Config))).
 
-shutdown(Config) ->
+stop_keeps(Config) ->
     {ok, Console} = shikisha_client:attach(path(Config)),
     {ok, Id} = call(Console, {start, #{cwd => dir(Config), prompt => ~"slow"}}),
     #{os_pid := OsPid} = state(Console, Id, working),
+    until(fun() -> [Session || #{session_id := Session} <- saved(Config)] =:= [~"fake-1"] end),
+    ok = shikisha_client:watch(Console),
     {ok, Stopper} = shikisha_client:connect(path(Config)),
-    ok = call(Stopper, shutdown),
+    ?assertEqual({ok, #{saved => 1}}, call(Stopper, {shutdown, keep})),
+    ok = shikisha_server:wait(),
+    ok = event(Id, gone),
+    until(fun() -> not alive(OsPid) end),
+    ?assertEqual([], shikisha:sessions()),
+    ?assertNot(exists(path(Config))),
+    ?assertEqual({error, stopping}, shikisha_server:attach()),
+    ?assertMatch([#{id := Id, session_id := ~"fake-1", title := ~"slow"}], saved(Config)),
+    ok = restart(),
+    {ok, Again} = shikisha_client:attach(path(Config)),
+    ?assertMatch([#{id := Id, state := idle, title := ~"slow"}], call(Again, sessions)).
+
+stop_forgets(Config) ->
+    {ok, Console} = shikisha_client:attach(path(Config)),
+    {ok, Id} = call(Console, {start, #{cwd => dir(Config), prompt => ~"slow"}}),
+    #{os_pid := OsPid} = state(Console, Id, working),
+    until(fun() -> length(saved(Config)) =:= 1 end),
+    {ok, Stopper} = shikisha_client:connect(path(Config)),
+    ok = call(Stopper, {shutdown, forget}),
     ok = shikisha_server:wait(),
     until(fun() -> not alive(OsPid) end),
     ?assertEqual([], shikisha:sessions()),
     ?assertNot(exists(path(Config))),
-    ?assertEqual({error, stopping}, shikisha_server:attach()).
+    ?assertEqual([], saved(Config)),
+    ok = restart(),
+    {ok, Again} = shikisha_client:attach(path(Config)),
+    ?assertEqual([], call(Again, sessions)).
+
+restart(Config) ->
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    {ok, Id} = call(Client, {start, #{cwd => dir(Config), prompt => ~"hi", mode => ~"plan"}}),
+    #{session_id := ~"fake-1", cost := Cost, os_pid := OsPid} = state(Client, Id, idle),
+    {ok, Closed} = call(Client, {start, #{cwd => dir(Config), prompt => ~"word-kumiba"}}),
+    {ok, Unused} = call(Client, {start, #{cwd => dir(Config)}}),
+    _ = state(Client, Closed, idle),
+    ok = call(Client, {close, Closed}),
+    until(fun() -> [Kept || #{id := Kept} <- saved(Config)] =:= [Id, Unused] end),
+    ok = restart(),
+    until(fun() -> not alive(OsPid) end),
+    {ok, Again} = shikisha_client:attach(path(Config)),
+    [
+        #{
+            id := Id,
+            state := idle,
+            title := ~"hi",
+            turns := 1,
+            cost := Cost,
+            session_id := ~"fake-1",
+            mode := ~"plan",
+            os_pid := Resumed
+        },
+        #{id := Unused, state := idle, title := ~"", turns := 0, session_id := undefined}
+    ] = call(Again, sessions),
+    ?assertNotEqual(OsPid, Resumed),
+    ?assertEqual(
+        [[{[yellow], ~"! resumed after the daemon restarted"}]], call(Again, {log, Id})
+    ),
+    ?assertEqual([], call(Again, {log, Unused})),
+    ok = call(Again, {send, Id, ~"back"}),
+    until(fun() -> maps:get(turns, info(Again, Id)) =:= 2 end),
+    #{model := ~"fake-resumed", mode := ~"plan", cost := More} = state(Again, Id, idle),
+    ?assert(More > Cost),
+    {ok, Next} = call(Again, {start, #{cwd => dir(Config)}}),
+    ?assert(Next > Unused),
+    {ok, Stored} = file:read_file(shikisha_store:beside(path(Config))),
+    ?assertEqual(nomatch, binary:match(Stored, ~"kumiba")),
+    ?assertEqual(nomatch, binary:match(Stored, ~"echo")),
+    ?assertEqual(8#600, access(shikisha_store:beside(path(Config)))).
+
+forgotten(Config) ->
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    {ok, Exits} = call(Client, {start, #{cwd => dir(Config), prompt => ~"hi"}}),
+    {ok, Dies} = call(Client, {start, #{cwd => dir(Config), prompt => ~"hi"}}),
+    _ = state(Client, Exits, idle),
+    _ = state(Client, Dies, idle),
+    until(fun() -> length(saved(Config)) =:= 2 end),
+    _ = [
+        begin
+            ok = call(Client, {send, Exits, ~"crash"}),
+            until(fun() -> maps:get(restarts, info(Client, Exits)) =:= Restarts end)
+        end
+     || Restarts <- [1, 2, 3]
+    ],
+    ok = call(Client, {send, Exits, ~"crash"}),
+    _ = state(Client, Exits, exited),
+    until(fun() -> [Kept || #{id := Kept} <- saved(Config)] =:= [Dies] end),
+    {ok, Pid} = shikisha_fleet:pid(Dies),
+    exit(Pid, kill),
+    until(fun() -> saved(Config) =:= [] end),
+    ok = restart(),
+    {ok, Again} = shikisha_client:attach(path(Config)),
+    ?assertEqual([], call(Again, sessions)).
+
+fleet_restart(Config) ->
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    {ok, Id} = call(Client, {start, #{cwd => dir(Config), prompt => ~"hi"}}),
+    #{os_pid := OsPid} = state(Client, Id, idle),
+    until(fun() -> length(saved(Config)) =:= 1 end),
+    [Old] = [Pid || Pid <- [whereis(shikisha_fleet)], is_pid(Pid)],
+    exit(Old, kill),
+    until(fun() -> is_pid(whereis(shikisha_fleet)) andalso whereis(shikisha_fleet) =/= Old end),
+    ?assertMatch([#{id := Id, os_pid := OsPid}], shikisha:sessions()),
+    ?assertMatch([#{id := Id, session_id := ~"fake-1"}], saved(Config)),
+    ok = call(Client, {send, Id, ~"again"}),
+    until(fun() -> [Turns || #{turns := Turns} <- saved(Config)] =:= [2] end).
+
+not_restored(Config) ->
+    Gone = filename:join(config(dir, Config), "gone"),
+    ok = file:make_dir(Gone),
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    {ok, First} = call(Client, {start, #{cwd => dir(Config), prompt => ~"hi"}}),
+    {ok, Second} = call(Client, {start, #{cwd => dir(Config), prompt => ~"hi"}}),
+    {ok, Third} = call(Client, {start, #{cwd => unicode:characters_to_binary(Gone)}}),
+    _ = state(Client, First, idle),
+    _ = state(Client, Second, idle),
+    until(fun() -> [Id || #{id := Id} <- saved(Config)] =:= [First, Second, Third] end),
+    ok = application:stop(shikisha),
+    ok = file:del_dir(Gone),
+    ok = application:set_env(shikisha, max_sessions, 1),
+    try
+        {ok, _} = application:ensure_all_started(shikisha),
+        ?assertMatch([#{id := First}], shikisha:sessions()),
+        ?assertMatch([#{id := First}, #{id := Second}], saved(Config))
+    after
+        application:unset_env(shikisha, max_sessions)
+    end,
+    ok = restart(),
+    ?assertMatch([#{id := First}, #{id := Second, state := idle}], shikisha:sessions()),
+    {ok, Next} = shikisha:start_session(#{cwd => dir(Config)}),
+    ?assert(Next > Second).
+
+%% A file this build cannot read is moved out of the way, not written over.
+damaged_file(Config) ->
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    {ok, Id} = call(Client, {start, #{cwd => dir(Config), prompt => ~"hi"}}),
+    _ = state(Client, Id, idle),
+    ok = application:stop(shikisha),
+    File = shikisha_store:beside(path(Config)),
+    Damaged = ~"{\"sessions\": [{\"id\"",
+    ok = file:write_file(File, Damaged),
+    {ok, _} = application:ensure_all_started(shikisha),
+    ?assertEqual([], shikisha:sessions()),
+    ?assertEqual({ok, Damaged}, file:read_file(<<File/binary, ".bad">>)),
+    {ok, New} = shikisha:start_session(#{cwd => dir(Config), prompt => ~"hi"}),
+    until(fun() -> [Kept || #{id := Kept, turns := 1} <- saved(Config)] =:= [New] end).
+
+newer_file(Config) ->
+    ok = application:stop(shikisha),
+    File = shikisha_store:beside(path(Config)),
+    Newer = ~"{\"version\":2,\"sessions\":[{\"id\":1,\"cwd\":\"/tmp\"}]}",
+    ok = file:write_file(File, Newer),
+    {ok, _} = application:ensure_all_started(shikisha),
+    ?assertEqual([], shikisha:sessions()),
+    ?assertEqual({ok, Newer}, file:read_file(<<File/binary, ".bad">>)).
+
+%% The request a console from before saved sessions sends. That console says
+%% every session is closed.
+old_stop(Config) ->
+    {ok, Console} = shikisha_client:attach(path(Config)),
+    {ok, _} = call(Console, {start, #{cwd => dir(Config), prompt => ~"hi"}}),
+    until(fun() -> length(saved(Config)) =:= 1 end),
+    {ok, Stopper} = shikisha_client:connect(path(Config)),
+    ?assertEqual(ok, call(Stopper, shutdown)),
+    ok = shikisha_server:wait(),
+    ?assertEqual([], saved(Config)).
+
+%% Only the session's own process may change what is saved about it.
+keep_from_stranger(Config) ->
+    {ok, Id} = shikisha:start_session(#{cwd => dir(Config), prompt => ~"hi"}),
+    until(fun() -> [Turns || #{turns := Turns} <- saved(Config)] =:= [1] end),
+    [Entry] = saved(Config),
+    ok = shikisha_fleet:keep(Entry#{turns := 99}),
+    ok = shikisha_fleet:keep(Entry#{id := Id + 1}),
+    ok = shikisha_fleet:forget(Id),
+    _ = shikisha_fleet:pids(),
+    ?assertEqual([Entry], saved(Config)).
+
+%% What a session did while the fleet was busy stopping is still saved.
+stop_keeps_latest(Config) ->
+    {ok, Id} = shikisha:start_session(#{cwd => dir(Config), prompt => ~"hi"}),
+    until(fun() -> [Turns || #{turns := Turns} <- saved(Config)] =:= [1] end),
+    {ok, Pid} = shikisha_fleet:pid(Id),
+    Fleet = whereis(shikisha_fleet),
+    true = is_pid(Fleet),
+    ok = sys:suspend(Fleet),
+    Self = self(),
+    _ = spawn(fun() -> Self ! {stopped, shikisha_fleet:stop_all(keep)} end),
+    until(fun() -> process_info(Fleet, message_queue_len) =/= {message_queue_len, 0} end),
+    ok = shikisha_session:request(Pid, {send, ~"again"}),
+    until(fun() -> maps:get(turns, shikisha_session:request(Pid, info)) =:= 2 end),
+    ok = sys:resume(Fleet),
+    receive
+        {stopped, Kept} -> ?assertEqual(1, Kept)
+    after 10000 -> ct:fail(no_stop)
+    end,
+    ?assertMatch([#{turns := 2}], saved(Config)).
+
+%% What a session gets back from the file cannot be passed to start.
+start_ignores_saved_fields(Config) ->
+    {ok, Id} = start(#{cwd => dir(Config), session_id => ~"smuggled", title => ~"t", turns => 5}),
+    ?assertMatch(#{session_id := undefined, title := ~"", turns := 0}, shikisha:info(Id)).
+
+%% Extra arguments are not in the file, so a session that has them is not.
+args_not_saved(Config) ->
+    {ok, Plain} = start(#{cwd => dir(Config), prompt => ~"hi"}),
+    {ok, Flagged} = start(#{cwd => dir(Config), prompt => ~"hi", args => ["--verbose"]}),
+    until(fun() -> [Turns || #{turns := Turns} <- shikisha:sessions()] =:= [1, 1] end),
+    until(fun() -> [Id || #{id := Id, turns := 1} <- saved(Config)] =:= [Plain] end),
+    ?assertEqual(1, shikisha_fleet:stop_all(keep)),
+    ?assertMatch([#{id := Plain}], saved(Config)),
+    ?assert(Flagged > Plain).
 
 version(Config) ->
     {ok, Old} = shikisha_client:connect(path(Config)),
@@ -308,18 +539,45 @@ daemon(Config) ->
     {ok, Again} = shikisha_client:attach(Path),
     #{state := working, os_pid := OsPid} = info(Again, Id),
     {ok, Stopper} = shikisha_client:connect(Path),
-    _ = call(Stopper, shutdown),
+    _ = call(Stopper, {shutdown, keep}),
     receive
         {'DOWN', First, process, _, _} -> ok
     after 10000 -> ct:fail(daemon_stayed)
     end,
     until(fun() -> not alive(OsPid) end),
-    ?assertNot(exists(Path)).
+    ?assertNot(exists(Path)),
+
+    {_, Third} = Node(),
+    until(fun() ->
+        {ok, Back} = shikisha_client:attach(Path),
+        [#{id := Id, state := idle, title := ~"slow"}] = call(Back, sessions),
+        true
+    end),
+    {ok, Forgetter} = shikisha_client:connect(Path),
+    _ = call(Forgetter, {shutdown, forget}),
+    receive
+        {'DOWN', Third, process, _, _} -> ok
+    after 10000 -> ct:fail(third_daemon_stayed)
+    end,
+    ?assert(filelib:is_regular(shikisha_store:beside(Path))),
+    ?assertEqual({ok, []}, shikisha_store:load(shikisha_store:beside(Path))).
 
 %% Without specs these come back untyped, which is what a test wants: it
 %% matches on the one shape it expects, or sends a request the spec forbids.
 call(Client, Request) ->
     shikisha_client:call(Client, Request).
+
+saved(Config) ->
+    {ok, Entries} = shikisha_store:load(shikisha_store:beside(path(Config))),
+    Entries.
+
+start(Opts) ->
+    shikisha_fleet:start(Opts).
+
+restart() ->
+    ok = application:stop(shikisha),
+    {ok, _} = application:ensure_all_started(shikisha),
+    ok.
 
 config(Key, Config) ->
     proplists:get_value(Key, Config).

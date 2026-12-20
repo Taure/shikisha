@@ -3,7 +3,7 @@
 
 -include_lib("kernel/include/logger.hrl").
 
--export([start_link/0, start/1, stop/1, pid/1, pids/0]).
+-export([start_link/0, start/1, stop/1, stop_all/1, pid/1, pids/0, keep/1, forget/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
 -type opts() :: #{
@@ -33,11 +33,21 @@ start(Opts) ->
         {error, Reason} -> {error, Reason}
     end.
 
+%% Closes a session for good: it is not saved for the next daemon.
 -spec stop(shikisha_session:id()) -> ok | {error, not_found}.
 stop(Id) ->
     case gen_server:call(?MODULE, {stop, Id}) of
         ok -> ok;
         {error, not_found} -> {error, not_found}
+    end.
+
+%% Stops every session. With `keep` they stay saved and the next daemon
+%% resumes them, with `forget` nothing is left to resume.
+%% Answers how many sessions are saved.
+-spec stop_all(keep | forget) -> non_neg_integer().
+stop_all(How) ->
+    case gen_server:call(?MODULE, {stop_all, How}, infinity) of
+        Kept when is_integer(Kept), Kept >= 0 -> Kept
     end.
 
 -spec pid(shikisha_session:id()) -> {ok, pid()} | error.
@@ -53,16 +63,61 @@ pids() ->
         Pids when is_list(Pids) -> [Pid || Pid <- Pids, is_pid(Pid)]
     end.
 
+%% Called by a session when what is saved about it changed.
+-spec keep(shikisha_store:entry()) -> ok.
+keep(Entry) ->
+    gen_server:cast(?MODULE, {keep, self(), Entry}).
+
+%% Called by a session whose `claude` exited for good.
+-spec forget(shikisha_session:id()) -> ok.
+forget(Id) ->
+    gen_server:cast(?MODULE, {forget, self(), Id}).
+
+%% Only a daemon saves its sessions. Without a socket nothing is kept.
+-spec file() -> binary() | undefined.
+file() ->
+    case application:get_env(shikisha, socket) of
+        {ok, Socket} when is_binary(Socket) -> shikisha_store:beside(Socket);
+        {ok, Socket} when is_list(Socket) -> shikisha_store:beside(chars(Socket));
+        _ -> undefined
+    end.
+
+chars(Path) ->
+    [Char || Char <- Path, is_integer(Char)].
+
 init([]) ->
+    File = file(),
     Known = [adopt(Pid) || Pid <- shikisha_session_sup:pids()],
-    Ids = [Id || {Id, _} <- Known, is_integer(Id)],
-    {ok, #{next => next(lists:max([0 | Ids])), sessions => maps:from_list(Known)}}.
+    Sessions = #{Id => Pid || {Id, Pid, _} <- Known},
+    Running = #{Id => Entry || {Id, _, #{} = Entry} <- Known},
+    Saved = [Entry || #{id := Id} = Entry <- saved(File), not is_map_key(Id, Sessions)],
+    Ids = maps:keys(Sessions) ++ [Id || #{id := Id} <- Saved],
+    State = #{
+        next => next(lists:max([0 | Ids])), sessions => Sessions, saved => Running, file => File
+    },
+    {ok, persist(restore(Saved, State))}.
+
+saved(undefined) ->
+    [];
+saved(File) ->
+    case shikisha_store:load(File) of
+        {ok, Entries} -> Entries;
+        {error, Reason} -> aside(File, Reason)
+    end.
+
+%% A file this build cannot read is not this build's to overwrite: a newer
+%% build may have written it. It is moved out of the way and kept.
+aside(File, Reason) ->
+    Moved = file:rename(File, <<File/binary, ".bad">>),
+    ?LOG_WARNING(#{msg => sessions_file_unreadable, reason => kind(Reason), moved => Moved}),
+    [].
 
 next(Highest) when is_integer(Highest) ->
     Highest + 1.
 
-handle_call({start, Opts}, _From, #{next := Id, sessions := Sessions} = State) ->
-    case admit(Opts#{id => Id}, maps:values(Sessions)) of
+handle_call({start, Opts}, _From, #{next := Id, sessions := Sessions} = State) when is_map(Opts) ->
+    Asked = maps:with([cwd, prompt, model, mode, args], Opts),
+    case admit(Asked#{id => Id}, maps:values(Sessions)) of
         {ok, Pid} ->
             _ = monitor(process, Pid),
             ?LOG_INFO(#{msg => session_started, id => Id}),
@@ -70,36 +125,130 @@ handle_call({start, Opts}, _From, #{next := Id, sessions := Sessions} = State) -
         {error, Reason} ->
             {reply, {error, Reason}, State}
     end;
-handle_call({stop, Id}, _From, #{sessions := Sessions} = State) ->
+handle_call({stop, Id}, _From, #{sessions := Sessions, saved := Saved} = State) ->
     case Sessions of
         #{Id := Pid} ->
-            ok = shikisha_session_sup:stop(Pid),
-            {reply, ok, State};
+            ok = close(Id, Pid),
+            Left = State#{sessions := maps:remove(Id, Sessions), saved := maps:remove(Id, Saved)},
+            {reply, ok, persist(Left)};
         #{} ->
             {reply, {error, not_found}, State}
     end;
+%% What a session last sent may still be on its way here, so each one is
+%% asked before it is closed. One that has exited answers `none`.
+handle_call({stop_all, How}, _From, #{sessions := Sessions, saved := Saved} = State) ->
+    Kept =
+        case How of
+            keep ->
+                Waiting = maps:without(maps:keys(Sessions), Saved),
+                Running = #{Id => Entry || Id := Pid <- Sessions, #{} = Entry <- [entry(Pid)]},
+                maps:merge(Waiting, Running);
+            forget ->
+                #{}
+        end,
+    _ = [close(Id, Pid) || Id := Pid <- Sessions],
+    {reply, maps:size(Kept), persist(State#{sessions := #{}, saved := Kept})};
 handle_call({pid, Id}, _From, #{sessions := Sessions} = State) ->
     {reply, maps:find(Id, Sessions), State};
 handle_call(pids, _From, #{sessions := Sessions} = State) ->
     {reply, maps:values(Sessions), State}.
 
+%% Only the process that is the session may change what is saved about it. A
+%% session that was closed is no longer in `sessions`, so what it sent before
+%% it died cannot bring it back.
+handle_cast({keep, Pid, #{id := Id} = Entry}, #{sessions := Sessions, saved := Saved} = State) ->
+    case Sessions of
+        #{Id := Pid} when map_get(Id, Saved) =:= Entry -> {noreply, State};
+        #{Id := Pid} -> {noreply, persist(State#{saved := Saved#{Id => Entry}})};
+        #{} -> {noreply, State}
+    end;
+handle_cast({forget, Pid, Id}, #{sessions := Sessions, saved := Saved} = State) ->
+    case Sessions of
+        #{Id := Pid} when is_map_key(Id, Saved) ->
+            {noreply, persist(State#{saved := maps:remove(Id, Saved)})};
+        #{} ->
+            {noreply, State}
+    end;
 handle_cast(_Request, State) ->
     {noreply, State}.
 
+%% Only a session that died by itself gets here: `stop` and `stop_all` take
+%% theirs out of `sessions` first. It is gone, so it is not resumed either.
 handle_info({'DOWN', _Ref, process, Pid, _Reason}, #{sessions := Sessions} = State) ->
-    Left = #{Id => Other || Id := Other <- Sessions, Other =/= Pid},
-    _ = [
-        Watcher ! {shikisha, Id, gone}
-     || Id := Other <- Sessions, Other =:= Pid, Watcher <- pg:get_members(shikisha, watchers)
-    ],
-    {noreply, State#{sessions := Left}};
+    case [Id || Id := Other <- Sessions, Other =:= Pid] of
+        [Id] ->
+            #{saved := Saved} = State,
+            ok = gone(Id),
+            Left = State#{sessions := maps:remove(Id, Sessions), saved := maps:remove(Id, Saved)},
+            {noreply, persist(Left)};
+        [] ->
+            {noreply, State}
+    end;
 handle_info(_Info, State) ->
     {noreply, State}.
+
+close(Id, Pid) ->
+    ok = shikisha_session_sup:stop(Pid),
+    gone(Id).
+
+gone(Id) ->
+    _ = [Watcher ! {shikisha, Id, gone} || Watcher <- pg:get_members(shikisha, watchers)],
+    ok.
 
 adopt(Pid) ->
     _ = monitor(process, Pid),
     #{id := Id} = shikisha_session:request(Pid, info),
-    {Id, Pid}.
+    {Id, Pid, entry(Pid)}.
+
+entry(Pid) ->
+    try
+        shikisha_session:request(Pid, entry)
+    catch
+        exit:_ -> none
+    end.
+
+restore([Entry | Entries], State) ->
+    restore(Entries, revive(Entry, State));
+restore([], State) ->
+    State.
+
+%% A session that cannot start now stays saved and the next daemon tries
+%% again, unless its directory is gone: `claude` resumes a session only from
+%% the directory it ran in.
+revive(#{id := Id} = Entry, #{sessions := Sessions, saved := Saved} = State) ->
+    case admit(resumed(Entry), maps:values(Sessions)) of
+        {ok, Pid} ->
+            _ = monitor(process, Pid),
+            ?LOG_INFO(#{msg => session_restored, id => Id}),
+            State#{sessions := Sessions#{Id => Pid}, saved := Saved#{Id => Entry}};
+        {error, {not_a_directory, _}} ->
+            ?LOG_WARNING(#{msg => session_dropped, id => Id, reason => not_a_directory}),
+            State;
+        {error, Reason} ->
+            ?LOG_WARNING(#{msg => session_not_restored, id => Id, reason => kind(Reason)}),
+            State#{saved := Saved#{Id => Entry}}
+    end.
+
+%% An empty mode or model means none was picked, which a session says by
+%% leaving the key out.
+resumed(Entry) ->
+    #{Key => Value || Key := Value <- Entry, Value =/= ~""}.
+
+kind({Kind, _}) when is_atom(Kind) -> Kind;
+kind(Kind) when is_atom(Kind) -> Kind;
+kind(_) -> unknown.
+
+persist(#{file := undefined} = State) ->
+    State;
+persist(#{file := File, saved := Saved} = State) ->
+    case shikisha_store:save(File, maps:values(Saved)) of
+        ok -> State;
+        {error, Reason} -> unsaved(Reason, State)
+    end.
+
+unsaved(Reason, State) ->
+    ?LOG_WARNING(#{msg => sessions_not_saved, reason => Reason}),
+    State.
 
 admit(Opts, Pids) ->
     maybe
