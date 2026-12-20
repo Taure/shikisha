@@ -3,10 +3,10 @@
 -include_lib("stdlib/include/assert.hrl").
 
 -export([all/0, init_per_suite/1, end_per_suite/1, end_per_testcase/2]).
--export([permission/1, deny/1, mode/1, interrupt/1, stop/1, resume/1]).
+-export([permission/1, deny/1, mode/1, interrupt/1, stop/1, resume/1, restart/1]).
 
 all() ->
-    [permission, deny, mode, interrupt, stop, resume].
+    [permission, deny, mode, interrupt, stop, resume, restart].
 
 init_per_suite(Config) ->
     case os:getenv("SHIKISHA_LIVE") of
@@ -114,8 +114,44 @@ resume(Config) ->
         )
     ).
 
+%% A daemon that stops and starts again resumes the session with the real CLI.
+restart(Config) ->
+    Run = temp_dir(),
+    ok = application:stop(shikisha),
+    ok = application:set_env(shikisha, socket, filename:join([Run, "run", "sock"])),
+    try
+        {ok, _} = application:ensure_all_started(shikisha),
+        {ok, Id} = start(dir(Config), ~"Remember the word: shikii. Reply with: ok"),
+        #{session_id := Session, os_pid := OsPid} = state(Id, idle),
+        ok = application:stop(shikisha),
+        until(fun() -> not filelib:is_dir("/proc/" ++ integer_to_list(OsPid)) end, 500),
+        {ok, _} = application:ensure_all_started(shikisha),
+        #{state := idle, session_id := Session, turns := Turns} = info(Id),
+        ?assertEqual([~"! resumed after the daemon restarted"], log(Id)),
+        ok = shikisha:send(Id, ~"Which word did I ask you to remember? Reply with only that word."),
+        until(fun() -> maps:get(turns, info(Id)) > Turns end, 3000),
+        #{session_id := Resumed} = state(Id, idle),
+        ct:pal("~ts", [lists:join(~"\n", log(Id))]),
+        ?assertEqual(Session, Resumed),
+        ?assert(
+            lists:any(
+                fun(Line) when is_binary(Line) -> string:find(Line, ~"shikii") =/= nomatch end,
+                lists:nthtail(2, log(Id))
+            )
+        )
+    after
+        _ = application:stop(shikisha),
+        ok = application:unset_env(shikisha, socket),
+        _ = file:del_dir_r(Run),
+        {ok, _} = application:ensure_all_started(shikisha)
+    end.
+
 answers(Id) ->
     lists:nthtail(4, log(Id)).
+
+%% No spec, so the directory comes back untyped and fits every file function.
+temp_dir() ->
+    string:trim(os:cmd("mktemp -d /tmp/shikisha-live.XXXXXX")).
 
 start(Dir, Prompt) ->
     shikisha:start_session(#{

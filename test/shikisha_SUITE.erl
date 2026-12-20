@@ -12,6 +12,7 @@
     long_permission/1,
     mode/1,
     mode_resumed/1,
+    mode_followed/1,
     interrupt/1,
     resume/1,
     gives_up/1,
@@ -38,6 +39,7 @@ all() ->
         long_permission,
         mode,
         mode_resumed,
+        mode_followed,
         interrupt,
         resume,
         gives_up,
@@ -179,6 +181,15 @@ mode_resumed(_Config) ->
     until(fun() -> lists:member(~"echo: back", log(Id)) end),
     #{mode := ~"auto", model := ~"fake-resumed"} = state(Id, idle),
     ?assertEqual(1, length([Line || <<"· mode"/utf8, _/binary>> = Line <- log(Id)])).
+
+mode_followed(_Config) ->
+    {ok, Id} = shikisha:start_session(#{prompt => ~"plan", mode => ~"plan"}),
+    #{mode := ~"default"} = state(Id, idle),
+    ok = shikisha:send(Id, ~"crash"),
+    until(fun() -> maps:get(restarts, info(Id)) =:= 1 end),
+    ok = shikisha:send(Id, ~"back"),
+    until(fun() -> lists:member(~"echo: back", log(Id)) end),
+    #{mode := ~"default", model := ~"fake-resumed"} = state(Id, idle).
 
 interrupt(_Config) ->
     {ok, Id} = shikisha:start_session(#{prompt => ~"slow"}),

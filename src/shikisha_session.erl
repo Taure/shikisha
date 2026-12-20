@@ -15,7 +15,11 @@
     prompt => binary(),
     model => binary(),
     mode => binary(),
-    args => [string()]
+    args => [string()],
+    session_id => binary() | undefined,
+    title => binary(),
+    turns => non_neg_integer(),
+    cost => number()
 }.
 -type info() :: #{
     id := id(),
@@ -40,7 +44,8 @@
     | allow
     | {deny, binary()}
     | {mode, binary()}
-    | interrupt.
+    | interrupt
+    | entry.
 
 -export_type([id/0, state/0, opts/0, info/0, request/0]).
 
@@ -74,6 +79,7 @@ callback_mode() ->
 init(#{id := Id, cwd := Cwd, command := Command} = Opts) ->
     process_flag(trap_exit, true),
     ok = pg:join(shikisha, sessions, self()),
+    Cost = maps:get(cost, Opts, 0),
     Data = open(#{
         id => Id,
         cwd => Cwd,
@@ -82,25 +88,32 @@ init(#{id := Id, cwd := Cwd, command := Command} = Opts) ->
         model => maps:get(model, Opts, ~""),
         mode => maps:get(mode, Opts, ~""),
         wanted => maps:get(mode, Opts, undefined),
-        title => ~"",
-        session_id => undefined,
+        title => maps:get(title, Opts, ~""),
+        session_id => maps:get(session_id, Opts, undefined),
         port => undefined,
         os_pid => undefined,
         buffer => [],
         pending => [],
         log => [],
         lines => 0,
-        turns => 0,
-        cost => 0,
-        spent => 0,
+        turns => maps:get(turns, Opts, 0),
+        cost => Cost,
+        spent => Cost,
         usage => undefined,
         restarts => 0,
         since => erlang:monotonic_time(second)
     }),
     case maps:get(prompt, Opts, ~"") of
-        ~"" -> {ok, idle, Data};
-        Prompt -> {ok, working, prompt(Prompt, Data)}
+        ~"" -> {ok, idle, keep(restored(Data))};
+        Prompt -> {ok, working, keep(prompt(Prompt, Data))}
     end.
+
+%% A session the daemon saved before it stopped starts with the id `claude`
+%% gave it, and `open/1` resumes that one.
+restored(#{session_id := Session} = Data) when is_binary(Session) ->
+    note([{[yellow], ~"! resumed after the daemon restarted"}], Data);
+restored(Data) ->
+    Data.
 
 handle_event(enter, _Old, _State, Data) ->
     notify(Data),
@@ -121,13 +134,17 @@ handle_event({call, From}, info, State, Data) ->
     {keep_state_and_data, [{reply, From, info(State, Data)}]};
 handle_event({call, From}, log, _State, #{log := Log}) ->
     {keep_state_and_data, [{reply, From, lists:reverse(Log)}]};
+handle_event({call, From}, entry, exited, _Data) ->
+    {keep_state_and_data, [{reply, From, none}]};
+handle_event({call, From}, entry, _State, Data) ->
+    {keep_state_and_data, [{reply, From, entry(Data)}]};
 handle_event({call, From}, _Request, exited, _Data) ->
     {keep_state_and_data, [{reply, From, {error, exited}}]};
 handle_event({call, From}, {send, Text}, State, Data) ->
     case {shikisha_proto:valid(Text), State} of
         {false, _} -> {keep_state_and_data, [{reply, From, {error, invalid_text}}]};
-        {true, idle} -> {next_state, working, prompt(Text, Data), [{reply, From, ok}]};
-        {true, _} -> {keep_state, prompt(Text, Data), [{reply, From, ok}]}
+        {true, idle} -> {next_state, working, keep(prompt(Text, Data)), [{reply, From, ok}]};
+        {true, _} -> {keep_state, keep(prompt(Text, Data)), [{reply, From, ok}]}
     end;
 handle_event({call, From}, allow, awaiting_permission, #{pending := [Request | _]} = Data) ->
     write(shikisha_proto:allow(Request), Data),
@@ -146,7 +163,7 @@ handle_event({call, From}, {mode, Mode}, _State, Data) ->
     case lists:member(Mode, shikisha_proto:modes()) of
         true ->
             write(shikisha_proto:mode(request_id(), Mode), Data),
-            {keep_state, Data#{wanted := Mode}, [{reply, From, ok}]};
+            {keep_state, keep(Data#{wanted := Mode}), [{reply, From, ok}]};
         false ->
             {keep_state_and_data, [{reply, From, {error, invalid_mode}}]}
     end;
@@ -175,9 +192,9 @@ kill(undefined) ->
     ok.
 
 event({init, Session, Model, Mode}, _State, Data) ->
-    {keep_state, moded(Mode, Data#{session_id := Session, model := Model})};
+    {keep_state, keep(moded(Mode, Data#{session_id := Session, model := Model}))};
 event({mode, Mode}, _State, Data) ->
-    {keep_state, moded(Mode, Data)};
+    {keep_state, keep(moded(Mode, Data))};
 event({log, Lines}, _State, Data) ->
     {keep_state, add(Lines, Data)};
 event({permission, #{tool := Tool, summary := Summary} = Request, Detail}, _State, Data) ->
@@ -202,13 +219,8 @@ event({result, Result}, _State, #{turns := Turns, spent := Spent} = Data) ->
             0 -> idle;
             _ -> working
         end,
-    {next_state, Next,
-        note([Line], Data#{
-            turns := Turns + Ran,
-            cost := Spent + Cost,
-            restarts := 0,
-            pending := []
-        })};
+    Done = Data#{turns := Turns + Ran, cost := Spent + Cost, restarts := 0, pending := []},
+    {next_state, Next, keep(note([Line], Done))};
 event({usage, Used}, _State, Data) ->
     {keep_state, Data#{usage := Used}};
 event({noise, Line}, _State, Data) ->
@@ -217,11 +229,22 @@ event(ignore, _State, _Data) ->
     keep_state_and_data.
 
 %% The mode shown is the one the CLI reports, which also changes without the
-%% operator, for instance when a plan is accepted.
-moded(Mode, #{mode := Mode} = Data) -> Data;
-moded(~"", Data) -> Data;
-moded(Mode, #{mode := ~""} = Data) -> Data#{mode := Mode};
-moded(Mode, Data) -> note([{[yellow], <<"· mode "/utf8, Mode/binary>>}], Data#{mode := Mode}).
+%% operator, for instance when a plan is accepted. A restart of `claude` goes
+%% back to the reported mode when it is one an operator may pick.
+moded(Mode, #{mode := Mode} = Data) ->
+    Data;
+moded(~"", Data) ->
+    Data;
+moded(Mode, #{mode := ~""} = Data) ->
+    followed(Data#{mode := Mode});
+moded(Mode, Data) ->
+    note([{[yellow], <<"· mode "/utf8, Mode/binary>>}], followed(Data#{mode := Mode})).
+
+followed(#{mode := Mode} = Data) ->
+    case lists:member(Mode, shikisha_proto:modes()) of
+        true -> Data#{wanted := Mode};
+        false -> Data
+    end.
 
 request_id() ->
     integer_to_binary(erlang:unique_integer([positive])).
@@ -244,6 +267,7 @@ exited(Status, #{session_id := Session, restarts := Restarts, id := Id} = Data) 
     {next_state, idle, note([{[yellow], Line}], Resumed)};
 exited(Status, #{id := Id} = Data) ->
     ?LOG_NOTICE(#{msg => session_exited, id => Id, status => Status}),
+    ok = shikisha_fleet:forget(Id),
     Line = iolist_to_binary(io_lib:format("! claude exited with status ~b", [Status])),
     Closed = Data#{port := undefined, os_pid := undefined, pending := []},
     {next_state, exited, note([{[red], Line}], Closed)}.
@@ -309,6 +333,27 @@ add(Lines, #{log := Log, lines := Count} = Data) ->
 notify(#{id := Id}) ->
     _ = [Watcher ! {shikisha, Id, changed} || Watcher <- pg:get_members(shikisha, watchers)],
     ok.
+
+%% What the daemon saves, so that a later daemon can resume this session.
+keep(Data) ->
+    ok = shikisha_fleet:keep(entry(Data)),
+    Data.
+
+entry(#{id := Id, cwd := Cwd, session_id := Session, model := Model} = Data) ->
+    #{wanted := Wanted, title := Title, turns := Turns, cost := Cost} = Data,
+    #{
+        id => Id,
+        cwd => Cwd,
+        session_id => Session,
+        model => Model,
+        mode => picked(Wanted),
+        title => Title,
+        turns => Turns,
+        cost => Cost
+    }.
+
+picked(undefined) -> ~"";
+picked(Mode) -> Mode.
 
 info(State, Data) ->
     Shown = maps:with(

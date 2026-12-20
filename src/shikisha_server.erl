@@ -4,7 +4,7 @@
 -include_lib("kernel/include/logger.hrl").
 -include_lib("kernel/include/file.hrl").
 
--export([start_link/1, attach/0, shutdown/0, wait/0, guarded/1]).
+-export([start_link/1, attach/0, shutdown/1, wait/0, guarded/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
 -define(IDLE_MS, 30000).
@@ -23,9 +23,11 @@ attach() ->
         {error, stopping} -> {error, stopping}
     end.
 
--spec shutdown() -> ok.
-shutdown() ->
-    ok = gen_server:call(?MODULE, shutdown, infinity).
+%% With `keep` the sessions stay saved for the next daemon, with `forget`
+%% they are closed for good.
+-spec shutdown(keep | forget) -> ok.
+shutdown(How) ->
+    ok = gen_server:call(?MODULE, {shutdown, How}, infinity).
 
 -spec wait() -> ok.
 wait() ->
@@ -66,9 +68,9 @@ handle_call(attach, _From, #{listen := closed} = State) ->
     {reply, {error, stopping}, State};
 handle_call(attach, {Pid, _Tag}, #{clients := Clients} = State) ->
     {reply, ok, State#{clients := lists:usort([Pid | Clients])}};
-handle_call(shutdown, _From, State) ->
-    ?LOG_NOTICE(#{msg => daemon_shutdown}),
-    _ = [shikisha:stop_session(Id) || #{id := Id} <- shikisha:sessions()],
+handle_call({shutdown, How}, _From, State) ->
+    ?LOG_NOTICE(#{msg => daemon_shutdown, sessions => How}),
+    ok = shikisha_fleet:stop_all(How),
     {reply, ok, close(State)};
 handle_call(wait, _From, #{listen := closed} = State) ->
     {reply, ok, State};

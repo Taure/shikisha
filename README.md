@@ -41,7 +41,8 @@ _build/default/bin/shikisha
 | Command | Action |
 | --- | --- |
 | `shikisha` | attach the console, starting the daemon if none is running |
-| `shikisha stop` | close every session and stop the daemon |
+| `shikisha stop` | stop the daemon; its sessions resume at the next start |
+| `shikisha stop --forget` | close every session for good and stop the daemon |
 | `shikisha daemon` | run the daemon in the foreground |
 
 | Key | Action |
@@ -102,7 +103,17 @@ keep running after `q` and after the terminal closes. Any number of consoles
 can attach at the same time and see the same sessions.
 
 - The daemon exits by itself when the last console detaches and no session is
-  left. `shikisha stop` closes the sessions and stops it at once.
+  left. `shikisha stop` stops it at once.
+- Sessions survive the daemon. It saves which sessions are open, and the next
+  daemon starts `claude --resume` for each of them: after `shikisha stop`, a
+  reboot or a crash they are back in the list with their id, directory, mode,
+  turns and cost, waiting for you. The log on screen starts empty again, and a
+  turn that was running when the daemon stopped is cut off. Closing a session
+  with `x`, or all of them with `shikisha stop --forget`, is what ends one for
+  good.
+- A saved session that cannot start, because `max_sessions` are live or
+  memory is short, stays saved and is tried again at the next start. One whose
+  directory no longer exists is dropped.
 - Console and daemon talk over a unix socket at
   `~/.cache/shikisha/run/sock`, in a directory only you can enter.
   `SHIKISHA_SOCKET` picks another path, at most 100 bytes long. Whoever can
@@ -111,7 +122,8 @@ can attach at the same time and see the same sessions.
 - The daemon keeps the environment and the `SHIKISHA_CLAUDE` setting of the
   console that started it. Run `shikisha stop` to pick up a change.
 - A console and a daemon from different builds refuse to talk. Run
-  `shikisha stop` and start again.
+  `shikisha stop` and start again; the sessions come back. A v0.1 daemon does not
+  save them, so the upgrade from v0.1 still closes them.
 - The daemon logs to `~/.cache/shikisha/log/shikisha.log`.
 
 ## What a session does
@@ -121,8 +133,9 @@ can attach at the same time and see the same sessions.
   The prompt shows the first line of the command, at most 200 characters. A
   trailing `…` means there is more that is not shown.
 - If `claude` dies with a non-zero status the session starts it again with
-  `--resume`, up to three times in a row, and keeps its log and the
-  permission mode you picked.
+  `--resume`, up to three times in a row, and keeps its log and its
+  permission mode. After a fourth failure, or when `claude` exits by itself,
+  the session is `exited` and is not resumed again.
 - Closing a session closes the port and sends SIGTERM, so `claude` stops the
   commands it started.
 
@@ -146,9 +159,18 @@ machine.
 ## Privacy
 
 Sessions run your own `claude` with your own login and settings. shikisha
-stores nothing but an operational log (session ids and exit statuses, no
-conversation content) in the user log directory, which only you can read. When
-a process crashes, the log records where and why, not what the session said.
+stores two things, both readable only by you:
+
+- An operational log in the user log directory: session ids and exit
+  statuses, no conversation content. When a process crashes, the log records
+  where and why, not what the session said.
+- The list of open sessions, in a file beside the socket
+  (`~/.cache/shikisha/run/sock.sessions`), so they can be resumed. Per session
+  it holds the id `claude` gave it, the directory, the model, the permission
+  mode, turns, cost and the title. The title is the first line of your first
+  prompt, cut at 200 characters, and is the only conversation text shikisha
+  writes to disk. The conversation itself is kept by `claude`, as for any
+  session you run without shikisha.
 
 ## Tests
 
@@ -158,7 +180,7 @@ rebar3 ct
 SHIKISHA_LIVE=1 rebar3 ct --suite=test/shikisha_live_SUITE
 ```
 
-`rebar3 ct` runs against a fake `claude`. The live suite runs six short
+`rebar3 ct` runs against a fake `claude`. The live suite runs seven short
 prompts through the real CLI and uses your account.
 
 ## Licence

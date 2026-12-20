@@ -17,11 +17,12 @@
     | {mode, id(), binary()}
     | {interrupt, id()}
     | {close, id()}
-    | shutdown.
+    | shutdown
+    | {shutdown, forget}.
 
 -export_type([request/0]).
 
--define(VERSION, 3).
+-define(VERSION, 4).
 
 -spec start_link(gen_tcp:socket()) -> pid().
 start_link(Listen) ->
@@ -101,6 +102,8 @@ handle({interrupt, Id}) when is_integer(Id) ->
 handle({close, Id}) when is_integer(Id) ->
     shikisha:stop_session(Id);
 handle(shutdown) ->
-    shikisha_server:shutdown();
+    shikisha_server:shutdown(keep);
+handle({shutdown, forget}) ->
+    shikisha_server:shutdown(forget);
 handle(_Request) ->
     {error, unsupported}.

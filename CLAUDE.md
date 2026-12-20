@@ -14,6 +14,9 @@ console is a client that attaches over a unix socket and can detach.
 - `shikisha_fleet`: registry (id to pid) and admission. Rebuilds itself from
   `shikisha_session_sup` when it restarts.
 - `shikisha_admission`: pure limits check and `/proc/meminfo` reader.
+- `shikisha_store`: the saved sessions file beside the socket. Encodes,
+  decodes and validates entries; the fleet is its only writer and resumes
+  what it holds when the daemon starts.
 - `shikisha_markdown`: pure. Turns the markdown of one assistant text block
   into styled lines. Tables are left as written.
 - `shikisha_highlight`: pure. Styles one line of a fenced code block by
@@ -62,6 +65,13 @@ console is a client that attaches over a unix socket and can detach.
   reply, including the clock (`status` carries the daemon's `now`).
 - Session text never reaches the log. Log maps of ids and statuses only; crash
   reports go through `shikisha_log:terse/2`, and `quiet_crash` checks it.
+- The sessions file holds ids, directories, modes, counters and the title,
+  never log lines. `shikisha_store:decode/1` trusts nothing in it: a session
+  id or model that could read as a flag of `claude` is refused, and a mode
+  outside `shikisha_proto:modes/0` is dropped. Keep `no_flags_test_` and
+  `modes_test_` passing.
+- A session leaves the sessions file only when the operator closes it, its
+  `claude` exits for good, or its process dies. Stopping the daemon keeps it.
 - Text from a caller is checked with `shikisha_proto:valid/1` before it is
   encoded, in the fleet for a new session and in the session for `send` and
   `deny`. A bad value is an `invalid_text` error, never a crash.
