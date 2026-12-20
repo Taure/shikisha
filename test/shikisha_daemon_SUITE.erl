@@ -36,7 +36,11 @@
     stale_socket/1,
     not_a_socket/1,
     shared_directory/1,
-    daemon/1
+    daemon/1,
+    reload/1,
+    reload_daemon/1,
+    detach/1,
+    wait_limit/1
 ]).
 
 all() ->
@@ -72,7 +76,11 @@ all() ->
         stale_socket,
         not_a_socket,
         shared_directory,
-        daemon
+        daemon,
+        reload,
+        reload_daemon,
+        detach,
+        wait_limit
     ].
 
 init_per_suite(Config) ->
@@ -776,6 +784,108 @@ bytes(Word) -> unicode:characters_to_binary(Word).
 
 fields(Line) ->
     binary:split(Line, ~"\t", [global]).
+
+reload(Config) ->
+    {ok, Console} = shikisha_client:attach(path(Config)),
+    {ok, Id} = call(Console, {start, #{cwd => dir(Config), prompt => ~"slow"}}),
+    #{os_pid := OsPid} = state(Console, Id, working),
+    {ok, Shell} = shikisha_client:connect(path(Config)),
+    ?assertEqual({error, no_escript}, call(Shell, reload)),
+    {ok, shikisha_probe, Probe} = compile:forms([{attribute, 1, module, shikisha_probe}], [binary]),
+    ok = application:set_env(shikisha, escript, build(Config, [{shikisha_probe, Probe}])),
+    try
+        ?assertEqual({ok, #{loaded => [shikisha_probe], detached => false}}, call(Shell, reload)),
+        ?assertEqual({ok, #{loaded => [], detached => false}}, call(Shell, reload)),
+        ?assertMatch(#{state := working, os_pid := OsPid}, info(Console, Id))
+    after
+        ok = application:unset_env(shikisha, escript),
+        _ = code:purge(shikisha_probe),
+        _ = code:delete(shikisha_probe)
+    end.
+
+%% A daemon of its own, so that the modules it runs are the ones on disk and
+%% not the ones cover compiled. It takes a second build of the modules that
+%% hold a process, and then the first build again: every process has to have
+%% left the first for that.
+reload_daemon(Config) ->
+    ok = application:stop(shikisha),
+    Dir = config(dir, Config),
+    Path = Dir ++ "/daemon.sock",
+    Env = [
+        {"SHIKISHA_SOCKET", Path},
+        {"SHIKISHA_CLAUDE", "escript " ++ config(fake, Config)},
+        {"XDG_CACHE_HOME", Dir}
+    ],
+    {ok, Peer, _} = peer:start(#{connection => standard_io, env => Env, args => ["-pa", ebin()]}),
+    Down = monitor(process, Peer),
+    ok = peer:call(Peer, application, set_env, [shikisha, min_free_mb, 0, [{persistent, true}]]),
+    ok = peer:cast(Peer, shikisha, main, [["daemon"]]),
+    until(fun() -> exists(Path) end),
+    {ok, Console} = shikisha_client:attach(Path),
+    {ok, Id} = call(Console, {start, #{cwd => dir(Config), prompt => ~"slow"}}),
+    #{os_pid := OsPid} = state(Console, Id, working),
+
+    Modules = [shikisha, shikisha_conn, shikisha_fleet, shikisha_server, shikisha_session],
+    Loaded = {ok, #{loaded => Modules, detached => false}},
+    Second = build(Config, [{Module, compiled(Module)} || Module <- Modules]),
+    ok = peer:call(Peer, application, set_env, [shikisha, escript, Second]),
+    {ok, Shell} = shikisha_client:connect(Path),
+    ?assertEqual(Loaded, call(Shell, reload)),
+    ?assertMatch(#{state := working, os_pid := OsPid}, info(Console, Id)),
+
+    First = build(Config, [{Module, original(Module)} || Module <- Modules]),
+    ok = peer:call(Peer, application, set_env, [shikisha, escript, First]),
+    {ok, Again} = shikisha_client:connect(Path),
+    until(fun() -> call(Again, reload) =:= Loaded end, 500),
+    ?assertMatch(#{state := working, os_pid := OsPid}, info(Console, Id)),
+    ?assertEqual({ok, #{loaded => [], detached => false}}, call(Shell, reload)),
+
+    _ = call(Shell, shutdown),
+    receive
+        {'DOWN', Down, process, _, _} -> ok
+    after 10000 -> ct:fail(daemon_stayed)
+    end,
+    until(fun() -> not alive(OsPid) end).
+
+detach(Config) ->
+    {ok, Console} = shikisha_client:attach(path(Config)),
+    {ok, Id} = call(Console, {start, #{cwd => dir(Config)}}),
+    {ok, Shell} = shikisha_client:connect(path(Config)),
+    ok = shikisha_server:detach(),
+    ?assertEqual({error, disconnected}, call(Console, sessions)),
+    ?assertMatch([#{id := Id}], call(Shell, sessions)),
+    {ok, Again} = shikisha_client:attach(path(Config)),
+    ?assertMatch([#{id := Id}], call(Again, sessions)).
+
+wait_limit(Config) ->
+    ?assertEqual(timeout, shikisha_server:wait(20)),
+    ?assertEqual(timeout, shikisha_server:wait(20)),
+    ?assertMatch(#{waiters := [_]}, sys:get_state(shikisha_server)),
+    {ok, Stopper} = shikisha_client:connect(path(Config)),
+    ok = call(Stopper, shutdown),
+    ?assertEqual(ok, shikisha_server:wait(1000)).
+
+build(Config, Beams) ->
+    Path = filename:join(config(dir, Config), "build"),
+    Files = [
+        {"shikisha/ebin/" ++ atom_to_list(Module) ++ ".beam", Beam}
+     || {Module, Beam} <- Beams
+    ],
+    ok = escript:create(Path, [shebang, {archive, Files, []}]),
+    Path.
+
+%% The same module, compiled another way: other code, so another checksum.
+compiled(Module) ->
+    case code:lib_dir(shikisha) of
+        Lib when is_list(Lib) ->
+            Source = Lib ++ "/src/" ++ atom_to_list(Module) ++ ".erl",
+            {ok, Module, Beam} = compile:file(Source, [binary, no_ssa_opt]),
+            Beam
+    end.
+
+original(Module) ->
+    {ok, Beam} = file:read_file(filename:join(ebin(), atom_to_list(Module) ++ ".beam")),
+    Beam.
 
 %% Without specs these come back untyped, which is what a test wants: it
 %% matches on the one shape it expects, or sends a request the spec forbids.

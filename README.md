@@ -44,6 +44,7 @@ _build/default/bin/shikisha
 | `shikisha stop` | stop the daemon; its sessions resume at the next start |
 | `shikisha stop --forget` | close every session for good and stop the daemon |
 | `shikisha daemon` | run the daemon in the foreground |
+| `shikisha reload` | load a new build into the running daemon |
 | `shikisha ls` | list the sessions, one per line |
 | `shikisha show ID` | print the permission request a session waits on, all of it |
 | `shikisha send ID TEXT` | send a message to a session |
@@ -213,6 +214,33 @@ can attach at the same time and see the same sessions.
   save them, so the upgrade from v0.1 still closes them. `shikisha stop` from
   a build other than the daemon's also closes them, and says so.
 - The daemon logs to `~/.cache/shikisha/log/shikisha.log`.
+
+### A new build without stopping
+
+`shikisha reload` makes the running daemon load the modules that differ in
+the escript it was started from, so build to the same path first. The sessions
+keep running and keep their `claude` processes; a turn in progress is not
+interrupted.
+
+```sh
+$ rebar3 escriptize
+$ shikisha reload
+shikisha: loaded shikisha_fleet shikisha_session, the sessions kept running
+```
+
+- The daemon reads its own escript. `reload` carries no path and no code, so
+  whoever can reach the socket can only make the daemon load what is already
+  in that file.
+- Only modules of shikisha are loaded, and only the ones that changed.
+- If the new build speaks another protocol version, the attached consoles are
+  disconnected. Start them again from the new build.
+- Erlang keeps two versions of a module. A process that still runs the
+  version from before the previous reload blocks the next one; `reload` then
+  says which module, and works a few seconds later.
+- A reload changes code, not the running system: a change to the supervision
+  tree or to the daemon's environment takes effect only after
+  `shikisha stop`, and a session keeps the `claude` process it has. When in
+  doubt, stop and start.
 
 ## What a session does
 

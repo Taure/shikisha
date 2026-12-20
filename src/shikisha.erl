@@ -15,7 +15,7 @@
     interrupt/1,
     watch/0
 ]).
--export([main/1]).
+-export([main/1, await/0, reloaded/1]).
 
 -include_lib("kernel/include/logger.hrl").
 
@@ -25,6 +25,7 @@
 -define(ATTACH_MS, 50).
 -define(SOCKET_BYTES, 100).
 -define(ANSWER_MS, 10000).
+-define(AWAIT_MS, 1000).
 
 -spec start_session(shikisha_fleet:opts()) -> {ok, id()} | {error, term()}.
 start_session(Opts) ->
@@ -103,11 +104,10 @@ main(["daemon"]) ->
     ok = application:load(shikisha),
     ok = command(os:getenv("SHIKISHA_CLAUDE")),
     ok = application:set_env(shikisha, socket, socket()),
+    ok = script(),
     case application:ensure_all_started(shikisha, permanent) of
         {ok, _} ->
-            ok = shikisha_server:wait(),
-            ok = application:stop(shikisha),
-            leave(0);
+            await();
         {error, Reason} ->
             ?LOG_ERROR(#{msg => daemon_failed, reason => Reason}),
             leave(1)
@@ -116,6 +116,16 @@ main(["stop"]) ->
     stop(keep);
 main(["stop", "--forget"]) ->
     stop(forget);
+main(["reload"]) ->
+    Reply =
+        case shikisha_client:connect(socket()) of
+            {ok, Client} -> shikisha_client:call(Client, reload);
+            {error, _} -> {error, no_daemon}
+        end,
+    case reloaded(Reply) of
+        {ok, Message} -> answer(0, standard_io, line(Message));
+        {error, Message} -> answer(1, standard_error, line(Message))
+    end;
 main(Args) ->
     case shikisha_cli:command(Args) of
         {ok, Command} ->
@@ -139,9 +149,9 @@ run(Command) ->
     receive
         {answered, {fail, Reason}} -> fail(Reason);
         {answered, {ok, Output}} -> answer(0, standard_io, Output);
-        {answered, {error, Message}} -> answer(1, standard_error, complaint(Message))
+        {answered, {error, Message}} -> answer(1, standard_error, line(Message))
     after patience(application:get_env(shikisha, answer_ms)) ->
-        answer(1, standard_error, complaint(~"the daemon did not answer"))
+        answer(1, standard_error, line(~"the daemon did not answer"))
     end.
 
 -spec asked(shikisha_cli:command(), file:filename_all()) ->
@@ -163,7 +173,8 @@ asked(Command, Socket) ->
 patience({ok, Ms}) when is_integer(Ms), Ms > 0 -> Ms;
 patience(_Unset) -> ?ANSWER_MS.
 
-complaint(Message) ->
+-spec line(iodata()) -> iodata().
+line(Message) ->
     [~"shikisha: ", Message, $\n].
 
 -spec answer(0 | 1, standard_io | standard_error, iodata()) -> no_return().
@@ -221,6 +232,71 @@ absent(forget, File) ->
                 [File, file:format_error(Reason)]
             )
     end.
+
+%% The daemon's main process. It calls itself by its full name so that it
+%% leaves the code a reload replaced.
+-spec await() -> no_return().
+await() ->
+    case shikisha_server:wait(?AWAIT_MS) of
+        ok ->
+            ok = application:stop(shikisha),
+            leave(0);
+        timeout ->
+            ?MODULE:await()
+    end.
+
+%% Where a reload reads the new build from, and every module loaded now: one
+%% loaded later would come from the build this node started with.
+script() ->
+    {ok, Modules} = application:get_key(shikisha, modules),
+    true = is_list(Modules),
+    ok = code:ensure_modules_loaded([Module || Module <- Modules, is_atom(Module)]),
+    try filename:absname(escript:script_name()) of
+        Path -> application:set_env(shikisha, escript, Path)
+    catch
+        error:_ -> ok
+    end.
+
+-spec reloaded(term()) -> {ok, iodata()} | {error, iodata()}.
+reloaded({ok, #{loaded := []}}) ->
+    {ok, "the daemon already runs this build"};
+reloaded({ok, #{loaded := Modules, detached := Detached}}) when is_list(Modules) ->
+    {ok, [
+        "loaded",
+        [[" ", atom_to_list(Module)] || Module <- Modules, is_atom(Module)],
+        ", the sessions kept running",
+        [
+            ". This build speaks another protocol: the attached consoles were "
+            "disconnected, start them again"
+         || Detached =:= true
+        ]
+    ]};
+reloaded({error, no_daemon}) ->
+    {error, "no daemon is running"};
+reloaded({error, unsupported}) ->
+    {error, "the running daemon is too old to reload. Run shikisha stop, then start again"};
+reloaded({error, no_escript}) ->
+    {error, "the daemon was not started from an escript, so there is no build to load"};
+reloaded({error, reloading}) ->
+    {error, "another reload is running"};
+reloaded({error, {unreadable, Path}}) ->
+    {error, io_lib:format("~ts is not a build of shikisha", [Path])};
+reloaded({error, {busy, Modules}}) ->
+    {error,
+        io_lib:format(
+            "a process still runs ~0p from before the last reload. "
+            "Try again in a few seconds, or run shikisha stop and start again",
+            [Modules]
+        )};
+reloaded({error, {state, Modules}}) ->
+    {error,
+        io_lib:format(
+            "the new code is loaded, but ~0p could not carry its state over. "
+            "Run shikisha stop, then start again",
+            [Modules]
+        )};
+reloaded(Other) ->
+    {error, io_lib:format("the reload failed: ~0p", [Other])}.
 
 log_to_file() ->
     ok = logger:remove_handler(default),

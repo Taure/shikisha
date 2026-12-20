@@ -4,7 +4,7 @@
 -include_lib("kernel/include/logger.hrl").
 
 -export([start_link/1, request/2]).
--export([init/1, callback_mode/0, handle_event/4, terminate/3]).
+-export([init/1, callback_mode/0, handle_event/4, terminate/3, code_change/4]).
 
 -type id() :: pos_integer().
 -type state() :: idle | working | awaiting_permission | exited.
@@ -200,6 +200,11 @@ terminate(_Reason, _State, #{port := Port, os_pid := OsPid}) when is_port(Port) 
     kill(OsPid);
 terminate(_Reason, _State, _Data) ->
     ok.
+
+%% Called by `shikisha_reload` with the session held still. A build that
+%% changes what `Data` holds carries the old shape over here.
+code_change(_Vsn, State, Data, _Extra) ->
+    {ok, State, Data}.
 
 kill(OsPid) when is_integer(OsPid) ->
     _ = os:cmd("kill " ++ integer_to_list(OsPid)),

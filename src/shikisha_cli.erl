@@ -24,6 +24,7 @@ usage() ->
     "       shikisha daemon                      run the daemon in the foreground\n"
     "       shikisha stop                        stop the daemon, its sessions resume at the next start\n"
     "       shikisha stop --forget               close every session for good and stop the daemon\n"
+    "       shikisha reload                      load a new build into the running daemon\n"
     "       shikisha ls                          list the sessions, one per line\n"
     "       shikisha show ID                     print the permission request a session waits on\n"
     "       shikisha send ID TEXT                send a message to a session\n"
