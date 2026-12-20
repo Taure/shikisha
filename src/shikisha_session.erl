@@ -136,6 +136,8 @@ handle_event({call, From}, log, _State, #{log := Log}) ->
     {keep_state_and_data, [{reply, From, lists:reverse(Log)}]};
 handle_event({call, From}, entry, exited, _Data) ->
     {keep_state_and_data, [{reply, From, none}]};
+handle_event({call, From}, entry, _State, #{args := [_ | _]}) ->
+    {keep_state_and_data, [{reply, From, none}]};
 handle_event({call, From}, entry, _State, Data) ->
     {keep_state_and_data, [{reply, From, entry(Data)}]};
 handle_event({call, From}, _Request, exited, _Data) ->
@@ -334,7 +336,11 @@ notify(#{id := Id}) ->
     _ = [Watcher ! {shikisha, Id, changed} || Watcher <- pg:get_members(shikisha, watchers)],
     ok.
 
-%% What the daemon saves, so that a later daemon can resume this session.
+%% What the daemon saves, so that a later daemon can resume this session. One
+%% that was started with extra arguments is not saved: they are not in the
+%% file, and without them it would come back as another session.
+keep(#{args := [_ | _]} = Data) ->
+    Data;
 keep(Data) ->
     ok = shikisha_fleet:keep(entry(Data)),
     Data.

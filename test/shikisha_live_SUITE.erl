@@ -121,7 +121,13 @@ restart(Config) ->
     ok = application:set_env(shikisha, socket, filename:join([Run, "run", "sock"])),
     try
         {ok, _} = application:ensure_all_started(shikisha),
-        {ok, Id} = start(dir(Config), ~"Remember the word: shikii. Reply with: ok"),
+        %% Without the extra arguments of start/2: a session that has them is
+        %% not saved.
+        {ok, Id} = shikisha:start_session(#{
+            cwd => dir(Config),
+            prompt => ~"Remember the word: shikii. Reply with: ok",
+            model => ~"haiku"
+        }),
         #{session_id := Session, os_pid := OsPid} = state(Id, idle),
         ok = application:stop(shikisha),
         until(fun() -> not filelib:is_dir("/proc/" ++ integer_to_list(OsPid)) end, 500),

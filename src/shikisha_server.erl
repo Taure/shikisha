@@ -25,9 +25,12 @@ attach() ->
 
 %% With `keep` the sessions stay saved for the next daemon, with `forget`
 %% they are closed for good.
--spec shutdown(keep | forget) -> ok.
+%% Answers how many sessions are saved for the next daemon.
+-spec shutdown(keep | forget) -> non_neg_integer().
 shutdown(How) ->
-    ok = gen_server:call(?MODULE, {shutdown, How}, infinity).
+    case gen_server:call(?MODULE, {shutdown, How}, infinity) of
+        Kept when is_integer(Kept), Kept >= 0 -> Kept
+    end.
 
 -spec wait() -> ok.
 wait() ->
@@ -70,8 +73,8 @@ handle_call(attach, {Pid, _Tag}, #{clients := Clients} = State) ->
     {reply, ok, State#{clients := lists:usort([Pid | Clients])}};
 handle_call({shutdown, How}, _From, State) ->
     ?LOG_NOTICE(#{msg => daemon_shutdown, sessions => How}),
-    ok = shikisha_fleet:stop_all(How),
-    {reply, ok, close(State)};
+    Kept = shikisha_fleet:stop_all(How),
+    {reply, Kept, close(State)};
 handle_call(wait, _From, #{listen := closed} = State) ->
     {reply, ok, State};
 handle_call(wait, From, #{waiters := Waiters} = State) ->

@@ -43,9 +43,12 @@ stop(Id) ->
 
 %% Stops every session. With `keep` they stay saved and the next daemon
 %% resumes them, with `forget` nothing is left to resume.
--spec stop_all(keep | forget) -> ok.
+%% Answers how many sessions are saved.
+-spec stop_all(keep | forget) -> non_neg_integer().
 stop_all(How) ->
-    ok = gen_server:call(?MODULE, {stop_all, How}, infinity).
+    case gen_server:call(?MODULE, {stop_all, How}, infinity) of
+        Kept when is_integer(Kept), Kept >= 0 -> Kept
+    end.
 
 -spec pid(shikisha_session:id()) -> {ok, pid()} | error.
 pid(Id) ->
@@ -94,8 +97,20 @@ init([]) ->
     },
     {ok, persist(restore(Saved, State))}.
 
-saved(undefined) -> [];
-saved(File) -> shikisha_store:load(File).
+saved(undefined) ->
+    [];
+saved(File) ->
+    case shikisha_store:load(File) of
+        {ok, Entries} -> Entries;
+        {error, Reason} -> aside(File, Reason)
+    end.
+
+%% A file this build cannot read is not this build's to overwrite: a newer
+%% build may have written it. It is moved out of the way and kept.
+aside(File, Reason) ->
+    Moved = file:rename(File, <<File/binary, ".bad">>),
+    ?LOG_WARNING(#{msg => sessions_file_unreadable, reason => kind(Reason), moved => Moved}),
+    [].
 
 next(Highest) when is_integer(Highest) ->
     Highest + 1.
@@ -119,14 +134,20 @@ handle_call({stop, Id}, _From, #{sessions := Sessions, saved := Saved} = State) 
         #{} ->
             {reply, {error, not_found}, State}
     end;
+%% What a session last sent may still be on its way here, so each one is
+%% asked before it is closed. One that has exited answers `none`.
 handle_call({stop_all, How}, _From, #{sessions := Sessions, saved := Saved} = State) ->
-    _ = [close(Id, Pid) || Id := Pid <- Sessions],
     Kept =
         case How of
-            keep -> Saved;
-            forget -> #{}
+            keep ->
+                Waiting = maps:without(maps:keys(Sessions), Saved),
+                Running = #{Id => Entry || Id := Pid <- Sessions, #{} = Entry <- [entry(Pid)]},
+                maps:merge(Waiting, Running);
+            forget ->
+                #{}
         end,
-    {reply, ok, persist(State#{sessions := #{}, saved := Kept})};
+    _ = [close(Id, Pid) || Id := Pid <- Sessions],
+    {reply, maps:size(Kept), persist(State#{sessions := #{}, saved := Kept})};
 handle_call({pid, Id}, _From, #{sessions := Sessions} = State) ->
     {reply, maps:find(Id, Sessions), State};
 handle_call(pids, _From, #{sessions := Sessions} = State) ->
@@ -177,7 +198,14 @@ gone(Id) ->
 adopt(Pid) ->
     _ = monitor(process, Pid),
     #{id := Id} = shikisha_session:request(Pid, info),
-    {Id, Pid, shikisha_session:request(Pid, entry)}.
+    {Id, Pid, entry(Pid)}.
+
+entry(Pid) ->
+    try
+        shikisha_session:request(Pid, entry)
+    catch
+        exit:_ -> none
+    end.
 
 restore([Entry | Entries], State) ->
     restore(Entries, revive(Entry, State));

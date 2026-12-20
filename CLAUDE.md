@@ -15,8 +15,9 @@ console is a client that attaches over a unix socket and can detach.
   `shikisha_session_sup` when it restarts.
 - `shikisha_admission`: pure limits check and `/proc/meminfo` reader.
 - `shikisha_store`: the saved sessions file beside the socket. Encodes,
-  decodes and validates entries; the fleet is its only writer and resumes
-  what it holds when the daemon starts.
+  decodes and validates entries; the fleet is the only one that writes it and
+  resumes what it holds when the daemon starts. `shikisha stop --forget`
+  deletes it when no daemon runs.
 - `shikisha_markdown`: pure. Turns the markdown of one assistant text block
   into styled lines. Tables are left as written.
 - `shikisha_highlight`: pure. Styles one line of a fenced code block by
@@ -70,8 +71,17 @@ console is a client that attaches over a unix socket and can detach.
   id or model that could read as a flag of `claude` is refused, and a mode
   outside `shikisha_proto:modes/0` is dropped. Keep `no_flags_test_` and
   `modes_test_` passing.
+  `shikisha_store:load/1` opens only a regular file of at most 1 MB and
+  takes at most 64 entries, with counters and cost inside a real range. A
+  file it cannot read is moved to `.bad` by the fleet, never written over.
+  Keep `unreadable_test`, `numbers_test_` and `damaged_file` passing.
 - A session leaves the sessions file only when the operator closes it, its
-  `claude` exits for good, or its process dies. Stopping the daemon keeps it.
+  `claude` exits for good, its process dies, or its directory is gone when
+  the daemon starts. Stopping the daemon keeps it. A session started with
+  `args` is never in the file: they are not saved, and a session resumed
+  without them would not be the same one.
+- The bare `shutdown` request closes every session, as the console that
+  sends it says. Only `{shutdown, keep}` keeps them.
 - Text from a caller is checked with `shikisha_proto:valid/1` before it is
   encoded, in the fleet for a new session and in the session for `send` and
   `deny`. A bad value is an `invalid_text` error, never a crash.

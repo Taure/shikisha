@@ -135,23 +135,19 @@ stop(How) ->
     halt(0).
 
 stopped(keep, ok, Client) ->
-    Open = open(shikisha_client:call(Client, sessions)),
-    _ = shikisha_client:call(Client, shutdown),
-    saved(Open);
+    case shikisha_client:call(Client, {shutdown, keep}) of
+        {ok, #{saved := Kept}} when is_integer(Kept) -> saved(Kept);
+        _ -> saved(0)
+    end;
 stopped(forget, ok, Client) ->
     _ = shikisha_client:call(Client, {shutdown, forget}),
     "shikisha: every session is closed and the daemon has stopped\n";
-%% A daemon from another build. One from before sessions were saved closes
-%% them on `shutdown` and does not know `{shutdown, forget}`.
-stopped(How, {error, _}, Client) ->
-    _ = [shikisha_client:call(Client, {shutdown, forget}) || How =:= forget],
+%% A daemon from another build. The bare request closes every session in any
+%% of them: one from before sessions were saved knows nothing else.
+stopped(_How, {error, _}, Client) ->
     _ = shikisha_client:call(Client, shutdown),
-    "shikisha: the daemon has stopped\n".
-
-open(Sessions) when is_list(Sessions) ->
-    length([Id || #{id := Id, state := State} <- Sessions, State =/= exited]);
-open(_) ->
-    0.
+    "shikisha: the daemon is from another build, so its sessions were closed "
+    "and it has stopped\n".
 
 saved(0) ->
     "shikisha: the daemon has stopped\n";
@@ -165,8 +161,17 @@ saved(Open) ->
 absent(keep, _File) ->
     "shikisha: no daemon is running\n";
 absent(forget, File) ->
-    _ = file:delete(File),
-    "shikisha: no daemon is running, saved sessions are forgotten\n".
+    case file:delete(File) of
+        ok ->
+            "shikisha: no daemon is running, saved sessions are forgotten\n";
+        {error, enoent} ->
+            "shikisha: no daemon is running\n";
+        {error, Reason} ->
+            io_lib:format(
+                "shikisha: no daemon is running, and ~ts could not be removed: ~ts~n",
+                [File, file:format_error(Reason)]
+            )
+    end.
 
 log_to_file() ->
     ok = logger:remove_handler(default),

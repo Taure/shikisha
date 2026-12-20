@@ -49,6 +49,8 @@ no_flags_test_() ->
         ?_assertEqual([], decode([(entry())#{session_id := ~"a b"}])),
         ?_assertEqual([], decode([(entry())#{session_id := ~""}])),
         ?_assertEqual([], decode([(entry())#{session_id := 7}])),
+        ?_assertEqual([], decode([(entry())#{session_id := ~"abc\n"}])),
+        ?_assertMatch([#{model := ~""}], decode([(entry())#{model := ~"haiku\n"}])),
         ?_assertMatch([#{model := ~""}], decode([(entry())#{model := Flag}])),
         ?_assertMatch([#{model := ~""}], decode([(entry())#{model := 7}]))
     ].
@@ -84,17 +86,78 @@ file_test() ->
     File = shikisha_store:beside(filename:join(Dir, "sock")),
     try
         ?assertEqual(iolist_to_binary([Dir, "/sock.sessions"]), File),
-        ?assertEqual([], shikisha_store:load(File)),
+        ?assertEqual({ok, []}, shikisha_store:load(File)),
         ok = shikisha_store:save(File, [entry()]),
-        ?assertEqual([entry()], shikisha_store:load(File)),
+        ?assertEqual({ok, [entry()]}, shikisha_store:load(File)),
         ?assertEqual(8#600, access(File)),
         ok = shikisha_store:save(File, []),
-        ?assertEqual([], shikisha_store:load(File)),
+        ?assertEqual({ok, []}, shikisha_store:load(File)),
         ?assertEqual({ok, ["sock.sessions"]}, file:list_dir(Dir)),
         ?assertMatch({error, _}, shikisha_store:save(filename:join(File, "no"), []))
     after
         file:del_dir_r(Dir)
     end.
+
+%% What is there and is not a sessions file is an error, so that nothing
+%% writes an empty one over it. Only a regular file is opened at all.
+unreadable_test() ->
+    Dir = temp_dir(),
+    File = shikisha_store:beside(filename:join(Dir, "sock")),
+    try
+        ok = file:write_file(File, ~"{\"version\":2,\"sessions\":[]}"),
+        ?assertEqual({error, not_a_sessions_file}, shikisha_store:load(File)),
+        ok = file:write_file(File, binary:copy(~" ", (1 bsl 20) + 1)),
+        ?assertEqual({error, not_a_sessions_file}, shikisha_store:load(File)),
+        ok = file:delete(File),
+        ok = file:make_symlink("/dev/zero", File),
+        ?assertEqual({error, not_a_sessions_file}, shikisha_store:load(File)),
+        ok = file:delete(File),
+        ok = file:make_dir(File),
+        ?assertEqual({error, not_a_sessions_file}, shikisha_store:load(File))
+    after
+        file:del_dir_r(Dir)
+    end.
+
+%% A temporary file someone left, or planted as a link, is not written through.
+leftover_test() ->
+    Dir = temp_dir(),
+    File = shikisha_store:beside(filename:join(Dir, "sock")),
+    Target = filename:join(Dir, "target"),
+    try
+        ok = file:write_file(Target, ~"untouched"),
+        ok = file:make_symlink(Target, <<File/binary, ".tmp">>),
+        ok = shikisha_store:save(File, [entry()]),
+        ?assertEqual({ok, ~"untouched"}, file:read_file(Target)),
+        ?assertEqual({ok, [entry()]}, shikisha_store:load(File))
+    after
+        file:del_dir_r(Dir)
+    end.
+
+%% A number from the file is shown and added to.
+numbers_test_() ->
+    Huge = 1 bsl 2000,
+    [
+        ?_assertMatch(
+            [#{turns := 0, cost := 0}], decode([(entry())#{turns := Huge, cost := Huge}])
+        ),
+        ?_assertMatch([#{cost := 0}], decode([(entry())#{cost := 1.0e300}])),
+        ?_assertMatch([#{turns := 0, cost := 0}], decode([(entry())#{turns := -1, cost := -0.5}])),
+        ?_assertEqual([], decode([(entry())#{id := Huge}])),
+        ?_assertEqual([entry()], decode([entry()]))
+    ].
+
+many_test() ->
+    Entries = [(entry())#{id := Id} || Id <- lists:seq(1, 100)],
+    ?assertEqual(lists:sublist(Entries, 64), decode(Entries)).
+
+%% One character can be any number of bytes.
+heavy_title_test() ->
+    Heavy = <<"a", (binary:copy(<<16#301/utf8>>, 5000))/binary, "bc">>,
+    [#{title := Title}] = decode([(entry())#{title := Heavy}]),
+    ?assert(byte_size(Title) =< 800),
+    Flags = binary:copy(<<16#1F1F8/utf8, 16#1F1EA/utf8>>, 300),
+    [#{title := Cut}] = decode([(entry())#{title := Flags}]),
+    ?assertEqual(binary:copy(<<16#1F1F8/utf8, 16#1F1EA/utf8>>, 100), Cut).
 
 %% No spec, so the directory comes back untyped and fits every file function.
 temp_dir() ->

@@ -94,7 +94,9 @@ the session makes itself, such as leaving plan mode. shikisha never sets
 From `rebar3 shell` the same operations are functions in `shikisha`:
 `start_session/1`, `sessions/0`, `send/2`, `allow/1`, `deny/1`, `deny/2`,
 `mode/2`, `interrupt/1`, `log/1`, `styled/1`, `stop_session/1`, `watch/0`. `log/1` returns plain text
-lines, `styled/1` the same lines as `{Styles, Text}` spans.
+lines, `styled/1` the same lines as `{Styles, Text}` spans. A session
+started with `args` is not saved for the next daemon: the arguments are not
+in the sessions file, and without them it would come back as another session.
 
 ## Daemon
 
@@ -112,8 +114,13 @@ can attach at the same time and see the same sessions.
   with `x`, or all of them with `shikisha stop --forget`, is what ends one for
   good.
 - A saved session that cannot start, because `max_sessions` are live or
-  memory is short, stays saved and is tried again at the next start. One whose
-  directory no longer exists is dropped.
+  memory is short, stays saved and is tried again at the next start. Until
+  then it is not in the list; `shikisha stop` counts it among the saved ones
+  and `shikisha stop --forget` drops it. One whose directory no longer exists
+  is dropped.
+- A sessions file the daemon cannot read, such as one a newer build wrote, is
+  not overwritten. It is moved to `sock.sessions.bad` and the daemon starts
+  without sessions.
 - Console and daemon talk over a unix socket at
   `~/.cache/shikisha/run/sock`, in a directory only you can enter.
   `SHIKISHA_SOCKET` picks another path, at most 100 bytes long. Whoever can
@@ -123,7 +130,8 @@ can attach at the same time and see the same sessions.
   console that started it. Run `shikisha stop` to pick up a change.
 - A console and a daemon from different builds refuse to talk. Run
   `shikisha stop` and start again; the sessions come back. A v0.1 daemon does not
-  save them, so the upgrade from v0.1 still closes them.
+  save them, so the upgrade from v0.1 still closes them. `shikisha stop` from
+  a build other than the daemon's also closes them, and says so.
 - The daemon logs to `~/.cache/shikisha/log/shikisha.log`.
 
 ## What a session does

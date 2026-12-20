@@ -1,5 +1,7 @@
 -module(shikisha_store).
 
+-include_lib("kernel/include/file.hrl").
+
 -export([beside/1, load/1, save/2, encode/1, decode/1]).
 
 -type entry() :: #{
@@ -16,11 +18,16 @@
 -export_type([entry/0]).
 
 -define(VERSION, 1).
+-define(FILE_MAX, (1 bsl 20)).
+-define(ENTRIES_MAX, 64).
 -define(TITLE_MAX, 200).
+-define(TITLE_BYTES, 800).
+-define(COUNT_MAX, 16#7FFFFFFF).
+-define(COST_MAX, 1.0e9).
 %% A session id and a model end up as arguments of `claude`. Neither may look
 %% like a flag, whatever the file says.
--define(SESSION_ID, ~B"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$").
--define(MODEL, ~B"^([A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,127})?$").
+-define(SESSION_ID, ~B"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}\z").
+-define(MODEL, ~B"^([A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,127})?\z").
 
 %% Sessions are saved beside the socket, so a daemon on a private socket never
 %% reads or resumes the sessions of another one.
@@ -28,24 +35,49 @@
 beside(Socket) ->
     <<(path(Socket))/binary, ".sessions">>.
 
--spec load(file:filename_all()) -> [entry()].
+%% No file is no sessions. A file that is there and is not what `save/2`
+%% wrote is an error, so that the caller does not write an empty one over it.
+%% Only a regular file of a sane size is opened at all.
+-spec load(file:filename_all()) -> {ok, [entry()]} | {error, term()}.
 load(File) ->
-    case file:read_file(File) of
-        {ok, Bytes} -> decode(Bytes);
-        {error, _} -> []
+    case file:read_link_info(File) of
+        {error, enoent} ->
+            {ok, []};
+        {ok, #file_info{type = regular, size = Size}} when Size =< ?FILE_MAX ->
+            case file:read_file(File) of
+                {ok, Bytes} -> parsed(Bytes);
+                {error, Reason} -> {error, Reason}
+            end;
+        {ok, _} ->
+            {error, not_a_sessions_file};
+        {error, Reason} ->
+            {error, Reason}
     end.
 
 %% Written beside the file and renamed over it, so a daemon that dies in the
-%% middle leaves the old file and not half of the new one.
--spec save(file:filename_all(), [entry()]) -> ok | {error, file:posix() | badarg | terminated}.
+%% middle leaves the old file and not half of the new one. The temporary file
+%% is made anew and private before anything is written to it.
+-spec save(file:filename_all(), [entry()]) -> ok | {error, term()}.
 save(File, Entries) ->
     Temporary = <<(path(File))/binary, ".tmp">>,
+    _ = file:delete(Temporary),
     maybe
-        ok ?= file:write_file(Temporary, encode(Entries)),
-        ok ?= file:change_mode(Temporary, 8#600),
+        {ok, Device} ?= file:open(Temporary, [write, exclusive, raw, binary]),
+        ok ?= written(Device, Temporary, Entries),
         ok ?= file:rename(Temporary, File)
     else
         {error, Reason} -> {error, Reason}
+    end.
+
+written(Device, Temporary, Entries) ->
+    try
+        maybe
+            ok ?= file:change_mode(Temporary, 8#600),
+            ok ?= file:write(Device, encode(Entries)),
+            file:sync(Device)
+        end
+    after
+        file:close(Device)
     end.
 
 -spec encode([entry()]) -> iodata().
@@ -57,13 +89,19 @@ encode(Entries) ->
 %% an entry that is not a valid one is left out.
 -spec decode(binary()) -> [entry()].
 decode(Bytes) ->
-    try json:decode(Bytes) of
-        #{~"version" := ?VERSION, ~"sessions" := Sessions} when is_list(Sessions) ->
-            unique([Entry || Json <- Sessions, {ok, Entry} <- [entry(Json)]], #{});
-        _ ->
-            []
+    case parsed(Bytes) of
+        {ok, Entries} -> Entries;
+        {error, not_a_sessions_file} -> []
+    end.
+
+-spec parsed(binary()) -> {ok, [entry()]} | {error, not_a_sessions_file}.
+parsed(Bytes) ->
+    try
+        #{~"version" := ?VERSION, ~"sessions" := Sessions} = json:decode(Bytes),
+        true = is_list(Sessions),
+        {ok, unique([Entry || Json <- Sessions, {ok, Entry} <- [entry(Json)]], #{})}
     catch
-        error:_ -> []
+        error:_ -> {error, not_a_sessions_file}
     end.
 
 json(#{session_id := Session, title := Title} = Entry) ->
@@ -72,7 +110,9 @@ json(#{session_id := Session, title := Title} = Entry) ->
 nullable(undefined) -> null;
 nullable(Session) -> Session.
 
-entry(#{~"id" := Id, ~"cwd" := Cwd} = Json) when is_integer(Id), Id > 0, is_binary(Cwd) ->
+entry(#{~"id" := Id, ~"cwd" := Cwd} = Json) when
+    is_integer(Id), Id > 0, Id =< ?COUNT_MAX, is_binary(Cwd)
+->
     Session = maps:get(~"session_id", Json, null),
     Model = maps:get(~"model", Json, ~""),
     case named(Session, ?SESSION_ID) orelse Session =:= null of
@@ -117,16 +157,25 @@ title(Title) when is_binary(Title) -> short(Title);
 title(_) -> ~"".
 
 short(Title) ->
-    case string:slice(Title, 0, ?TITLE_MAX) of
-        Short when is_binary(Short) -> Short
+    short(Title, ?TITLE_MAX).
+
+%% Characters first, then bytes: one character can be any number of them.
+short(Title, Max) ->
+    case string:slice(Title, 0, Max) of
+        Short when is_binary(Short), byte_size(Short) =< ?TITLE_BYTES -> Short;
+        _ -> short(Title, Max div 2)
     end.
 
-count(Count) when is_integer(Count), Count >= 0 -> Count;
+%% Numbers are shown and added to. One that is out of any real range is not
+%% carried into a session.
+count(Count) when is_integer(Count), Count >= 0, Count =< ?COUNT_MAX -> Count;
 count(_) -> 0.
 
-amount(Amount) when is_number(Amount), Amount >= 0 -> Amount;
+amount(Amount) when is_number(Amount), Amount >= 0, Amount =< ?COST_MAX -> Amount;
 amount(_) -> 0.
 
+unique(_Entries, Seen) when map_size(Seen) >= ?ENTRIES_MAX ->
+    [];
 unique([#{id := Id} = Entry | Entries], Seen) when not is_map_key(Id, Seen) ->
     [Entry | unique(Entries, Seen#{Id => true})];
 unique([_Again | Entries], Seen) ->
