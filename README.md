@@ -225,13 +225,18 @@ interrupted.
 ```sh
 $ rebar3 escriptize
 $ shikisha reload
-shikisha: loaded shikisha_fleet shikisha_session, the sessions kept running
+shikisha: loaded shikisha_fleet shikisha_session from /home/me/shikisha/_build/default/bin/shikisha, the sessions kept running
 ```
 
 - The daemon reads its own escript. `reload` carries no path and no code, so
   whoever can reach the socket can only make the daemon load what is already
   in that file.
-- Only modules of shikisha are loaded, and only the ones that changed.
+- Only modules of shikisha are loaded, and only the ones that changed. The
+  answer and the daemon's log name the file they came from, and the log the
+  checksum of each. A file that any user may write to is not loaded.
+- All or nothing: the fleet and every session are paused while the code
+  changes. If one of them does not pause within five seconds, nothing is
+  loaded and `reload` says so; try again when that session is less busy.
 - If the new build speaks another protocol version, the attached consoles are
   disconnected. Start them again from the new build.
 - Erlang keeps two versions of a module. A process that still runs the

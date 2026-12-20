@@ -31,6 +31,50 @@ not_a_build_test() ->
     ],
     ?assertEqual({error, {unreadable, Text}}, shikisha_reload:run(Text)).
 
+%% A build that any user may write to is not read. The group may: with a
+%% group per user that is the user.
+shared_build_test() ->
+    Dir = temp_dir(),
+    Path = build(Dir, [{"shikisha/ebin/shikisha_probe.beam", probe(Dir, ?PROBE, 1)}]),
+    ok = file:change_mode(Path, 8#775),
+    ?assertMatch({ok, [{?PROBE, _, _}]}, shikisha_reload:beams(Path)),
+    _ = [
+        begin
+            ok = file:change_mode(Path, Mode),
+            ?assertEqual({error, {shared_build, Path}}, shikisha_reload:beams(Path)),
+            ?assertEqual({error, {shared_build, Path}}, shikisha_reload:run(Path))
+        end
+     || Mode <- [8#666, 8#777, 8#702]
+    ].
+
+%% Only what is asked for is unpacked, and only so much of it.
+bounded_test_() ->
+    {timeout, 60, fun bounded/0}.
+
+bounded() ->
+    Dir = temp_dir(),
+    Probe = probe(Dir, ?PROBE, 1),
+    Wanted = {"shikisha/ebin/shikisha_probe.beam", Probe},
+    Zeros = binary:copy(<<0>>, 33 bsl 20),
+    ?assertMatch(
+        {ok, [{?PROBE, _, _}]},
+        shikisha_reload:beams(build(Dir, [Wanted, {"other/big", Zeros}]))
+    ),
+    Heavy = build(Dir, [Wanted, {"shikisha/ebin/shikisha_big.beam", Zeros}]),
+    ?assertEqual({error, {unreadable, Heavy}}, shikisha_reload:beams(Heavy)),
+    Many = build(Dir, [
+        {"shikisha/ebin/shikisha_" ++ integer_to_list(Count) ++ ".beam", Probe}
+     || Count <- lists:seq(1, 257)
+    ]),
+    ?assertEqual({error, {unreadable, Many}}, shikisha_reload:beams(Many)).
+
+%% The caller gets its answer from a process that does the work, and the lock
+%% is free again when it has it.
+worker_test() ->
+    Path = build(temp_dir(), [{"other/file", ~"nothing to load"}]),
+    _ = [?assertEqual({ok, []}, shikisha_reload:run(Path)) || _ <- lists:seq(1, 50)],
+    ?assertEqual(undefined, whereis(shikisha_reload)).
+
 reload_test_() ->
     {timeout, 30, fun reload/0}.
 
@@ -92,6 +136,30 @@ reloaded_test_() ->
         ?_assertEqual(
             {ok, ~"loaded shikisha_fleet shikisha_session, the sessions kept running"},
             Said({ok, #{loaded => [shikisha_fleet, shikisha_session], detached => false}})
+        ),
+        ?_assertEqual(
+            {ok, ~"loaded shikisha_fleet from /opt/bin/shi kisha, the sessions kept running"},
+            Said(
+                {ok, #{
+                    loaded => [shikisha_fleet], detached => false, path => "/opt/bin/shi\ekisha"
+                }}
+            )
+        ),
+        ?_assertEqual(
+            {ok, ~"loaded shikisha_fleet, the sessions kept running"},
+            Said({ok, #{loaded => [shikisha_fleet], detached => false, path => undefined}})
+        ),
+        ?_assertMatch({error, <<"the reload stopped half way", _/binary>>}, Said({error, crashed})),
+        ?_assertMatch(
+            {error, <<"/tmp/x can be written by any user", _/binary>>},
+            Said({error, {shared_build, "/tmp/x"}})
+        ),
+        ?_assertMatch(
+            {error, <<"nothing was loaded: a process of [shikisha_session] did not", _/binary>>},
+            Said({error, {slow, [shikisha_session]}})
+        ),
+        ?_assertEqual(
+            {error, ~"? is not a build of shikisha"}, Said({error, {unreadable, nonsense}})
         ),
         ?_assertMatch(
             {ok,

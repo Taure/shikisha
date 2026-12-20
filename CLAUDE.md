@@ -140,6 +140,14 @@ console is a client that attaches over a unix socket and can detach.
   fails if one of them does.
 - A change to what a session, the fleet or the server keeps in its state
   comes with a `code_change` clause that takes the old shape.
+- The swap runs in a process of its own, never in the connection that asked:
+  a process that dies between suspend and resume leaves the fleet and the
+  sessions held for good. Nothing is loaded unless every holder is
+  suspended, and every holder is resumed whatever happened. Keep
+  `reload_slow` passing.
+- `shikisha_reload:beams/1` unpacks only the entries it will load, at most
+  256 of them and 32 MB, from a file no larger than 64 MB that is not
+  world-writable. Keep `bounded_test_` and `shared_build_test` passing.
 
 ## Checks
 

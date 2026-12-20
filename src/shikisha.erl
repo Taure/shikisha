@@ -260,10 +260,11 @@ script() ->
 -spec reloaded(term()) -> {ok, iodata()} | {error, iodata()}.
 reloaded({ok, #{loaded := []}}) ->
     {ok, "the daemon already runs this build"};
-reloaded({ok, #{loaded := Modules, detached := Detached}}) when is_list(Modules) ->
+reloaded({ok, #{loaded := Modules, detached := Detached} = Reply}) when is_list(Modules) ->
     {ok, [
         "loaded",
         [[" ", atom_to_list(Module)] || Module <- Modules, is_atom(Module)],
+        [[" from ", shown(Path)] || path := Path <- Reply, is_list(Path)],
         ", the sessions kept running",
         [
             ". This build speaks another protocol: the attached consoles were "
@@ -279,8 +280,23 @@ reloaded({error, no_escript}) ->
     {error, "the daemon was not started from an escript, so there is no build to load"};
 reloaded({error, reloading}) ->
     {error, "another reload is running"};
+reloaded({error, crashed}) ->
+    {error,
+        "the reload stopped half way, see the daemon's log. Run shikisha stop, then start again"};
 reloaded({error, {unreadable, Path}}) ->
-    {error, io_lib:format("~ts is not a build of shikisha", [Path])};
+    {error, [shown(Path), " is not a build of shikisha"]};
+reloaded({error, {shared_build, Path}}) ->
+    {error, [
+        shown(Path),
+        " can be written by any user, so it is not loaded. Take that away with chmod o-w"
+    ]};
+reloaded({error, {slow, Modules}}) ->
+    {error,
+        io_lib:format(
+            "nothing was loaded: a process of ~0p did not pause in time. "
+            "Try again when the sessions are less busy",
+            [Modules]
+        )};
 reloaded({error, {busy, Modules}}) ->
     {error,
         io_lib:format(
@@ -297,6 +313,17 @@ reloaded({error, {state, Modules}}) ->
         )};
 reloaded(Other) ->
     {error, io_lib:format("the reload failed: ~0p", [Other])}.
+
+%% A path the daemon sent, fit to print.
+shown(Path) when is_list(Path); is_binary(Path) ->
+    try unicode:characters_to_binary(Path) of
+        Text when is_binary(Text) -> shikisha_screen:safe(Text);
+        _ -> ~"?"
+    catch
+        error:badarg -> ~"?"
+    end;
+shown(_Path) ->
+    ~"?".
 
 log_to_file() ->
     ok = logger:remove_handler(default),

@@ -39,6 +39,7 @@
     daemon/1,
     reload/1,
     reload_daemon/1,
+    reload_slow/1,
     detach/1,
     wait_limit/1
 ]).
@@ -79,6 +80,7 @@ all() ->
         daemon,
         reload,
         reload_daemon,
+        reload_slow,
         detach,
         wait_limit
     ].
@@ -792,10 +794,17 @@ reload(Config) ->
     {ok, Shell} = shikisha_client:connect(path(Config)),
     ?assertEqual({error, no_escript}, call(Shell, reload)),
     {ok, shikisha_probe, Probe} = compile:forms([{attribute, 1, module, shikisha_probe}], [binary]),
-    ok = application:set_env(shikisha, escript, build(Config, [{shikisha_probe, Probe}])),
+    Build = build(Config, [{shikisha_probe, Probe}]),
+    ok = application:set_env(shikisha, escript, Build),
     try
-        ?assertEqual({ok, #{loaded => [shikisha_probe], detached => false}}, call(Shell, reload)),
-        ?assertEqual({ok, #{loaded => [], detached => false}}, call(Shell, reload)),
+        ?assertEqual(
+            {ok, #{loaded => [shikisha_probe], detached => false, path => Build}},
+            call(Shell, reload)
+        ),
+        ?assertEqual({ok, #{loaded => [], detached => false}}, reloaded(Shell)),
+        %% A build that any user may write to is not loaded.
+        ok = file:change_mode(Build, 8#666),
+        ?assertEqual({error, {shared_build, Build}}, call(Shell, reload)),
         ?assertMatch(#{state := working, os_pid := OsPid}, info(Console, Id))
     after
         ok = application:unset_env(shikisha, escript),
@@ -808,6 +817,86 @@ reload(Config) ->
 %% hold a process, and then the first build again: every process has to have
 %% left the first for that.
 reload_daemon(Config) ->
+    {Peer, Path, Down} = peer_daemon(Config),
+    {ok, Console} = shikisha_client:attach(Path),
+    {ok, Id} = call(Console, {start, #{cwd => dir(Config), prompt => ~"slow"}}),
+    #{os_pid := OsPid} = state(Console, Id, working),
+
+    Modules = [shikisha, shikisha_conn, shikisha_fleet, shikisha_server, shikisha_session],
+    Loaded = {ok, #{loaded => Modules, detached => false}},
+    Second = build(Config, [{Module, compiled(Module)} || Module <- Modules]),
+    ok = peer:call(Peer, application, set_env, [shikisha, escript, Second]),
+    {ok, Shell} = shikisha_client:connect(Path),
+    ?assertEqual(Loaded, reloaded(Shell)),
+    ?assertMatch(#{state := working, os_pid := OsPid}, info(Console, Id)),
+
+    First = build(Config, [{Module, original(Module)} || Module <- Modules]),
+    ok = peer:call(Peer, application, set_env, [shikisha, escript, First]),
+    {ok, Again} = shikisha_client:connect(Path),
+    until(fun() -> reloaded(Again) =:= Loaded end, 500),
+    ?assertMatch(#{state := working, os_pid := OsPid}, info(Console, Id)),
+    ?assertEqual({ok, #{loaded => [], detached => false}}, reloaded(Shell)),
+
+    _ = call(Shell, shutdown),
+    receive
+        {'DOWN', Down, process, _, _} -> ok
+    after 10000 -> ct:fail(daemon_stayed)
+    end,
+    until(fun() -> not alive(OsPid) end).
+
+%% A session that does not pause in time: nothing is loaded, and the fleet
+%% and the sessions run on, also when the connection that asked is killed
+%% while the swap waits.
+reload_slow(Config) ->
+    {Peer, Path, Down} = peer_daemon(Config),
+    {ok, Console} = shikisha_client:attach(Path),
+    {ok, Id} = call(Console, {start, #{cwd => dir(Config), prompt => ~"slow"}}),
+    #{os_pid := OsPid} = state(Console, Id, working),
+    Modules = [shikisha_fleet, shikisha_session],
+    Build = build(Config, [{Module, compiled(Module)} || Module <- Modules]),
+    ok = peer:call(Peer, application, set_env, [shikisha, escript, Build]),
+    Before = peer:call(Peer, shikisha_session, module_info, [md5]),
+    Keeper = eval(
+        Peer,
+        "[Pid] = shikisha_session_sup:pids(),"
+        "spawn(fun() -> true = erlang:suspend_process(Pid), receive stop -> ok end end)."
+    ),
+
+    Test = self(),
+    {ok, Shell} = shikisha_client:connect(Path),
+    _ = spawn_link(fun() -> Test ! {asked, call(Shell, reload)} end),
+    Asking =
+        "[P || P <- processes(), process_info(P, current_function) =:= "
+        "{current_function, {shikisha_reload, run, 1}}].",
+    until(fun() -> length(eval(Peer, Asking)) =:= 1 end),
+    [Conn] = eval(Peer, Asking),
+    true = peer:call(Peer, erlang, exit, [Conn, kill]),
+    receive
+        {asked, Reply} -> ?assertEqual({error, disconnected}, Reply)
+    after 5000 -> ct:fail(connection_stayed)
+    end,
+    %% The swap goes on without its caller and still holds the lock.
+    {ok, Other} = shikisha_client:connect(Path),
+    ?assertEqual({error, reloading}, call(Other, reload)),
+    until(fun() -> call(Other, reload) =/= {error, reloading} end, 500),
+    ?assertEqual({error, {slow, [shikisha_session]}}, call(Other, reload)),
+    ?assertEqual(Before, peer:call(Peer, shikisha_session, module_info, [md5])),
+
+    stop = peer:call(Peer, erlang, send, [Keeper, stop]),
+    ?assertMatch(#{state := working, os_pid := OsPid}, info(Console, Id)),
+    ?assertEqual({ok, #{loaded => Modules, detached => false}}, reloaded(Other)),
+    ?assertMatch(#{state := working, os_pid := OsPid}, info(Console, Id)),
+    ?assertNotEqual(Before, peer:call(Peer, shikisha_session, module_info, [md5])),
+
+    _ = call(Other, shutdown),
+    receive
+        {'DOWN', Down, process, _, _} -> ok
+    after 10000 -> ct:fail(daemon_stayed)
+    end,
+    until(fun() -> not alive(OsPid) end).
+
+%% A daemon in a node of its own. Answers the node, the socket and a monitor.
+peer_daemon(Config) ->
     ok = application:stop(shikisha),
     Dir = config(dir, Config),
     Path = Dir ++ "/daemon.sock",
@@ -821,31 +910,20 @@ reload_daemon(Config) ->
     ok = peer:call(Peer, application, set_env, [shikisha, min_free_mb, 0, [{persistent, true}]]),
     ok = peer:cast(Peer, shikisha, main, [["daemon"]]),
     until(fun() -> exists(Path) end),
-    {ok, Console} = shikisha_client:attach(Path),
-    {ok, Id} = call(Console, {start, #{cwd => dir(Config), prompt => ~"slow"}}),
-    #{os_pid := OsPid} = state(Console, Id, working),
+    {Peer, Path, Down}.
 
-    Modules = [shikisha, shikisha_conn, shikisha_fleet, shikisha_server, shikisha_session],
-    Loaded = {ok, #{loaded => Modules, detached => false}},
-    Second = build(Config, [{Module, compiled(Module)} || Module <- Modules]),
-    ok = peer:call(Peer, application, set_env, [shikisha, escript, Second]),
-    {ok, Shell} = shikisha_client:connect(Path),
-    ?assertEqual(Loaded, call(Shell, reload)),
-    ?assertMatch(#{state := working, os_pid := OsPid}, info(Console, Id)),
+eval(Peer, Code) ->
+    {ok, Tokens, _} = erl_scan:string(Code),
+    {ok, Exprs} = erl_parse:parse_exprs(Tokens),
+    {value, Value, _} = peer:call(Peer, erl_eval, exprs, [Exprs, []]),
+    Value.
 
-    First = build(Config, [{Module, original(Module)} || Module <- Modules]),
-    ok = peer:call(Peer, application, set_env, [shikisha, escript, First]),
-    {ok, Again} = shikisha_client:connect(Path),
-    until(fun() -> call(Again, reload) =:= Loaded end, 500),
-    ?assertMatch(#{state := working, os_pid := OsPid}, info(Console, Id)),
-    ?assertEqual({ok, #{loaded => [], detached => false}}, call(Shell, reload)),
-
-    _ = call(Shell, shutdown),
-    receive
-        {'DOWN', Down, process, _, _} -> ok
-    after 10000 -> ct:fail(daemon_stayed)
-    end,
-    until(fun() -> not alive(OsPid) end).
+%% The answer to a reload without the path it was loaded from.
+reloaded(Client) ->
+    case call(Client, reload) of
+        {ok, #{path := _} = Reply} -> {ok, maps:remove(path, Reply)};
+        Other -> Other
+    end.
 
 detach(Config) ->
     {ok, Console} = shikisha_client:attach(path(Config)),

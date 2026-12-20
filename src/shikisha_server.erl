@@ -97,8 +97,10 @@ handle_call(wait, _From, #{listen := closed} = State) ->
 handle_call(wait, {Pid, _Tag} = From, #{waiters := Waiters} = State) ->
     Others = [Waiter || {Other, _} = Waiter <- Waiters, Other =/= Pid],
     {noreply, State#{waiters := [From | Others]}};
-handle_call(detach, _From, #{clients := Clients} = State) ->
-    _ = [exit(Pid, shutdown) || Pid <- Clients],
+%% Not the caller: the connection that asked for the reload has its answer
+%% still to send.
+handle_call(detach, {Caller, _Tag}, #{clients := Clients} = State) ->
+    _ = [exit(Pid, shutdown) || Pid <- Clients, Pid =/= Caller],
     {reply, ok, State}.
 
 handle_cast({accepted, Pid}, #{acceptor := Pid} = State) ->

@@ -129,6 +129,6 @@ handle(_Request) ->
 reloaded({ok, Modules}) ->
     Detached = ?MODULE:version() =/= ?VERSION,
     _ = Detached andalso shikisha_server:detach(),
-    {ok, #{loaded => Modules, detached => Detached}};
+    {ok, #{loaded => Modules, detached => Detached, path => shikisha_reload:path()}};
 reloaded({error, Reason}) ->
     {error, Reason}.
