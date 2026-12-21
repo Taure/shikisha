@@ -1,7 +1,7 @@
 -module(shikisha_proto).
 
 -export([decode/1, valid/1, modes/0, user/1, allow/1, deny/2, interrupt/1, mode/2, full/1]).
--export([asked/3, called/2, gave/2, summary/1, noise/1, brief/1, cost/1]).
+-export([asked/3, called/2, gave/2, summary/1, noise/1, brief/1, cost/1, cut/2]).
 
 -type permission() :: #{
     id := binary(),
@@ -48,7 +48,7 @@
 -define(DETAIL_WIDTH, 1000).
 %% What one tool call gave back is kept to this many lines of this many bytes.
 -define(GAVE_LINES, 200).
--define(GAVE_BYTES, 4000).
+-define(GAVE_BYTES, 2000).
 
 -spec decode(binary()) -> event().
 decode(Line) ->
@@ -219,28 +219,29 @@ text(_) ->
 %% ?GAVE_LINES lines of ?GAVE_BYTES each are kept.
 -spec gave(binary(), [shikisha_screen:sgr()]) -> [shikisha_screen:entry()].
 gave(Text, Style) ->
-    case binary:split(trimmed(Text), ~"\n", [global]) of
-        [Only] when byte_size(Only) =< ?SUMMARY_MAX ->
-            [];
-        Lines ->
-            {Kept, Over} = lists:split(min(?GAVE_LINES, length(Lines)), Lines),
-            Shown = [
-                {detail, [{Style, <<"    ", (bytes(Line, ?GAVE_BYTES))/binary>>}]}
-             || Line <- Kept
-            ],
-            More = [
-                {detail, [
-                    {
-                        [dim],
-                        iolist_to_binary([
-                            ~"    … ", integer_to_binary(length(Over)), ~" more lines"
-                        ])
-                    }
-                ]}
-             || Over =/= []
-            ],
-            Shown ++ More
+    case trimmed(Text) of
+        Only when byte_size(Only) =< ?SUMMARY_MAX ->
+            case binary:match(Only, ~"\n") of
+                nomatch -> [];
+                _ -> gave(Only, Style, ?GAVE_LINES, [])
+            end;
+        Trimmed ->
+            gave(Trimmed, Style, ?GAVE_LINES, [])
     end.
+
+%% A line at a time, so that what is past the last line kept is only counted.
+gave(Text, _Style, 0, Shown) ->
+    More = length(binary:matches(Text, ~"\n")) + 1,
+    Note = iolist_to_binary([~"    … ", integer_to_binary(More), ~" more lines"]),
+    lists:reverse(Shown, [{detail, [{[dim], Note}]}]);
+gave(Text, Style, Left, Shown) ->
+    case binary:split(Text, ~"\n") of
+        [Last] -> lists:reverse(Shown, [detail(Last, Style)]);
+        [Line, Rest] -> gave(Rest, Style, Left - 1, [detail(Line, Style) | Shown])
+    end.
+
+detail(Line, Style) ->
+    {detail, [{Style, <<"    ", (bytes(Line, ?GAVE_BYTES))/binary>>}]}.
 
 %% Without the line ends it ends with.
 trimmed(<<>>) ->
@@ -251,15 +252,11 @@ trimmed(Text) ->
         _ -> Text
     end.
 
-%% At most `Max` bytes of UTF-8, never a character cut in two.
+%% At most `Max` bytes of a line, copied out of the text it came from.
 bytes(Text, Max) when byte_size(Text) =< Max ->
-    Text;
+    binary:copy(Text);
 bytes(Text, Max) ->
-    case unicode:characters_to_binary(binary:part(Text, 0, Max)) of
-        {incomplete, Whole, _} -> <<Whole/binary, "…"/utf8>>;
-        {error, Whole, _} -> <<Whole/binary, "…"/utf8>>;
-        Whole when is_binary(Whole) -> <<Whole/binary, "…"/utf8>>
-    end.
+    <<(cut(Text, Max))/binary, "…"/utf8>>.
 
 %% The first line of a text, cut where it gets long.
 -spec brief(binary()) -> binary().

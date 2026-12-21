@@ -264,10 +264,49 @@ streamed_test() ->
     ?assertMatch(
         {[{log, Whole}], [], _}, Fed([Out(~"a\n"), Out(~"a\nb\n"), Out(~"a\nb\nc"), Done])
     ),
-    %% What would take it past a megabyte is dropped.
+    %% The first megabyte is kept, and the log says the rest was not.
     Big = binary:copy(~"x", 1 bsl 20),
-    {[{log, [Line | _]}], [], _} = Fed([Out(~"a\n"), Out(Big), Done]),
-    ?assertEqual([{[dim], <<"  ⎿ a…"/utf8>>}], Line).
+    {[{log, [Line | Rest]}], [], _} = Fed([Out(~"a\n"), Out(Big), Done]),
+    ?assertEqual([{[dim], <<"  ⎿ a…"/utf8>>}], Line),
+    ?assertEqual({detail, [{[dim], ~"    a"}]}, hd(Rest)),
+    ?assertEqual(
+        {detail, [{[dim], <<"    … the rest past 1 MB was not kept"/utf8>>}]}, lists:last(Rest)
+    ),
+    %% A replacement past a megabyte is cut too, not dropped.
+    {[{log, [_ | Again]}], [], _} = Fed([Out(Big), Out(<<Big/binary, "y">>), Done]),
+    ?assertEqual(
+        {detail, [{[dim], <<"    … the rest past 1 MB was not kept"/utf8>>}]}, lists:last(Again)
+    ).
+
+%% A full table of calls makes room only for a new one: an update to a call
+%% already known keeps what was known of it.
+full_tools_test() ->
+    Call = fun(Id) ->
+        #{
+            sessionUpdate => tool_call,
+            toolCallId => Id,
+            title => ~"bash",
+            rawInput => #{command => ~"ls"}
+        }
+    end,
+    Ids = [integer_to_binary(N) || N <- lists:seq(1, 256)],
+    Full = lists:foldl(
+        fun(Id, State) ->
+            {_, [], Next} = feed(update(Call(Id)), State),
+            Next
+        end,
+        busy(),
+        Ids
+    ),
+    Going = #{sessionUpdate => tool_call_update, toolCallId => ~"1", status => in_progress},
+    {[], [], Still} = feed(update(Going), Full),
+    Done = #{
+        sessionUpdate => tool_call_update,
+        toolCallId => ~"2",
+        status => completed,
+        content => [#{type => content, content => text(~"ok")}]
+    },
+    ?assertMatch({[{log, [[{[dim], <<"  ⎿ ok"/utf8>>}]]}], [], _}, feed(update(Done), Still)).
 
 %% What a call runs may come after the call was named. It is logged once,
 %% when that is known, and a null leaves what was said as it was.

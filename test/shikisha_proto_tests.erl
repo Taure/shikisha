@@ -129,12 +129,20 @@ gave_test() ->
     Gave = shikisha_proto:gave(Many, [dim]),
     ?assertEqual(201, length(Gave)),
     ?assertEqual({detail, [{[dim], ~"    … 50 more lines"}]}, lists:last(Gave)),
+    ?assertEqual(
+        {detail, [{[dim], ~"    … 1 more lines"}]},
+        lists:last(
+            shikisha_proto:gave(
+                iolist_to_binary([[integer_to_binary(N), ~"\n"] || N <- lists:seq(1, 201)]), [dim]
+            )
+        )
+    ),
     Wide = binary:copy(~"é", 3000),
     [{detail, [{[], <<"    ", Cut/binary>>}]}] = shikisha_proto:gave(Wide, []),
-    ?assertEqual(<<(binary:copy(~"é", 2000))/binary, "…"/utf8>>, Cut),
-    Odd = <<(binary:copy(~"x", 3999))/binary, (binary:copy(~"é", 10))/binary>>,
+    ?assertEqual(<<(binary:copy(~"é", 1000))/binary, "…"/utf8>>, Cut),
+    Odd = <<(binary:copy(~"x", 1999))/binary, (binary:copy(~"é", 10))/binary>>,
     [{detail, [{[], <<"    ", Half/binary>>}]}] = shikisha_proto:gave(Odd, []),
-    ?assertEqual(<<(binary:copy(~"x", 3999))/binary, "…"/utf8>>, Half).
+    ?assertEqual(<<(binary:copy(~"x", 1999))/binary, "…"/utf8>>, Half).
 
 replayed_user_test() ->
     Line =

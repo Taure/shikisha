@@ -458,11 +458,9 @@ update(Kind, #{~"toolCallId" := Tool} = Update, State) when
     Tell =
         not is_map_key(told, Known) andalso
             (map_size(input(Known)) > 0 orelse
-                (Status =/= ~"pending" andalso map_size(maps:remove(out, Known)) > 0)),
+                (Status =/= ~"pending" andalso map_size(maps:without([out, cut], Known)) > 0)),
     Call = [shikisha_proto:called(tool(Known), input(Known)) || Tell],
-    Outcome = outcome(
-        Status, Tell orelse is_map_key(told, Known), Update, maps:get(out, Known, <<>>)
-    ),
+    Outcome = outcome(Status, Tell orelse is_map_key(told, Known), Update, Known),
     Left =
         case Status =:= ~"completed" orelse Status =:= ~"failed" of
             true -> maps:remove(Tool, Tools);
@@ -516,9 +514,13 @@ known(Tool, Update, #{tools := Tools} = State) ->
          || Key := Value <- maps:with([~"title", ~"kind", ~"rawInput"], Update), Value =/= null
         },
     Before = maps:get(Tool, Tools, #{}),
-    Known = maps:merge(Before, Changed#{out => out(maps:get(out, Before, <<>>), whole(Update))}),
+    Known =
+        case out(maps:get(out, Before, <<>>), whole(Update)) of
+            {Out, true} -> maps:merge(Before, Changed#{out => Out, cut => true});
+            {Out, false} -> maps:merge(Before, Changed#{out => Out})
+        end,
     Room =
-        case map_size(Tools) >= ?TOOLS_MAX of
+        case map_size(Tools) >= ?TOOLS_MAX andalso not is_map_key(Tool, Tools) of
             true -> #{};
             false -> Tools
         end,
@@ -527,17 +529,21 @@ known(Tool, Update, #{tools := Tools} = State) ->
 %% What a call gave back so far. ACP has an update replace what the one before
 %% said; some agents send only what is new and leave the rest to the client.
 %% Text that starts with what was had replaces it, other text is added, so
-%% both read whole. What would take it past ?OUT_MAX bytes is dropped.
--spec out(binary(), binary()) -> binary().
+%% both read whole. Only the first ?OUT_MAX bytes are kept, and whether more
+%% was cut off.
+-spec out(binary(), binary()) -> {binary(), boolean()}.
 out(Had, <<>>) ->
-    Had;
-out(Had, New) when byte_size(Had) + byte_size(New) > ?OUT_MAX ->
-    Had;
+    {Had, false};
 out(Had, New) ->
     Size = byte_size(Had),
-    case New of
-        <<Had:Size/binary, _/binary>> -> New;
-        _ -> <<Had/binary, New/binary>>
+    Whole =
+        case New of
+            <<Had:Size/binary, _/binary>> -> New;
+            _ -> <<Had/binary, New/binary>>
+        end,
+    case byte_size(Whole) > ?OUT_MAX of
+        true -> {shikisha_proto:cut(Whole, ?OUT_MAX), true};
+        false -> {Whole, false}
     end.
 
 %% Some agents end the title of a call with what it runs. The log says that
@@ -567,18 +573,26 @@ input(#{}) -> #{}.
 
 %% What an update holds is read only when the call has ended: an agent sends
 %% many of them for one call.
-outcome(~"failed", _Told, Update, Out) ->
+outcome(~"failed", _Told, Update, Known) ->
+    Out = maps:get(out, Known, <<>>),
     [
         [{[red], <<"  ⎿ error: "/utf8, (said(Update, Out))/binary>>}]
-        | shikisha_proto:gave(Out, [red])
+        | gave(Out, [red], Known)
     ];
-outcome(~"completed", true, Update, Out) ->
+outcome(~"completed", true, Update, Known) ->
+    Out = maps:get(out, Known, <<>>),
     case said(Update, Out) of
         ~"" -> [];
-        What -> [[{[dim], <<"  ⎿ "/utf8, What/binary>>}] | shikisha_proto:gave(Out, [dim])]
+        What -> [[{[dim], <<"  ⎿ "/utf8, What/binary>>}] | gave(Out, [dim], Known)]
     end;
-outcome(_Status, _Told, _Update, _Out) ->
+outcome(_Status, _Told, _Update, _Known) ->
     [].
+
+gave(Out, Style, #{cut := true}) ->
+    shikisha_proto:gave(Out, Style) ++
+        [{detail, [{[dim], ~"    … the rest past 1 MB was not kept"}]}];
+gave(Out, Style, #{}) ->
+    shikisha_proto:gave(Out, Style).
 
 %% The line under the call: what its last update says, or the start of what
 %% it gave back when that says nothing.
