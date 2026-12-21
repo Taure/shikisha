@@ -2,7 +2,7 @@
 
 -include_lib("kernel/include/file.hrl").
 
--export([beside/1, load/1, save/2, encode/1, decode/1]).
+-export([beside/1, load/1, save/2, encode/1, decode/1, opaque/1]).
 
 -type entry() :: #{
     id := shikisha_session:id(),
@@ -148,6 +148,11 @@ entry(Agent, Id, Cwd, Json) ->
 
 pattern(claude) -> ?SESSION_ID;
 pattern(_Agent) -> ?OPAQUE_ID.
+
+%% Whether the session id another agent gave can be saved and read back.
+-spec opaque(term()) -> boolean().
+opaque(Id) ->
+    named(Id, ?OPAQUE_ID).
 
 named(Name, Pattern) ->
     is_binary(Name) andalso re:run(Name, Pattern, [{capture, none}]) =:= match.

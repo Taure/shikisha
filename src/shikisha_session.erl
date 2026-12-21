@@ -62,6 +62,7 @@
 -define(MAX_RESTARTS, 3).
 -define(LOG_KEEP, 10000).
 -define(LINE_BYTES, 65536).
+-define(BUFFER_BYTES, (16 bsl 20)).
 
 -spec start_link(opts()) -> gen_statem:start_ret().
 start_link(Opts) ->
@@ -125,7 +126,12 @@ handle_event(enter, _Old, _State, Data) ->
     {keep_state, Data#{since := erlang:monotonic_time(second)}};
 handle_event(info, {Port, {data, {noeol, Chunk}}}, _State, #{port := Port} = Data) ->
     #{buffer := Buffer} = Data,
-    {keep_state, Data#{buffer := [Buffer, Chunk]}};
+    {keep_state, Data#{buffer := held(Buffer, Chunk)}};
+handle_event(
+    info, {Port, {data, {eol, _Chunk}}}, _State, #{port := Port, buffer := dropped} = Data
+) ->
+    Line = {[yellow], ~"! a line too long to read was left out"},
+    {keep_state, note([Line], Data#{buffer := []})};
 handle_event(info, {Port, {data, {eol, Chunk}}}, State, #{port := Port} = Data) ->
     #{buffer := Buffer} = Data,
     #{driver := Driver, dstate := DState} = Data,
@@ -136,8 +142,9 @@ handle_event(info, {Port, {exit_status, Status}}, _State, #{port := Port} = Data
     exited(Status, Data);
 %% A port that closed without a status, as it does when the CLI no longer
 %% reads what is written to it. The CLI may still run, and is of no use.
+%% It is not asked to leave: one that stayed would run beside the next.
 handle_event(info, {'EXIT', Port, _Reason}, _State, #{port := Port, os_pid := OsPid} = Data) ->
-    ok = kill(OsPid),
+    ok = signal("-KILL", OsPid),
     exited(closed, Data);
 handle_event(info, _Other, _State, _Data) ->
     keep_state_and_data;
@@ -247,11 +254,24 @@ tail(Since, #{log := Log, lines := Count, first := First}) when
 tail(_Since, #{log := Log, first := First}) ->
     #{first => First, from => First, lines => lists:reverse(Log)}.
 
-kill(OsPid) when is_integer(OsPid) ->
-    _ = os:cmd("kill " ++ integer_to_list(OsPid)),
+kill(OsPid) ->
+    signal("-TERM", OsPid).
+
+signal(Signal, OsPid) when is_integer(OsPid) ->
+    _ = os:cmd("kill " ++ Signal ++ " " ++ integer_to_list(OsPid)),
     ok;
-kill(undefined) ->
+signal(_Signal, undefined) ->
     ok.
+
+%% One line of a CLI is held until its end, and not without limit: a line
+%% longer than any message is left out when it ends.
+held(dropped, _Chunk) ->
+    dropped;
+held(Buffer, Chunk) ->
+    case iolist_size(Buffer) + byte_size(Chunk) > ?BUFFER_BYTES of
+        true -> dropped;
+        false -> [Buffer, Chunk]
+    end.
 
 %% What a driver made of a line: its lines are written, its state kept and
 %% its events acted on in their order.
@@ -295,7 +315,7 @@ event({result, Result}, _State, #{turns := Turns, spent := Spent} = Data) ->
             0 -> idle;
             _ -> working
         end,
-    Done = Data#{turns := Turns + Ran, cost := Spent + Cost, restarts := 0, pending := []},
+    Done = Data#{turns := Turns + Ran, cost := total(Spent, Cost), restarts := 0, pending := []},
     {next_state, Next, keep(note([Line], Done))};
 event({usage, Used}, _State, Data) ->
     {keep_state, Data#{usage := Used}};
@@ -303,6 +323,14 @@ event({noise, Line}, _State, Data) ->
     {keep_state, note([{[yellow], <<"! ", Line/binary>>}], Data)};
 event(ignore, _State, _Data) ->
     keep_state_and_data.
+
+%% A sum that is no amount of money is not shown: the cost stays what it was.
+total(Spent, Cost) ->
+    Sum = Spent + Cost,
+    case shikisha_proto:cost(Sum) of
+        Sum -> Sum;
+        _ -> Spent
+    end.
 
 %% The mode shown is the one the CLI reports, which also changes without the
 %% operator, for instance when a plan is accepted. A restart of `claude` goes
@@ -350,15 +378,11 @@ left(closed, #{agent := Agent}) ->
 left(Status, #{agent := Agent}) ->
     iolist_to_binary(io_lib:format("~s exited with status ~b", [Agent, Status])).
 
-open(#{cwd := Cwd, command := [Executable | Fixed], driver := Driver} = Data) ->
+open(#{cwd := Cwd, command := Command, driver := Driver} = Data) ->
     Start = start(Data),
-    Stderr =
-        case Driver:stderr() of
-            mixed -> [stderr_to_stdout];
-            apart -> []
-        end,
+    {Executable, Args, Stderr} = spawned(Driver:stderr(), Command ++ Driver:args(Start)),
     Port = open_port({spawn_executable, Executable}, [
-        {args, Fixed ++ Driver:args(Start)},
+        {args, Args},
         {cd, Cwd},
         {line, ?LINE_BYTES},
         binary,
@@ -372,6 +396,15 @@ open(#{cwd := Cwd, command := [Executable | Fixed], driver := Driver} = Data) ->
             undefined -> undefined
         end,
     driven(Driver:open(Start), Data#{port := Port, os_pid := OsPid, buffer := []}).
+
+%% What a CLI writes to stderr is read with its output or goes nowhere. Left
+%% alone it would go where the daemon's own goes, which is the terminal of
+%% whoever started the daemon in one. The shell only closes it: the command
+%% is the shell's arguments and never part of its script.
+spawned(mixed, [Executable | Args]) ->
+    {Executable, Args, [stderr_to_stdout]};
+spawned(apart, Command) ->
+    {"/bin/sh", ["-c", "exec \"$0\" \"$@\" 2>/dev/null" | Command], []}.
 
 start(#{cwd := Cwd, session_id := Session, model := Model, wanted := Wanted, args := Args}) ->
     #{cwd => Cwd, session_id => Session, model => Model, mode => Wanted, args => Args}.

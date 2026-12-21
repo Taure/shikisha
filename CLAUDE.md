@@ -119,6 +119,24 @@ console is a client that attaches over a unix socket and can detach.
   allowed with the agent's `allow_once` option only. Its `allow_always` is
   never written, and a request without `allow_once` is refused in `decode/2`.
   Keep `unanswerable_test_`, `permission_test` and `acp_refusals` passing.
+- The name of a request of such an agent is made in `shikisha_acp` and never
+  used twice. The agent's own id goes back as it came and is never the name:
+  the agent may use it again for another call. A request that comes when no
+  prompt is at work is refused, and so are both requests of an id that is
+  open twice. Keep `reuse_test` and `twice_test` passing.
+- Nothing is sent to such an agent between the call that opens its session
+  and the answer to it: `session` is set by that answer and by nothing else.
+  Keep `setup_first_test` and `acp_late` passing.
+- A conversation is given up for a new one only when the agent says it does
+  not have it or cannot take one up. Any other failure keeps it. Keep
+  `renew_test_` and `resume_error_test` passing.
+- The stderr of a CLI is read with its output or closed, never inherited:
+  it would reach the terminal the daemon was started from. Keep `acp_stderr`
+  passing.
+- A number a CLI gives for money goes through `shikisha_proto:cost/1` before
+  it is kept, and a session id of an agent through `shikisha_store:opaque/1`.
+  One line of a CLI is held up to 16 MB and left out beyond that. Keep
+  `cost_test_`, `opaque_test_` and `acp_long_line` passing.
 - A request of an agent that is not a permission request is answered with
   an error: the driver declares no client capabilities, so it reads no file
   and runs no terminal for an agent. Keep `other_requests_test` passing.

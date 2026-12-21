@@ -173,11 +173,22 @@ What is different for such an agent:
 - A permission request is allowed for the one call it names. The agent's own
   "always allow" is never picked, and a request that offers nothing else is
   refused for you, with a line in the log.
+- A request is named by shikisha, not by the id the agent gave it. The agent
+  may use its id again for another call, and an answer must reach the request
+  you read and no other.
 - A denial carries no reason: the protocol has no place for one.
 - The agent may ask to read your files or run a terminal through shikisha.
   It is told no; it has its own tools for that.
-- What the agent writes to stderr is not shown.
-- The cost is what the agent reports, when it reports one in dollars.
+- What the agent writes to stderr is dropped. Start the agent by hand to
+  read it.
+- The cost is what the agent reports, when it reports one in dollars. An
+  agent that keeps the total of a conversation it took up again may have what
+  that cost before counted a second time, unless it says the total before
+  your first prompt.
+- When the agent no longer has a conversation it is asked to take up again, a
+  new one starts and the log says so. When it fails for another reason, such
+  as a sign-in that ran out, the session keeps the conversation and asks for
+  it again at your next prompt.
 
 ## From the shell
 

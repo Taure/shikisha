@@ -286,17 +286,17 @@ restart_agent(Config) ->
         {error, invalid_mode}, call(Client, {start, #{agent => opencode, mode => ~"plan"}})
     ),
     {ok, Id} = call(Client, {start, #{agent => opencode, cwd => dir(Config), prompt => ~"hi"}}),
-    #{agent := opencode, session_id := ~"acp-1", os_pid := OsPid} = state(Client, Id, idle),
+    #{agent := opencode, session_id := Session, os_pid := OsPid} = state(Client, Id, idle),
     until(fun() -> [Agent || #{agent := Agent} <- saved(Config)] =:= [opencode] end),
     ok = restart(),
     until(fun() -> not alive(OsPid) end),
     {ok, Again} = shikisha_client:attach(path(Config)),
     ?assertMatch(
-        [#{id := Id, agent := opencode, state := idle, session_id := ~"acp-1", turns := 1}],
+        [#{id := Id, agent := opencode, state := idle, session_id := Session, turns := 1}],
         call(Again, sessions)
     ),
     ok = call(Again, {send, Id, ~"back"}),
-    #{turns := 2} = state(Again, Id, idle).
+    #{turns := 2, session_id := Session} = state(Again, Id, idle).
 
 stop_forgets(Config) ->
     {ok, Console} = shikisha_client:attach(path(Config)),

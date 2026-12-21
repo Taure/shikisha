@@ -20,21 +20,26 @@
 -define(KEY_BYTES, 256).
 -define(TOOLS_MAX, 256).
 -define(TEXT_BYTES, (256 bsl 10)).
+-define(NOT_FOUND, -32002).
+-define(NO_METHOD, -32601).
 
 -type call() :: initialize | {session, new | resume | load} | prompt.
 -type state() :: #{
     start := shikisha_driver:start(),
     next := integer(),
     calls := #{term() => call()},
+    able := [resume | load] | undefined,
     session := binary() | undefined,
-    agent := binary(),
+    name := binary(),
     queued := [binary()],
     busy := boolean(),
     asked := #{binary() => {term(), binary(), binary() | undefined}},
     tools := #{binary() => map()},
     text := iodata(),
     held := integer(),
-    cost := number()
+    message := term(),
+    cost := number(),
+    base := number()
 }.
 -type step() :: {[shikisha_proto:event()], iodata(), state()}.
 
@@ -62,15 +67,18 @@ open(Start) ->
         start => Start,
         next => 1,
         calls => #{},
+        able => undefined,
         session => undefined,
-        agent => ~"",
+        name => ~"",
         queued => [],
         busy => false,
         asked => #{},
         tools => #{},
         text => [],
         held => 0,
-        cost => 0
+        message => undefined,
+        cost => 0,
+        base => 0
     }).
 
 -spec decode(binary(), state()) -> step().
@@ -82,13 +90,18 @@ decode(Line, State) ->
         error:_ -> {[{noise, shikisha_proto:noise(Line)}], [], State}
     end.
 
-%% An agent whose session never opened is asked again, so that the operator
-%% reads why not each time they try.
+%% An agent whose session never opened is asked again from the step that
+%% failed, so that the operator reads why not each time they try.
 -spec user(binary(), state()) -> {iodata(), state()}.
 user(Text, #{queued := Queued} = State) ->
     case State#{queued := Queued ++ [Text]} of
-        #{session := undefined, calls := Calls} = Waiting when map_size(Calls) =:= 0 ->
-            initialize(Waiting);
+        #{session := undefined, calls := Calls, able := undefined} = Shut when
+            map_size(Calls) =:= 0
+        ->
+            initialize(Shut);
+        #{session := undefined, calls := Calls} = Shut when map_size(Calls) =:= 0 ->
+            {_Notes, Out, Asked} = entered(Shut),
+            {Out, Asked};
         Waiting ->
             sent(Waiting)
     end.
@@ -106,8 +119,7 @@ allow(#{id := Key}, #{asked := Asked} = State) ->
 -spec deny(shikisha_proto:permission(), binary(), state()) -> {iodata(), state()}.
 deny(#{id := Key}, _Message, #{asked := Asked} = State) ->
     case Asked of
-        #{Key := {Id, _Allow, undefined}} -> {cancelled(Id), closed(Key, State)};
-        #{Key := {Id, _Allow, Reject}} -> {selected(Id, Reject), closed(Key, State)};
+        #{Key := {Id, _Allow, Reject}} -> {refused(Id, Reject), closed(Key, State)};
         #{} -> {[], State}
     end.
 
@@ -126,9 +138,8 @@ interrupt(#{session := Session, asked := Asked} = State) when is_binary(Session)
     Out = [Cancel | [cancelled(Id) || {Id, _, _} <- maps:values(Asked)]],
     {Closed, Out, State#{asked := #{}}};
 %% No session yet: the prompts that wait for one are what there is to stop.
-interrupt(#{queued := [_ | _], cost := Cost} = State) ->
-    Ended = {result, #{ok => false, cost => Cost, turns => 0, queued => 0, reason => ~"cancelled"}},
-    {[Ended], [], State#{queued := []}};
+interrupt(#{queued := [_ | _]} = State) ->
+    {[stopped(~"cancelled", State)], [], State#{queued := []}};
 interrupt(State) ->
     {[], [], State}.
 
@@ -156,7 +167,6 @@ call(Kind, Method, Params, #{next := Id, calls := Calls} = State) ->
     Line = line(#{jsonrpc => ~"2.0", id => Id, method => Method, params => Params}),
     {Line, State#{next := Id + 1, calls := Calls#{Id => Kind}}}.
 
-%% The next prompt, when the agent has a session and no prompt at work.
 sent(#{session := Session, busy := false, queued := [Text | Rest]} = State) when
     is_binary(Session)
 ->
@@ -181,29 +191,32 @@ message(#{~"id" := Id} = Json, #{calls := Calls} = State) when is_map_key(Id, Ca
     Answered = State#{calls := maps:remove(Id, Calls)},
     case Json of
         #{~"result" := Result} -> result(Kind, Result, Answered);
-        #{~"error" := Error} -> failed(Kind, reason(Error), Answered);
-        #{} -> failed(Kind, ~"no result", Answered)
+        #{~"error" := Error} -> failed(Kind, Error, Answered);
+        #{} -> failed(Kind, because(~"no result"), Answered)
     end;
 message(#{}, State) ->
     {[], [], State}.
 
 -spec result(call(), term(), state()) -> step().
 result(initialize, #{~"protocolVersion" := ?PROTOCOL} = Result, State) ->
-    entered(able(Result), State#{agent := named(Result)});
+    entered(State#{able := able(Result), name := named(Result)});
 result(initialize, _Result, State) ->
-    failed(initialize, ~"the agent speaks another version of the protocol", State);
-result({session, _How}, Result, #{session := Asked, agent := Agent} = State) ->
-    Given =
-        case Result of
-            #{~"sessionId" := Id} when is_binary(Id) -> Id;
-            _ -> Asked
+    failed(initialize, because(~"the agent speaks another version of the protocol"), State);
+%% The session is open from here on, and not before: a prompt that came while
+%% the agent took it up again has waited until now.
+result({session, How}, Result, #{start := #{session_id := Kept}, name := Name} = State) ->
+    Named =
+        case {How, Result} of
+            {new, #{~"sessionId" := Id}} -> Id;
+            {new, _} -> undefined;
+            {_Again, _} -> Kept
         end,
-    case Given of
-        undefined ->
-            failed({session, new}, ~"the agent named no session", State);
-        Session ->
-            {Out, Sent} = sent(State#{session := Session}),
-            {[{init, Session, Agent, current(Result)}], Out, Sent}
+    case shikisha_store:opaque(Named) of
+        true when is_binary(Named) ->
+            {Out, Sent} = sent(State#{session := Named}),
+            {[{init, Named, Name, current(Result)}], Out, Sent};
+        _ ->
+            failed({session, new}, because(~"the agent named no session that can be kept"), State)
     end;
 result(prompt, Result, State) ->
     Reason =
@@ -213,40 +226,67 @@ result(prompt, Result, State) ->
         end,
     ended(Reason =:= ~"end_turn", Reason, State).
 
--spec failed(call(), binary(), state()) -> step().
-failed(prompt, Reason, State) ->
-    ended(false, Reason, State);
-failed({session, How}, _Reason, State) when How =/= new ->
-    {Out, Called} = new(State#{session := undefined}),
+%% A conversation the agent no longer has, or cannot take up again after
+%% all, goes on as a new one. For any other reason it is kept: the agent may
+%% take it up the next time it is asked, once it is signed in again.
+-spec failed(call(), term(), state()) -> step().
+failed(prompt, Error, State) ->
+    ended(false, reason(Error), State);
+failed({session, How}, #{~"code" := Code}, State) when
+    How =/= new, (Code =:= ?NOT_FOUND orelse Code =:= ?NO_METHOD)
+->
+    {Out, Called} = new(State),
     {
         [{noise, ~"the agent did not take the conversation up again, this is a new one"}],
         Out,
         Called
     };
-failed(_Opening, Reason, State) ->
-    Ended = {result, #{ok => false, cost => 0, turns => 0, queued => 0, reason => Reason}},
-    {[Ended], [], State#{session := undefined, queued := [], busy := false}}.
+failed(_Opening, Error, State) ->
+    {
+        [stopped(reason(Error), State)],
+        [],
+        State#{session := undefined, queued := [], busy := false}
+    }.
 
-%% The end of a turn: what the agent said last, the result, the next prompt.
-ended(Ok, Reason, #{cost := Cost} = State) ->
+ended(Ok, Reason, State) ->
     {Said, #{queued := Queued} = Quiet} = said(State#{busy := false, asked := #{}, tools := #{}}),
     Ended =
-        {result, #{ok => Ok, cost => Cost, turns => 1, queued => length(Queued), reason => Reason}},
+        {result, #{
+            ok => Ok,
+            cost => spent(State),
+            turns => 1,
+            queued => length(Queued),
+            reason => Reason
+        }},
     {Out, Sent} = sent(Quiet),
     {Said ++ [Ended], Out, Sent}.
 
+%% The end of prompts that never became a turn.
+stopped(Reason, State) ->
+    {result, #{ok => false, cost => spent(State), turns => 0, queued => 0, reason => Reason}}.
+
+%% What the session cost since this agent started. An agent that keeps the
+%% total of a conversation it took up again says so before the first prompt,
+%% and that part was counted by the agent before it.
+-spec spent(state()) -> number().
+spent(#{cost := Cost, base := Base}) when Cost > Base ->
+    Cost - Base;
+spent(#{}) ->
+    0.
+
 %% A session to resume is resumed when the agent can, loaded when it can only
 %% do that, and otherwise the agent starts a new one.
-entered(Able, #{start := #{session_id := Session}} = State) when is_binary(Session) ->
+-spec entered(state()) -> step().
+entered(#{start := #{session_id := Session}, able := Able} = State) when is_binary(Session) ->
     Params = (located(State))#{sessionId => Session},
     case Able of
         [resume | _] ->
             {Out, Called} = call({session, resume}, ~"session/resume", Params, State),
-            {[], Out, Called#{session := Session}};
+            {[], Out, Called};
         [load | _] ->
             {Out, Called} = call({session, load}, ~"session/load", Params, State),
-            {[], Out, Called#{session := Session}};
-        [] ->
+            {[], Out, Called};
+        _ ->
             {Out, Called} = new(State),
             {
                 [{noise, ~"this agent cannot take a conversation up again, this is a new one"}],
@@ -254,12 +294,15 @@ entered(Able, #{start := #{session_id := Session}} = State) when is_binary(Sessi
                 Called
             }
     end;
-entered(_Able, State) ->
+entered(State) ->
     {Out, Called} = new(State),
     {[], Out, Called}.
 
-new(State) ->
-    call({session, new}, ~"session/new", located(State), State).
+%% The conversation there was is not asked for a second time.
+new(#{start := Start} = State) ->
+    call({session, new}, ~"session/new", located(State), State#{
+        start := Start#{session_id := undefined}
+    }).
 
 located(#{start := #{cwd := Cwd}}) ->
     #{cwd => Cwd, mcpServers => []}.
@@ -271,8 +314,12 @@ able(#{~"agentCapabilities" := #{} = Can}) ->
 able(_Result) ->
     [].
 
-named(#{~"agentInfo" := #{~"name" := Name}}) when is_binary(Name) -> shikisha_proto:brief(Name);
-named(_Result) -> ~"".
+named(#{~"agentInfo" := #{~"title" := Title}}) when is_binary(Title), Title =/= ~"" ->
+    shikisha_proto:brief(Title);
+named(#{~"agentInfo" := #{~"name" := Name}}) when is_binary(Name) ->
+    shikisha_proto:brief(Name);
+named(_Result) ->
+    ~"".
 
 current(#{~"modes" := #{~"currentModeId" := Mode}}) when is_binary(Mode) -> Mode;
 current(_Result) -> ~"".
@@ -282,56 +329,106 @@ reason(#{~"message" := Message}) when is_binary(Message), Message =/= ~"" ->
 reason(_Error) ->
     ~"error".
 
+because(Message) ->
+    #{~"message" => Message}.
+
 -spec notified(binary(), map(), state()) -> step().
 notified(~"session/update", #{~"update" := #{~"sessionUpdate" := Kind} = Update}, State) ->
-    #{calls := Calls} = State,
-    %% An agent that loads a session tells it again from the start. The log
-    %% has it already, or the operator never saw it.
-    case lists:member({session, load}, maps:values(Calls)) of
-        true -> {[], [], State};
-        false -> update(Kind, Update, State)
+    case State of
+        #{session := undefined} -> told(Kind, Update, State);
+        #{} -> update(Kind, Update, State)
     end;
 notified(_Method, _Params, State) ->
     {[], [], State}.
 
+%% Before the session is open. An agent that loads a session tells it again
+%% from the start: the log has it already, or the operator never saw it. What
+%% it says the session cost by then was spent before this agent started.
+-spec told(term(), map(), state()) -> step().
+told(~"usage_update", Update, State) ->
+    case amount(Update) of
+        undefined -> {[], [], State};
+        Amount -> {[], [], State#{cost := Amount, base := Amount}}
+    end;
+told(_Kind, _Update, State) ->
+    {[], [], State}.
+
+%% A message has an id of its own where the agent gives one, and the next
+%% message is not part of it.
 -spec update(term(), map(), state()) -> step().
-update(~"agent_message_chunk", #{~"content" := #{~"type" := ~"text", ~"text" := Chunk}}, State) when
+update(
+    ~"agent_message_chunk",
+    #{~"content" := #{~"type" := ~"text", ~"text" := Chunk}} = Update,
+    State
+) when
     is_binary(Chunk), Chunk =/= <<>>
 ->
-    #{text := Text, held := Held} = State,
-    case State#{text := [Text, Chunk], held := Held + byte_size(Chunk)} of
+    Message = maps:get(~"messageId", Update, undefined),
+    {Said, #{text := Text, held := Held} = Same} =
+        case State of
+            #{message := Message} -> {[], State};
+            #{} -> said(State)
+        end,
+    case Same#{text := [Text, Chunk], held := Held + byte_size(Chunk), message := Message} of
         #{held := Bytes} = Long when Bytes > ?TEXT_BYTES ->
-            {Said, Quiet} = said(Long),
-            {Said, [], Quiet};
+            {More, Quiet} = said(Long),
+            {Said ++ More, [], Quiet};
         Longer ->
-            {[], [], Longer}
+            {Said, [], Longer}
     end;
-update(~"tool_call", #{~"toolCallId" := Tool} = Update, State) when is_binary(Tool) ->
-    {Known, Kept} = known(Tool, Update, State),
-    {Said, Quiet} = said(Kept),
-    {Said ++ [{log, [shikisha_proto:called(tool(Known), input(Known))]}], [], Quiet};
-update(~"tool_call_update", #{~"toolCallId" := Tool} = Update, State) when is_binary(Tool) ->
-    {_Known, #{tools := Tools} = Kept} = known(Tool, Update, State),
-    case Update of
-        #{~"status" := ~"failed"} ->
-            Line = [{[red], <<"  ⎿ error: "/utf8, (printed(Update))/binary>>}],
-            {Said, Quiet} = said(Kept#{tools := maps:remove(Tool, Tools)}),
-            {Said ++ [{log, [Line]}], [], Quiet};
-        #{~"status" := ~"completed"} ->
-            {[], [], Kept#{tools := maps:remove(Tool, Tools)}};
-        #{} ->
-            {[], [], Kept}
+%% A call is logged once, when the agent says what it runs: with the call
+%% itself, or in an update when it first named the call alone. One that
+%% starts or ends unsaid is logged then, if anything is known of it.
+update(Kind, #{~"toolCallId" := Tool} = Update, State) when
+    is_binary(Tool), (Kind =:= ~"tool_call" orelse Kind =:= ~"tool_call_update")
+->
+    {Known, #{tools := Tools} = Kept} = known(Tool, Update, State),
+    Status = status(Update),
+    Tell =
+        not is_map_key(told, Known) andalso
+            (map_size(input(Known)) > 0 orelse
+                (Status =/= ~"pending" andalso map_size(Known) > 0)),
+    Call = [shikisha_proto:called(tool(Known), input(Known)) || Tell],
+    Error = [
+        [{[red], <<"  ⎿ error: "/utf8, (printed(Update))/binary>>}]
+     || Status =:= ~"failed"
+    ],
+    Left =
+        case Status =:= ~"completed" orelse Status =:= ~"failed" of
+            true -> maps:remove(Tool, Tools);
+            false when Tell -> Tools#{Tool => Known#{told => true}};
+            false -> Tools
+        end,
+    case Call ++ Error of
+        [] ->
+            {[], [], Kept#{tools := Left}};
+        Lines ->
+            {Said, Quiet} = said(Kept#{tools := Left}),
+            {Said ++ [{log, Lines}], [], Quiet}
     end;
 update(~"current_mode_update", #{~"currentModeId" := Mode}, State) when is_binary(Mode) ->
     {[{mode, Mode}], [], State};
-update(~"usage_update", #{~"cost" := #{~"amount" := Amount, ~"currency" := ~"USD"}}, State) when
-    is_number(Amount), Amount >= 0
-->
-    {[], [], State#{cost := Amount}};
+update(~"usage_update", Update, State) ->
+    case amount(Update) of
+        undefined -> {[], [], State};
+        Amount -> {[], [], State#{cost := Amount}}
+    end;
 update(_Kind, _Update, State) ->
     {[], [], State}.
 
-%% What the agent said since the last line of the log, as one message.
+%% An amount of money that can be shown and added to, or none.
+-spec amount(map()) -> number() | undefined.
+amount(#{~"cost" := #{~"amount" := Amount, ~"currency" := ~"USD"}}) when is_number(Amount) ->
+    case shikisha_proto:cost(Amount) of
+        Amount -> Amount;
+        _ -> undefined
+    end;
+amount(#{}) ->
+    undefined.
+
+status(#{~"status" := Status}) when is_binary(Status) -> Status;
+status(#{}) -> ~"pending".
+
 -spec said(state()) -> {[shikisha_proto:event()], state()}.
 said(#{text := []} = State) ->
     {[], State};
@@ -340,11 +437,15 @@ said(#{text := Text} = State) ->
     {[{log, shikisha_markdown:render(Whole)}], State#{text := [], held := 0}}.
 
 %% A call is told in pieces: what it is first, and later updates that name
-%% only what changed. A request for permission may name the call alone.
+%% only what changed. A request for permission may name the call alone. What
+%% an update leaves out, or gives as null, stays as it was.
 known(Tool, Update, #{tools := Tools} = State) ->
-    Known = maps:merge(
-        maps:get(Tool, Tools, #{}), maps:with([~"title", ~"kind", ~"rawInput"], Update)
-    ),
+    Changed =
+        #{
+            Key => Value
+         || Key := Value <- maps:with([~"title", ~"kind", ~"rawInput"], Update), Value =/= null
+        },
+    Known = maps:merge(maps:get(Tool, Tools, #{}), Changed),
     Room =
         case map_size(Tools) >= ?TOOLS_MAX of
             true -> #{};
@@ -375,6 +476,11 @@ words(_Item) ->
 %% A request of the agent. The only one answered by an operator is the one
 %% for permission; the rest is refused here, since nothing may wait forever.
 %% Nothing is ever granted here.
+%%
+%% The agent picks the id of its request and may use it again once it has
+%% the answer, for another call. So the name an operator answers by is made
+%% here and never used twice: an answer cannot reach a request other than
+%% the one that was read. The id itself goes back as it came.
 -spec request(binary(), term(), map(), state()) -> step().
 request(
     ~"session/request_permission",
@@ -382,28 +488,33 @@ request(
     #{~"toolCall" := #{~"toolCallId" := Tool} = Call, ~"options" := Options},
     #{asked := Asked} = State
 ) when is_binary(Tool), is_list(Options) ->
-    Key = key(Id),
     {Known, Kept} = known(Tool, Call, State),
     {Said, Quiet} = said(Kept),
-    Named = Key =/= ~"" andalso byte_size(Key) =< ?KEY_BYTES andalso not is_map_key(Key, Asked),
-    case option(~"allow_once", Options) of
-        Allow when is_binary(Allow), Named, map_size(Asked) < ?ASKED_MAX ->
-            Wait = {Id, Allow, option(~"reject_once", Options)},
+    Allow = option(~"allow_once", Options),
+    Reject = option(~"reject_once", Options),
+    Open = [Key || Key := {Same, _, _} <- Asked, Same =:= Id],
+    case {State, answerable(Id)} of
+        {#{busy := true}, true} when is_binary(Allow), Open =:= [], map_size(Asked) < ?ASKED_MAX ->
+            Key = integer_to_binary(erlang:unique_integer([positive, monotonic])),
             Request = shikisha_proto:asked(Key, tool(Known), input(Known)),
-            {Said ++ [Request], [], Quiet#{asked := Asked#{Key => Wait}}};
+            {Said ++ [Request], [], Quiet#{asked := Asked#{Key => {Id, Allow, Reject}}}};
         _ ->
-            Refused =
-                {noise, ~"the agent asked for something that cannot be allowed once, refused"},
-            {Said ++ [Refused], cancelled(Id), Quiet}
+            %% An answer to an id that is open twice is the answer to both.
+            Closed = [{cancel, Key} || Key <- Open],
+            Refused = {noise, ~"the agent asked for something no operator can allow once, refused"},
+            {
+                Said ++ Closed ++ [Refused],
+                refused(Id, Reject),
+                Quiet#{asked := maps:without(Open, Asked)}
+            }
     end;
 request(_Method, Id, _Params, State) ->
-    Refusal = #{code => -32601, message => ~"Method not found"},
+    Refusal = #{code => ?NO_METHOD, message => ~"Method not found"},
     {[], line(#{jsonrpc => ~"2.0", id => Id, error => Refusal}), State}.
 
-%% The name an operator answers by. The id itself goes back as it came.
-key(Id) when is_integer(Id) -> integer_to_binary(Id);
-key(Id) when is_binary(Id) -> Id;
-key(_Id) -> ~"".
+answerable(Id) when is_integer(Id) -> true;
+answerable(Id) when is_binary(Id) -> Id =/= ~"" andalso byte_size(Id) =< ?KEY_BYTES;
+answerable(_Id) -> false.
 
 option(Kind, Options) ->
     case [Id || #{~"kind" := Found, ~"optionId" := Id} <- Options, Found =:= Kind, is_binary(Id)] of
@@ -416,6 +527,11 @@ selected(Id, Option) ->
 
 cancelled(Id) ->
     outcome(Id, #{outcome => cancelled}).
+
+%% No, in the agent's own word for it where it has one. "Cancelled" is what
+%% it is told of a turn that was stopped.
+refused(Id, undefined) -> cancelled(Id);
+refused(Id, Reject) -> selected(Id, Reject).
 
 outcome(Id, Outcome) ->
     line(#{jsonrpc => ~"2.0", id => Id, result => #{outcome => Outcome}}).

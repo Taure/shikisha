@@ -87,6 +87,19 @@ agents_test_() ->
         ?_assertEqual([], decode([(entry())#{session_id := ~"ses_1:a/b"}]))
     ].
 
+%% The check a driver makes of a session id before the session keeps it.
+opaque_test_() ->
+    [
+        ?_assert(shikisha_store:opaque(~"ses_1:a/b")),
+        ?_assert(shikisha_store:opaque(binary:copy(~"x", 256))),
+        ?_assertNot(shikisha_store:opaque(~"")),
+        ?_assertNot(shikisha_store:opaque(~"with space")),
+        ?_assertNot(shikisha_store:opaque(~"line\n")),
+        ?_assertNot(shikisha_store:opaque(binary:copy(~"x", 257))),
+        ?_assertNot(shikisha_store:opaque(undefined)),
+        ?_assertNot(shikisha_store:opaque(7))
+    ].
+
 bad_entries_test_() ->
     [
         ?_assertEqual([], decode([(entry())#{id := 0}])),

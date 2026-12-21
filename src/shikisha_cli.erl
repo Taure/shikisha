@@ -169,7 +169,7 @@ listed(#{id := Id, state := State, turns := Turns, cost := Cost} = Info) when
     ],
     [tabbed(Fields), $\n].
 
-%% A daemon from before there were other agents names none.
+%% A name that is no agent of this build is not printed.
 agent(Agent) ->
     case shikisha_driver:agent(Agent) of
         {ok, Known} -> atom_to_binary(Known);

@@ -305,6 +305,26 @@ result_test() ->
         shikisha_proto:decode(Line)
     ).
 
+%% What a CLI says it spent is shown and added to. An amount outside any
+%% real range is none.
+cost_test_() ->
+    Spent = fun(Cost) ->
+        Line = json:encode(#{type => result, subtype => success, total_cost_usd => Cost}),
+        {result, #{cost := Counted}} = shikisha_proto:decode(iolist_to_binary(Line)),
+        Counted
+    end,
+    [
+        ?_assertEqual(0.25, shikisha_proto:cost(0.25)),
+        ?_assertEqual(3, shikisha_proto:cost(3)),
+        ?_assertEqual(0, shikisha_proto:cost(-1)),
+        ?_assertEqual(0, shikisha_proto:cost(1.0e9)),
+        ?_assertEqual(0, shikisha_proto:cost(1 bsl 2000)),
+        ?_assertEqual(0, shikisha_proto:cost(~"1")),
+        ?_assertEqual(0.5, Spent(0.5)),
+        ?_assertEqual(0, Spent(1 bsl 2000)),
+        ?_assertEqual(0, Spent(1.0e300))
+    ].
+
 failed_result_test() ->
     Line =
         ~"""

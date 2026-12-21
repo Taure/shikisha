@@ -120,7 +120,53 @@ updates_test() ->
     },
     ?assertMatch(
         {[{log, [[{[red], <<"  ⎿ error: exit 1…"/utf8>>}]]}], [], _}, feed(update(Failed), State)
-    ).
+    ),
+    %% A call that fails before it was logged is named with its error.
+    {[{log, [Named, [{[red], _}]]}], [], _} = feed(update(Failed#{title => ~"bash"}), State),
+    ?assertEqual(shikisha_proto:called(~"bash", #{}), Named),
+    %% Of one that ends and was never told of, there is nothing to say.
+    Ended = #{sessionUpdate => tool_call_update, toolCallId => ~"t9", status => completed},
+    ?assertEqual({[], [], State}, feed(update(Ended), State)).
+
+%% What a call runs may come after the call was named. It is logged once,
+%% when that is known, and a null leaves what was said as it was.
+late_input_test() ->
+    Call = #{sessionUpdate => tool_call, toolCallId => ~"t1", title => ~"bash", rawInput => #{}},
+    {[], [], Named} = feed(update(Call), busy()),
+    Patch = #{
+        sessionUpdate => tool_call_update,
+        toolCallId => ~"t1",
+        title => null,
+        status => in_progress,
+        rawInput => #{command => ~"make"}
+    },
+    {[{log, [Line]}], [], Told} = feed(update(Patch), Named),
+    ?assertEqual(shikisha_proto:called(~"bash", #{~"command" => ~"make"}), Line),
+    Nulls = Patch#{rawInput := null, kind => null},
+    {[], [], Same} = feed(update(Nulls), Told),
+    {[{permission, Request, _}], [], _} = feed(ask(9, #{toolCallId => ~"t1"}, options()), Same),
+    ?assertMatch(#{tool := ~"bash", summary := ~"make"}, Request),
+    {[], [], Done} = feed(update(Patch#{status := completed}), Same),
+    ?assertEqual({[], [], Done}, feed(update(#{sessionUpdate => tool_call_update}), Done)),
+    %% One that says nothing of what it runs is logged when it starts.
+    Bare = #{sessionUpdate => tool_call, toolCallId => ~"t2", kind => ~"read"},
+    {[], [], Waiting} = feed(update(Bare), busy()),
+    Started = #{sessionUpdate => tool_call_update, toolCallId => ~"t2", status => in_progress},
+    {[{log, [Read]}], [], Running} = feed(update(Started), Waiting),
+    ?assertEqual(shikisha_proto:called(~"read", #{}), Read),
+    ?assertMatch({[], [], _}, feed(update(Started), Running)).
+
+%% A message with an id of its own is not part of the one before it.
+messages_test() ->
+    Part = fun(Id, Text) ->
+        update(#{sessionUpdate => agent_message_chunk, messageId => Id, content => text(Text)})
+    end,
+    {[], [], One} = feed(Part(~"m1", ~"# Ti"), busy()),
+    {[], [], Whole} = feed(Part(~"m1", ~"tle"), One),
+    {[{log, First}], [], Next} = feed(Part(~"m2", ~"second"), Whole),
+    ?assertEqual(shikisha_markdown:render(~"# Title"), First),
+    {[{log, Second}, {result, _}], [], _} = feed(reply(3, #{stopReason => ~"end_turn"}), Next),
+    ?assertEqual(shikisha_markdown:render(~"second"), Second).
 
 %% What a turn cost is what the agent last said the session cost.
 cost_test() ->
@@ -131,8 +177,26 @@ cost_test() ->
     {[], [], Spent} = feed(Usage(#{amount => 0.25, currency => ~"USD"}), Busy),
     {[], [], Other} = feed(Usage(#{amount => 9, currency => ~"EUR"}), Spent),
     {[], [], Odd} = feed(Usage(#{amount => -1, currency => ~"USD"}), Other),
+    {[], [], Huge} = feed(Usage(#{amount => 1.0e9, currency => ~"USD"}), Odd),
+    {[], [], Wide} = feed(Usage(#{amount => 1 bsl 2000, currency => ~"USD"}), Huge),
     ?assertMatch(
-        {[{result, #{cost := 0.25}}], [], _}, feed(reply(3, #{stopReason => ~"end_turn"}), Odd)
+        {[{result, #{cost := 0.25}}], [], _}, feed(reply(3, #{stopReason => ~"end_turn"}), Wide)
+    ).
+
+%% An agent that keeps the total of a session it took up again says so
+%% before the first prompt. That part was counted before this agent started.
+cost_again_test() ->
+    Resuming = (start())#{session_id := ~"old"},
+    {[], _, Loading} = initialized(Resuming, #{loadSession => true}),
+    Usage = fun(Amount) ->
+        update(#{sessionUpdate => usage_update, cost => #{amount => Amount, currency => ~"USD"}})
+    end,
+    {[], [], Told} = feed(Usage(2), Loading),
+    {[{init, ~"old", _, _}], [], Loaded} = feed(reply(2, #{}), Told),
+    {_, Busy} = shikisha_acp:user(~"go", Loaded),
+    {[], [], Spent} = feed(Usage(2.5), Busy),
+    ?assertMatch(
+        {[{result, #{cost := 0.5}}], [], _}, feed(reply(3, #{stopReason => ~"end_turn"}), Spent)
     ).
 
 %% A session to take up again is resumed where the agent can, loaded where
@@ -158,26 +222,79 @@ resume_test() ->
         [#{~"method" := ~"session/load", ~"params" := #{~"sessionId" := ~"old"}}], sent(Load)
     ),
     {[], [], Replayed} = feed(chunk(~"told again"), Loading),
+    %% The answer has nothing in it, and some agents say so with a null.
+    ?assertMatch({[{init, ~"old", ~"fake", ~""}], [], _}, feed(reply(2, #{}), Replayed)),
     {[{init, ~"old", ~"fake", ~""}], [], Loaded} = feed(reply(2, null), Replayed),
     {_, Busy} = shikisha_acp:user(~"go", Loaded),
     {[], [], Said} = feed(chunk(~"new"), Busy),
     {[{log, Lines}, {result, _}], [], _} = feed(reply(3, #{stopReason => ~"end_turn"}), Said),
     ?assertEqual(shikisha_markdown:render(~"new"), Lines).
 
-%% An agent that cannot take a session up again, or fails to, starts a new
-%% one, and the log says so.
-renew_test() ->
+%% A prompt that comes while the agent takes the session up again waits
+%% until it has, and an interrupt then stops that prompt and nothing else.
+setup_first_test() ->
+    Resuming = (start())#{session_id := ~"old"},
+    _ = [
+        begin
+            {[], _, Opening} = initialized(Resuming, Can),
+            {[], Waiting} = shikisha_acp:user(~"early", Opening),
+            {[{init, ~"old", ~"fake", ~""}], Prompt, _} = feed(reply(2, #{}), Waiting),
+            ?assertMatch(
+                [
+                    #{
+                        ~"method" := ~"session/prompt",
+                        ~"params" := #{
+                            ~"sessionId" := ~"old", ~"prompt" := [#{~"text" := ~"early"}]
+                        }
+                    }
+                ],
+                sent(Prompt)
+            ),
+            {[{result, #{reason := ~"cancelled"}}], [], Stopped} = shikisha_acp:interrupt(Waiting),
+            ?assertMatch({[{init, ~"old", _, _}], [], _}, feed(reply(2, #{}), Stopped))
+        end
+     || Can <- [#{loadSession => true}, #{sessionCapabilities => #{resume => #{}}}]
+    ].
+
+%% An agent that cannot take a session up again, or no longer has it, starts
+%% a new one, and the log says so. The old one is not asked for again.
+renew_test_() ->
     Resuming = (start())#{session_id := ~"old"},
     {[{noise, <<"this agent cannot", _/binary>>}], New, _} = initialized(Resuming, #{}),
     ?assertMatch([#{~"method" := ~"session/new"}], sent(New)),
     {[], _, Asked} = initialized(Resuming, #{sessionCapabilities => #{resume => #{}}}),
-    {[{noise, <<"the agent did not", _/binary>>}], Again, Renewed} = feed(
-        failure(2, ~"Resource not found"), Asked
-    ),
-    ?assertMatch([#{~"id" := 3, ~"method" := ~"session/new"}], sent(Again)),
+    [
+        fun() ->
+            {[{noise, <<"the agent did not", _/binary>>}], Again, Renewed} = feed(
+                failure(2, Code, ~"no"), Asked
+            ),
+            ?assertMatch([#{~"id" := 3, ~"method" := ~"session/new"}], sent(Again)),
+            {[{result, #{ok := false}}], [], Shut} = feed(failure(3, ~"sign in"), Renewed),
+            {Retry, Retrying} = shikisha_acp:user(~"hi", Shut),
+            ?assertMatch([#{~"id" := 4, ~"method" := ~"session/new"}], sent(Retry)),
+            {[{init, ~"s2", ~"fake", ~""}], Prompt, _} = feed(
+                reply(4, #{sessionId => ~"s2"}), Retrying
+            ),
+            ?assertMatch([#{~"id" := 5, ~"method" := ~"session/prompt"}], sent(Prompt))
+        end
+     || Code <- [-32002, -32601]
+    ].
+
+%% For any other reason the conversation is kept. The operator reads why,
+%% and the next prompt asks for it again.
+resume_error_test() ->
+    Resuming = (start())#{session_id := ~"old"},
+    {[], _, Asked} = initialized(Resuming, #{sessionCapabilities => #{resume => #{}}}),
+    {[], Waiting} = shikisha_acp:user(~"first", Asked),
+    {[{result, Result}], [], Shut} = feed(failure(2, ~"Authentication required"), Waiting),
+    ?assertMatch(#{ok := false, turns := 0, reason := ~"Authentication required"}, Result),
+    {Again, Retrying} = shikisha_acp:user(~"second", Shut),
     ?assertMatch(
-        {[{init, ~"s2", ~"fake", ~""}], [], _}, feed(reply(3, #{sessionId => ~"s2"}), Renewed)
-    ).
+        [#{~"id" := 3, ~"method" := ~"session/resume", ~"params" := #{~"sessionId" := ~"old"}}],
+        sent(Again)
+    ),
+    {[{init, ~"old", _, _}], Prompt, _} = feed(reply(3, #{}), Retrying),
+    ?assertMatch([#{~"params" := #{~"prompt" := [#{~"text" := ~"second"}]}}], sent(Prompt)).
 
 %% An agent that opens no session says why, the prompts that waited are
 %% dropped, and the next one asks it again.
@@ -192,18 +309,38 @@ refused_test() ->
         #{ok => false, cost => 0, turns => 0, queued => 0, reason => ~"Authentication required…"},
         Result
     ),
+    %% It answered `initialize` once, and is not asked that a second time.
     {Again, Retrying} = shikisha_acp:user(~"second", Shut),
-    ?assertMatch([#{~"method" := ~"initialize"}], sent(Again)),
+    ?assertMatch([#{~"id" := 3, ~"method" := ~"session/new"}], sent(Again)),
     {[], [], _} = feed(chunk(~"x"), Retrying),
 
-    {[{result, #{ok := false, reason := Version}}], [], _} = feed(
+    {[{result, #{ok := false, reason := Version}}], [], Other} = feed(
         reply(1, #{protocolVersion => 2}), Opened
     ),
     ?assertEqual(~"the agent speaks another version of the protocol", Version),
-    ?assertMatch(
-        {[{result, #{ok := false, reason := ~"the agent named no session"}}], [], _},
-        feed(reply(2, #{}), Initialized)
-    ),
+    {Asked, _} = shikisha_acp:user(~"second", Other),
+    ?assertMatch([#{~"method" := ~"initialize"}], sent(Asked)),
+    _ = [
+        ?assertMatch(
+            {
+                [
+                    {result, #{
+                        ok := false, reason := ~"the agent named no session that can be kept"
+                    }}
+                ],
+                [],
+                _
+            },
+            feed(reply(2, Named), Initialized)
+        )
+     || Named <- [
+            #{},
+            #{sessionId => 7},
+            #{sessionId => ~""},
+            #{sessionId => ~"two words"},
+            #{sessionId => binary:copy(~"x", 257)}
+        ]
+    ],
     ?assertMatch(
         {[{result, #{ok := false, reason := ~"error"}}], [], _},
         feed(#{jsonrpc => ~"2.0", id => 2, error => #{code => 1}}, Initialized)
@@ -220,7 +357,7 @@ failed_turn_test() ->
 %% A request names the call it is for and may say no more. What the call is
 %% was told before.
 permission_test() ->
-    {_, Busy} = shikisha_acp:user(~"go", ready()),
+    Busy = busy(),
     Call = #{
         sessionUpdate => tool_call,
         toolCallId => ~"t1",
@@ -233,7 +370,7 @@ permission_test() ->
     ),
     ?assertMatch(
         #{
-            id := ~"p-1",
+            id := <<_, _/binary>>,
             tool := ~"bash",
             input := #{~"command" := ~"touch x"},
             summary := ~"touch x"
@@ -263,56 +400,87 @@ permission_test() ->
 %% says nothing of its call is still one to answer.
 bare_test() ->
     {[{permission, Request, _}], [], Asked} = feed(
-        ask(7, #{toolCallId => ~"t7"}, options()), ready()
+        ask(7, #{toolCallId => ~"t7"}, options()), busy()
     ),
-    ?assertMatch(
-        #{id := ~"7", tool := ~"tool", input := Input} when map_size(Input) =:= 0, Request
-    ),
+    ?assertMatch(#{tool := ~"tool", input := Input} when map_size(Input) =:= 0, Request),
     {Allowed, _} = shikisha_acp:allow(Request, Asked),
     ?assertMatch([#{~"id" := 7}], sent(Allowed)),
     Kind = ask(8, #{toolCallId => ~"t8", kind => ~"execute"}, [option(~"once", allow_once)]),
-    {[{permission, Kinded, _}], [], Only} = feed(Kind, ready()),
-    ?assertMatch(#{id := ~"8", tool := ~"execute"}, Kinded),
+    {[{permission, Kinded, _}], [], Only} = feed(Kind, busy()),
+    ?assertMatch(#{tool := ~"execute"}, Kinded),
     {Denied, _} = shikisha_acp:deny(Kinded, ~"", Only),
     ?assertMatch(
         [#{~"id" := 8, ~"result" := #{~"outcome" := #{~"outcome" := ~"cancelled"}}}], sent(Denied)
     ).
 
-%% What cannot be allowed for this once, or cannot be named by an operator,
-%% is refused at once. Nothing is ever granted without an operator.
+%% The agent picks the id of a request and may use it again for another call
+%% once it has its answer. The name an operator answers by is never used
+%% twice, so an answer to what was read cannot reach what came after.
+reuse_test() ->
+    {[{permission, #{id := First} = Read, _}], [], Asked} = feed(
+        ask(7, #{toolCallId => ~"a", title => ~"ls"}, options()), busy()
+    ),
+    {[{result, _}], [], Idle} = feed(reply(3, #{stopReason => ~"end_turn"}), Asked),
+    {_, Again} = shikisha_acp:user(~"more", Idle),
+    {[{permission, #{id := Second}, _}], [], Other} = feed(
+        ask(7, #{toolCallId => ~"b", title => ~"rm"}, options()), Again
+    ),
+    ?assertNotEqual(First, Second),
+    ?assertNotEqual(~"7", Second),
+    ?assertEqual({[], Other}, shikisha_acp:allow(Read, Other)),
+    ?assertEqual({[], Other}, shikisha_acp:deny(Read, ~"", Other)).
+
+%% An id that is open twice has one answer, and it is no. Neither request
+%% can be allowed after that.
+twice_test() ->
+    {[{permission, #{id := Key} = Read, _}], [], Asked} = feed(
+        ask(7, #{toolCallId => ~"a"}, options()), busy()
+    ),
+    {Events, Out, Closed} = feed(ask(7, #{toolCallId => ~"b"}, options()), Asked),
+    ?assertMatch([{cancel, Key}, {noise, _}], Events),
+    ?assertMatch(
+        [#{~"id" := 7, ~"result" := #{~"outcome" := #{~"optionId" := ~"no"}}}], sent(Out)
+    ),
+    ?assertEqual({[], Closed}, shikisha_acp:allow(Read, Closed)),
+    %% The same digits as a string are another id.
+    ?assertMatch(
+        {[{permission, _, _}], [], _}, feed(ask(~"7", #{toolCallId => ~"c"}, options()), Asked)
+    ).
+
+%% What cannot be allowed for this once, has no id to answer, or comes when
+%% no prompt is at work, is refused at once: with the agent's own no where it
+%% offers one. Nothing is ever granted without an operator.
 unanswerable_test_() ->
     Always = [option(~"always", allow_always), option(~"no", reject_once)],
-    {[{permission, _, _}], [], Asked} = feed(ask(1, #{toolCallId => ~"t"}, options()), ready()),
-    Full = lists:foldl(
-        fun(Id, State) ->
-            {[{permission, _, _}], [], Next} = feed(
-                ask(Id, #{toolCallId => ~"t"}, options()), State
-            ),
-            Next
-        end,
-        ready(),
-        lists:seq(1, 64)
-    ),
+    No = #{~"outcome" => ~"selected", ~"optionId" => ~"no"},
+    Cancelled = #{~"outcome" => ~"cancelled"},
     [
         fun() ->
             {Events, Out, _} = feed(ask(Id, #{toolCallId => ~"t"}, Options), State),
             ?assertMatch([{noise, <<"the agent asked for something", _/binary>>}], Events),
-            ?assertMatch(
-                [#{~"id" := _, ~"result" := #{~"outcome" := #{~"outcome" := ~"cancelled"}}}],
+            ?assertEqual(
+                [#{~"jsonrpc" => ~"2.0", ~"id" => Id, ~"result" => #{~"outcome" => Outcome}}],
                 sent(Out)
             )
         end
-     || {Id, Options, State} <- [
-            {2, Always, ready()},
-            {2, [], ready()},
-            {1, options(), Asked},
-            {~"", options(), ready()},
-            {null, options(), ready()},
-            {1.5, options(), ready()},
-            {binary:copy(~"x", 257), options(), ready()},
-            {65, options(), Full}
+     || {Id, Options, State, Outcome} <- [
+            {2, Always, busy(), No},
+            {2, [], busy(), Cancelled},
+            {2, [option(~"always", allow_always)], busy(), Cancelled},
+            {2, options(), ready(), No},
+            {~"", options(), busy(), No},
+            {null, options(), busy(), No},
+            {1.5, options(), busy(), No},
+            {binary:copy(~"x", 257), options(), busy(), No},
+            {65, options(), asked(64, busy()), No}
         ]
     ].
+
+asked(0, State) ->
+    State;
+asked(Left, State) ->
+    {[{permission, _, _}], [], Next} = feed(ask(Left, #{toolCallId => ~"t"}, options()), State),
+    asked(Left - 1, Next).
 
 %% Any other request of the agent gets an answer too, and it is no.
 other_requests_test() ->
@@ -331,11 +499,14 @@ other_requests_test() ->
 %% The turn is cancelled first and then what it waits on, and the session is
 %% told which requests are open no longer.
 interrupt_test() ->
-    {_, Busy} = shikisha_acp:user(~"go", ready()),
-    {_, [], One} = feed(ask(7, #{toolCallId => ~"a"}, options()), Busy),
-    {[{permission, Request, _}], [], Two} = feed(ask(~"p", #{toolCallId => ~"b"}, options()), One),
+    {[{permission, #{id := Seven}, _}], [], One} = feed(
+        ask(7, #{toolCallId => ~"a"}, options()), busy()
+    ),
+    {[{permission, #{id := P} = Request, _}], [], Two} = feed(
+        ask(~"p", #{toolCallId => ~"b"}, options()), One
+    ),
     {Events, Out, Cancelled} = shikisha_acp:interrupt(Two),
-    ?assertEqual([{cancel, ~"7"}, {cancel, ~"p"}], Events),
+    ?assertEqual(lists:sort([{cancel, Seven}, {cancel, P}]), Events),
     [First | Rest] = sent(Out),
     ?assertEqual(
         #{
@@ -379,6 +550,11 @@ ready() ->
     {[{init, ~"s1", ~"fake", ~""}], [], Ready} = feed(reply(2, #{sessionId => ~"s1"}), Initialized),
     Ready.
 
+%% One with a prompt at work, which is call number 3.
+busy() ->
+    {_, Busy} = shikisha_acp:user(~"go", ready()),
+    Busy.
+
 initialized(Start, Can) ->
     {_, Opened} = shikisha_acp:open(Start),
     feed(reply(1, initialized(Can)), Opened).
@@ -396,7 +572,10 @@ reply(Id, Result) ->
     #{jsonrpc => ~"2.0", id => Id, result => Result}.
 
 failure(Id, Message) ->
-    #{jsonrpc => ~"2.0", id => Id, error => #{code => -32000, message => Message}}.
+    failure(Id, -32000, Message).
+
+failure(Id, Code, Message) ->
+    #{jsonrpc => ~"2.0", id => Id, error => #{code => Code, message => Message}}.
 
 update(Update) ->
     #{

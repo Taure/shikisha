@@ -1,7 +1,7 @@
 -module(shikisha_proto).
 
 -export([decode/1, valid/1, modes/0, user/1, allow/1, deny/2, interrupt/1, mode/2, full/1]).
--export([asked/3, called/2, noise/1, brief/1]).
+-export([asked/3, called/2, noise/1, brief/1, cost/1]).
 
 -type permission() :: #{
     id := binary(),
@@ -30,6 +30,7 @@
 
 -export_type([event/0, permission/0, result/0]).
 
+-define(COST_MAX, 1.0e9).
 -define(SUMMARY_KEYS, [
     ~"command",
     ~"file_path",
@@ -130,7 +131,7 @@ event(#{~"type" := ~"control_cancel_request", ~"request_id" := Id}) ->
 event(#{~"type" := ~"result"} = Json) ->
     {result, #{
         ok => maps:get(~"is_error", Json, false) =:= false,
-        cost => number(maps:get(~"total_cost_usd", Json, 0)),
+        cost => cost(maps:get(~"total_cost_usd", Json, 0)),
         turns => number(maps:get(~"num_turns", Json, 0)),
         queued => number(maps:get(~"queued_turn_count", Json, 0)),
         reason => maps:get(~"subtype", Json, ~"")
@@ -174,6 +175,12 @@ noise(Line) ->
 
 number(Value) when is_number(Value) -> Value;
 number(_) -> 0.
+
+%% An amount of money that can be shown and added to. What a CLI says it
+%% spent is its own word, and one outside any real range is no amount.
+-spec cost(term()) -> number().
+cost(Value) when is_number(Value), Value >= 0, Value < ?COST_MAX -> Value;
+cost(_) -> 0.
 
 indent(null) -> [];
 indent(_) -> [{[dim], ~"  │ "}].

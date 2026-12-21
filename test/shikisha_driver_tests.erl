@@ -44,7 +44,7 @@ never_grants_test_() ->
         fun() ->
             {Line, State} = asking(Module),
             {Events, Out, _} = Module:decode(Line, State),
-            ?assertMatch([{permission, #{id := ~"r"}, _}], Events),
+            ?assertMatch([{permission, #{id := <<_, _/binary>>}, _}], Events),
             ?assertEqual(<<>>, iolist_to_binary(Out))
         end
      || Module <- shikisha_driver:modules()
@@ -69,6 +69,7 @@ asking(shikisha_acp) ->
     end,
     Initialized = Feed(#{id => 1, result => #{protocolVersion => 1}}, Opened),
     Ready = Feed(#{id => 2, result => #{sessionId => ~"s"}}, Initialized),
+    {_, Busy} = shikisha_acp:user(~"go", Ready),
     Line = json:encode(#{
         jsonrpc => ~"2.0",
         id => ~"r",
@@ -81,7 +82,7 @@ asking(shikisha_acp) ->
             ]
         }
     }),
-    {iolist_to_binary(Line), Ready}.
+    {iolist_to_binary(Line), Busy}.
 
 start() ->
     #{cwd => ~"/work", session_id => undefined, model => ~"", mode => undefined, args => []}.

@@ -681,7 +681,10 @@ submit(directory, Text, Ui) ->
 submit({prompt, Dir, Mode}, Text, #{agent := Agent} = Ui) ->
     Opts = #{cwd => Dir, prompt => Text, mode => Mode},
     Given = #{Key => Value || Key := Value <- Opts, Value =/= ~""},
-    {Ui, [{start, maps:merge(Given, #{agent => Other || Other <- [Agent], Other =/= claude})}]};
+    case Agent of
+        claude -> {Ui, [{start, Given}]};
+        _ -> {Ui, [{start, Given#{agent => Agent}}]}
+    end;
 submit({reason, Request}, ~"", #{selected := Id} = Ui) when is_integer(Id) ->
     {Ui, [{deny, Id, Request}]};
 submit({reason, Request}, Text, #{selected := Id} = Ui) when is_integer(Id) ->
