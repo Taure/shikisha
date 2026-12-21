@@ -13,7 +13,8 @@ console is a client that attaches over a unix socket and can detach.
   pending permission requests. Restarts `claude` with `--resume` when it dies.
 - `shikisha_fleet`: registry (id to pid) and admission. Rebuilds itself from
   `shikisha_session_sup` when it restarts.
-- `shikisha_admission`: pure limits check and `/proc/meminfo` reader.
+- `shikisha_admission`: pure limits check, and the free memory from
+  `/proc/meminfo` on Linux and `vm_stat` on macOS.
 - `shikisha_store`: the saved sessions file beside the socket. Encodes,
   decodes and validates entries; the fleet is the only one that writes it and
   resumes what it holds when the daemon starts. `shikisha stop --forget`
@@ -150,6 +151,24 @@ console is a client that attaches over a unix socket and can detach.
 - `shikisha_reload:beams/1` unpacks only the entries it will load, at most
   256 of them and 32 MB, from a file no larger than 64 MB that is not
   world-writable. Keep `bounded_test_` and `shared_build_test` passing.
+
+- Linux and macOS are both supported. Nothing in `src` reads `/proc` or
+  runs a command that only one of them has without a branch on `os:type/0`,
+  and the suites use `kill -0`, not `/proc`, to see a process. The `console`
+  job in CI runs `.github/scripts/console-smoke.sh` on both and the suites on
+  macOS.
+- A program the daemon runs for itself is started with
+  `shikisha_admission:output/2`: by its full path and without a shell, never
+  by its name with `os:cmd/1`, which would find it through PATH and the
+  daemon's directory. The `kill` in `os:cmd/1` is the shell's own. Keep
+  `output_test`, `output_full_path_test`, `output_bounded_test` and
+  `output_hung_test_` passing.
+- The directory of the socket is closed to others and owned by the user the
+  daemon or console runs as: `shikisha_server:guarded/1` checks both, and a
+  new directory is made under another name and renamed, so that it is never
+  seen open. Keep `owned_test` and `never_open_test` passing.
+- On macOS the log is under the home directory whatever `XDG_CACHE_HOME`
+  says. A test or script that starts a daemon sets `HOME` as well.
 
 ## Checks
 

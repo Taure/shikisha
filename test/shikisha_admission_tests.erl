@@ -20,8 +20,88 @@ parse_test() ->
     ?assertEqual(11328, shikisha_admission:parse(Meminfo)),
     ?assertEqual(undefined, shikisha_admission:parse(~"MemTotal: 1 kB\n")).
 
+pages_test() ->
+    Stat =
+        ~"""
+    Mach Virtual Memory Statistics: (page size of 16384 bytes)
+    Pages free:                               10000.
+    Pages active:                            300000.
+    Pages inactive:                          250000.
+    Pages speculative:                         2500.
+    Pages wired down:                        100000.
+    Pages purgeable:                           5000.
+    "Translation faults":                 943383746.
+    File-backed pages:                       200000.
+    Anonymous pages:                         380000.
+    """,
+    ?assertEqual(3359, shikisha_admission:pages(Stat)),
+    ?assertEqual(undefined, shikisha_admission:pages(~"Pages free:   10000.\n")),
+    ?assertEqual(undefined, shikisha_admission:pages(<<>>)).
+
+%% A count too long to be one is not read: no number is built from it.
+pages_bounded_test() ->
+    Long = binary:copy(~"9", 16),
+    Stat = <<
+        "(page size of 16384 bytes)\nPages free: ",
+        Long/binary,
+        ".\nPages purgeable: 1.\nFile-backed pages: 1.\n"
+    >>,
+    ?assertEqual(undefined, shikisha_admission:pages(Stat)),
+    ?assertEqual(undefined, shikisha_admission:parse(<<"MemAvailable: ", Long/binary, " kB\n">>)).
+
+output_test() ->
+    ?assertEqual(~"\n", shikisha_admission:output("/bin/echo", [])),
+    ?assertEqual(~"a b\n", shikisha_admission:output("/bin/echo", ["a", "b"])),
+    ?assertEqual(undefined, shikisha_admission:output("/usr/bin/false", [])),
+    ?assertEqual(undefined, shikisha_admission:output("/no/such/program", [])).
+
+%% A name that is not a full path would be looked for in the directory the
+%% daemon runs in, which is wherever its first console was started.
+output_full_path_test() ->
+    {ok, Here} = file:get_cwd(),
+    Planted = Here ++ "/shikisha-planted",
+    ok = file:write_file(Planted, ~"#!/bin/sh\necho planted\n"),
+    ok = file:change_mode(Planted, 8#700),
+    try
+        ?assertEqual(~"planted\n", shikisha_admission:output(Planted, [])),
+        ?assertEqual(undefined, shikisha_admission:output("shikisha-planted", [])),
+        ?assertEqual(undefined, shikisha_admission:output("./shikisha-planted", []))
+    after
+        file:delete(Planted)
+    end.
+
+%% A program that never stops printing is closed, and leaves nothing behind
+%% in the mailbox of the process that asked, also when that one traps exits.
+output_bounded_test() ->
+    Trapped = process_flag(trap_exit, true),
+    try
+        ?assertEqual(undefined, shikisha_admission:output("/usr/bin/yes", [])),
+        ?assertEqual(~"\n", shikisha_admission:output("/bin/echo", [])),
+        ?assertEqual(
+            none,
+            receive
+                Message -> Message
+            after 100 -> none
+            end
+        )
+    after
+        process_flag(trap_exit, Trapped)
+    end.
+
+%% A program that prints nothing and never ends is killed, not left behind.
+output_hung_test_() ->
+    {timeout, 20, fun() ->
+        Mark = "174" ++ integer_to_list(erlang:unique_integer([positive])),
+        Started = erlang:monotonic_time(millisecond),
+        ?assertEqual(undefined, shikisha_admission:output("/bin/sleep", [Mark])),
+        ?assert(erlang:monotonic_time(millisecond) - Started < 10000),
+        ?assertEqual([], os:cmd("pgrep -f 'sleep " ++ Mark ++ "$'"))
+    end}.
+
+%% Linux and macOS are the systems shikisha runs on, and on both it knows.
 free_mb_test() ->
-    case filelib:is_file("/proc/meminfo") of
-        true -> ?assert(is_integer(shikisha_admission:free_mb()));
-        false -> ?assertEqual(undefined, shikisha_admission:free_mb())
+    case {os:type(), filelib:is_file("/proc/meminfo")} of
+        {{unix, darwin}, _} -> ?assert(is_integer(shikisha_admission:free_mb()));
+        {{unix, linux}, true} -> ?assert(is_integer(shikisha_admission:free_mb()));
+        _ -> ?assertEqual(undefined, shikisha_admission:free_mb())
     end.

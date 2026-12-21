@@ -42,9 +42,61 @@ jobs:
       enable-elp-eqwalize: true
       enable-summary: true
 
-  # Tags and releases a push to main once ci passed.
+  # The shared workflow runs on Linux and has no terminal. This runs the
+  # console in one on both systems, and the suites on macOS, where no person
+  # tries it by hand.
+  console:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            name: Console on Linux
+            suites: false
+          - os: macos-15
+            name: macOS
+            suites: true
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          version-file: .tool-versions
+          version-type: strict
+      - name: Install tmux
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install tmux
+          else
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends tmux
+          fi
+      - name: Versions
+        run: |
+          uname -a
+          erl -noshell -eval 'io:format("OTP ~s~n", [erlang:system_info(otp_release)]), halt().'
+          tmux -V
+      - name: EUnit
+        if: matrix.suites
+        run: rebar3 eunit
+      - name: Common Test
+        if: matrix.suites
+        run: rebar3 ct
+      - name: Console in a terminal
+        run: |
+          rebar3 escriptize
+          .github/scripts/console-smoke.sh
+
+  # Tags and releases a push to main once ci and console passed.
   release:
-    needs: ci
+    needs: [ci, console]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     uses: Taure/erlang-ci/.github/workflows/release.yml@v2.5.1
     permissions:

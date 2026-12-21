@@ -86,6 +86,10 @@ chars(Path) ->
     [Char || Char <- Path, is_integer(Char)].
 
 init([]) ->
+    %% Without a reading the memory limit lets every session through.
+    _ =
+        shikisha_admission:free_mb() =:= undefined andalso
+            ?LOG_WARNING(#{msg => free_memory_unknown}),
     File = file(),
     Known = [adopt(Pid) || Pid <- shikisha_session_sup:pids()],
     Sessions = #{Id => Pid || {Id, Pid, _} <- Known},

@@ -539,7 +539,8 @@ daemon(Config) ->
     Env = [
         {"SHIKISHA_SOCKET", Path},
         {"SHIKISHA_CLAUDE", "escript " ++ config(fake, Config)},
-        {"XDG_CACHE_HOME", Dir}
+        {"XDG_CACHE_HOME", Dir},
+        {"HOME", Dir}
     ],
     Node = fun() ->
         {ok, Peer, _} = peer:start(#{
@@ -953,7 +954,8 @@ peer_daemon(Config) ->
     Env = [
         {"SHIKISHA_SOCKET", Path},
         {"SHIKISHA_CLAUDE", "escript " ++ config(fake, Config)},
-        {"XDG_CACHE_HOME", Dir}
+        {"XDG_CACHE_HOME", Dir},
+        {"HOME", Dir}
     ],
     {ok, Peer, _} = peer:start(#{connection => standard_io, env => Env, args => ["-pa", ebin()]}),
     Down = monitor(process, Peer),
@@ -1094,8 +1096,9 @@ event(Id, Wanted) ->
 exists(Path) ->
     file:read_link_info(Path) =/= {error, enoent}.
 
+%% Not /proc, which macOS does not have.
 alive(OsPid) ->
-    filelib:is_dir("/proc/" ++ integer_to_list(OsPid)).
+    os:cmd("kill -0 " ++ integer_to_list(OsPid) ++ " 2>/dev/null && echo alive") =/= [].
 
 until(Check) ->
     until(Check, 250).
