@@ -157,7 +157,9 @@ console is a client that attaches over a unix socket and can detach.
 - A key acts on a session only where the operator sees that session's log or
   request. The key that closes the help list does nothing else, and in the
   request view only `a`, `d` and `D` reach the session. Keep `help_test` and
-  `view_test` passing.
+  `view_test` passing. The read that brings the console back from the
+  scrollback is that key alone, and what was typed while the log was out is
+  dropped; the console smoke test presses Alt+a there.
 - The request view is of one request, named by its id in the mode. It closes
   when that request is no longer the oldest of the selected session, and a
   key pressed before it closed answers nothing. Keep

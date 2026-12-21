@@ -218,6 +218,46 @@ scroll_test() ->
     ?assertMatch(#{scroll := follow}, Sent).
 
 %% A row is a row of the frame: a line that wraps is scrolled through.
+%% Rows of an oldest line that wraps are never scrolled past the top.
+scroll_wrapped_roof_test() ->
+    Log = [[{[], format("~b ", [Line])}, {[], binary:copy(~"w", 25)}] || Line <- lists:seq(1, 6)],
+    Sessions = [session(1)],
+    Size = {10, 8},
+    Ui = shikisha_screen:seek((ui())#{selected := 1}, view(Sessions, Log), Size),
+    Up = shikisha_screen:seek(type(lists:duplicate(20, line_up), Ui), view(Sessions, Log), Size),
+    ?assertMatch(#{scroll := {at, 0, 0}}, Up),
+    ?assertEqual(
+        [~"1 wwwwwwww", ~"wwwwwwwwww", ~"wwwwwww"],
+        [text(Line) || Line <- body(shikisha_screen:frame(Up, view(Sessions, Log), Size))]
+    ).
+
+%% A key pressed after a resize, before a frame, moves a row of the new width.
+scroll_resized_test() ->
+    Log = [[{[], format("~b ", [Line])}, {[], binary:copy(~"w", 25)}] || Line <- lists:seq(1, 6)],
+    Sessions = [session(1)],
+    Ui = shikisha_screen:seek((ui())#{selected := 1}, view(Sessions, Log), {10, 8}),
+    Wide = shikisha_screen:seek(
+        type([line_down], Ui#{scroll := {at, 2, 2}}), view(Sessions, Log), {40, 8}
+    ),
+    ?assertMatch(#{scroll := {at, 3, 0}}, Wide).
+
+%% A place whose line the session dropped reads from the oldest line kept.
+scroll_trimmed_test() ->
+    Log = [[{[], format("line ~b", [Line])}] || Line <- lists:seq(0, 59)],
+    Ui = (ui())#{selected := 1, scroll := {at, 32, 0}},
+    Dropped = (view([session(1)], lists:nthtail(40, Log)))#{first => 40},
+    Read = shikisha_screen:seek(Ui, Dropped, {30, 14}),
+    ?assertMatch(#{scroll := {at, 48, 0}}, Read),
+    ?assertEqual(~"line 40", text(hd(body(shikisha_screen:frame(Read, Dropped, {30, 14}))))).
+
+%% A session started while another is read leaves that one where it was.
+select_test() ->
+    Ui = (ui())#{selected := 1, scroll := {at, 30, 0}},
+    ?assertMatch(
+        #{selected := 2, scroll := follow, places := #{1 := {at, 30, 0}}},
+        shikisha_screen:select(2, Ui)
+    ).
+
 scroll_wrapped_test() ->
     Log = [[{[], format("~b ", [Line])}, {[], binary:copy(~"w", 25)}] || Line <- lists:seq(1, 6)],
     Sessions = [session(1)],
@@ -702,6 +742,9 @@ view_test() ->
         seek(Down, [Asking], Size)
     ),
     ?assertEqual(Frame(Down), Frame(seek(Down, [Asking], Size))),
+    Last = seek(type([{char, $G}], seek(Down, [Asking], Size), [Asking]), [Asking], Size),
+    ?assertMatch(#{mode := {view, ~"r", 295}}, Last),
+    ?assertMatch(#{mode := {view, ~"r", 0}}, type([{char, $g}], Last, [Asking])),
     ?assertEqual({Ui, [{allow, 7, ~"r"}]}, shikisha_screen:key({char, $a}, Down, [Asking])),
     ?assertEqual({Ui, [{deny, 7, ~"r"}]}, shikisha_screen:key({char, $d}, Down, [Asking])),
     ?assertMatch(
@@ -1154,6 +1197,18 @@ transcript_test() ->
 
 %% Session text reaches the scrollback cleaned as in a frame: no escape,
 %% control or bidi character of its own.
+%% What is copied out of the scrollback carries no invisible text. A joiner
+%% inside an emoji stays.
+transcript_hidden_test() ->
+    Hidden =
+        <<"a", 16#200B/utf8, "b", 16#2060/utf8, "c", 16#FEFF/utf8, "d", 16#E0041/utf8,
+            16#E007F/utf8, "e", 16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8>>,
+    Out = iolist_to_binary(shikisha_screen:transcript(1, 0, [[{[], Hidden}]])),
+    [_Head, Line, _Foot] = binary:split(Out, ~"\r\n", [global]),
+    ?assertEqual(
+        <<"a b c d  e", 16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8, "\e[0m">>, Line
+    ).
+
 transcript_unsafe_test() ->
     Unsafe = <<"a\e]52;c;aGk=", 7, "\e[2Jb\r\n\x{202E}c"/utf8, 16#9B/utf8, "d">>,
     Out = iolist_to_binary(shikisha_screen:transcript(1, 0, [[{[], Unsafe}]])),

@@ -66,6 +66,17 @@ echo "$listed" | grep -q "awaiting_permission" || {
     exit 1
 }
 
+# Out to the scrollback and back with Alt+a: the key that comes back is
+# that and nothing else, so the request still waits.
+$tmux send-keys o
+shows "any key goes back"
+$tmux send-keys -l "$(printf '\033a')"
+shows "a allow"
+"$bin" ls | grep -q "awaiting_permission" || {
+    echo "the key that left the scrollback answered the request"
+    exit 1
+}
+
 $tmux send-keys a
 shows "your turn"
 
