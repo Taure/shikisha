@@ -266,15 +266,30 @@ bytes(Text, Max) ->
 brief(Text) ->
     case binary:split(Text, ~"\n") of
         [Only] -> short(Only);
-        [First, _More] -> iolist_to_binary([string:slice(First, 0, ?SUMMARY_MAX), ~"…"])
+        [First, _More] -> <<(cut(slice(First), 4 * ?SUMMARY_MAX))/binary, "…"/utf8>>
     end.
 
-%% Only the start of the text is walked, however long it is.
+%% A line is cut at ?SUMMARY_MAX characters, and at four times as many bytes:
+%% one character can be built of thousands of code points.
 short(Text) ->
-    Head = iolist_to_binary([string:slice(Text, 0, ?SUMMARY_MAX)]),
-    case byte_size(Head) < byte_size(Text) of
-        true -> <<Head/binary, "…"/utf8>>;
-        false -> Text
+    case cut(slice(Text), 4 * ?SUMMARY_MAX) of
+        Text -> Text;
+        Cut -> <<Cut/binary, "…"/utf8>>
+    end.
+
+slice(Text) ->
+    iolist_to_binary([string:slice(Text, 0, ?SUMMARY_MAX)]).
+
+%% At most `Max` bytes of UTF-8, never a character cut in two, copied out of
+%% whatever larger binary it came from.
+-spec cut(binary(), non_neg_integer()) -> binary().
+cut(Text, Max) when byte_size(Text) =< Max ->
+    binary:copy(Text);
+cut(Text, Max) ->
+    case unicode:characters_to_binary(binary:part(Text, 0, Max)) of
+        {incomplete, Valid, _} -> binary:copy(Valid);
+        {error, Valid, _} -> binary:copy(Valid);
+        Valid -> binary:copy(Valid)
     end.
 
 %% What a call does, in the few words of a line of the log.
