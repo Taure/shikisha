@@ -118,15 +118,14 @@
     ~B"[\x00-\x1f\x7f\x{80}-\x{9f}\x{61c}\x{200e}\x{200f}\x{2028}-\x{202e}\x{2066}-\x{2069}]"
 ).
 %% What shows nothing and would ride along in what is copied: every format
-%% character but ZWJ, fillers, and the variation selectors past the two that
-%% pick text or emoji. Each is left out.
--define(SILENT,
-    ~B"(?!\x{200d})[\p{Cf}\x{2065}\x{34f}\x{115f}\x{1160}\x{17b4}\x{17b5}\x{180b}-\x{180f}\x{3164}\x{fe00}-\x{fe0d}\x{ffa0}\x{e0100}-\x{e01ef}]"
-).
-%% ZWJ and those two selectors where no emoji or keycap is built: after
-%% anything else, and past two in a row. Each is left out.
+%% and default ignorable character but ZWJ and the two selectors that pick
+%% text or emoji. Each is left out.
+-define(SILENT, ~B"(?![\x{200d}\x{fe0e}\x{fe0f}])[\p{Cf}\p{DI}]").
+%% ZWJ and those two selectors where no emoji or keycap is built: after a
+%% digit, # or * unless it starts a keycap, after anything else that is not
+%% an emoji, and past two in a row. Each is left out.
 -define(JOINERS,
-    ~B"(?<![\p{ExtPict}\x{20e3}\x{1f3fb}-\x{1f3ff}0-9#*\x{200d}\x{fe0e}\x{fe0f}])[\x{200d}\x{fe0e}\x{fe0f}]+|(?<=[\x{200d}\x{fe0e}\x{fe0f}]{2})[\x{200d}\x{fe0e}\x{fe0f}]+"
+    ~B"(?<=[0-9#*])(?!\x{fe0f}\x{20e3})[\x{200d}\x{fe0e}\x{fe0f}]+|(?<![\p{ExtPict}\x{1f3fb}-\x{1f3ff}0-9#*\x{200d}\x{fe0e}\x{fe0f}])[\x{200d}\x{fe0e}\x{fe0f}]+|(?<=[\x{200d}\x{fe0e}\x{fe0f}]{2})[\x{200d}\x{fe0e}\x{fe0f}]+"
 ).
 %% What `safe/1` takes out: every control and format character, and the line
 %% and paragraph separators. A frame keeps the format characters that join an
@@ -271,9 +270,11 @@ valid(Bytes) ->
         _ -> <<>>
     end.
 
+%% Only parameter and intermediate bytes go on with a sequence: anything
+%% else ends it, so an Esc in it starts what comes next, such as a paste.
+sequence(<<Byte, Rest/binary>>) when Byte >= 16#20, Byte =< 16#3F -> sequence(Rest);
 sequence(<<Final, Rest/binary>>) when Final >= 16#40, Final =< 16#7E -> Rest;
-sequence(<<_, Rest/binary>>) -> sequence(Rest);
-sequence(<<>>) -> <<>>.
+sequence(Rest) -> Rest.
 
 -spec settle(ui(), [shikisha_session:info()]) -> ui().
 settle(#{selected := Selected, places := Places} = Seen, Sessions) ->
@@ -1229,24 +1230,26 @@ joined([], _Before) ->
     [].
 
 joiners(Text, Before) ->
+    case binary:match(Text, [~"\x{200d}", ~"\x{fe0e}", ~"\x{fe0f}"]) of
+        nomatch -> Text;
+        _ -> judged(Text, Before)
+    end.
+
+judged(Text, Before) ->
     Size = byte_size(Before),
     case
         re:replace(<<Before/binary, Text/binary>>, ?JOINERS, ~"", [
-            global, unicode, {return, binary}
+            global, unicode, {offset, Size}, {return, binary}
         ])
     of
-        <<Before:Size/binary, Kept/binary>> -> Kept;
-        _ -> re:replace(Text, ?JOINERS, ~"", [global, unicode, {return, binary}])
-    end.
-
-%% At least the last two characters of a text.
-last_two(Text) ->
-    Size = byte_size(Text),
-    Tail = lead(binary:part(Text, Size, -min(8, Size))),
-    case string:slice(Tail, most(0, string:length(Tail) - 2)) of
-        <<Two/binary>> -> Two;
+        <<_:Size/binary, Kept/binary>> -> Kept;
         _ -> <<>>
     end.
+
+%% At least the last two characters of a text: a lookbehind of ?JOINERS
+%% reads no further back.
+last_two(Text) ->
+    lead(binary:part(Text, byte_size(Text), -min(8, byte_size(Text)))).
 
 lead(<<2#10:2, _:6, Rest/binary>>) -> lead(Rest);
 lead(Text) -> Text.
