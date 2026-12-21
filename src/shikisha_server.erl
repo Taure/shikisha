@@ -4,7 +4,7 @@
 -include_lib("kernel/include/logger.hrl").
 -include_lib("kernel/include/file.hrl").
 
--export([start_link/1, attach/0, detach/0, shutdown/1, wait/0, wait/1, guarded/1]).
+-export([start_link/1, attach/0, detach/0, shutdown/1, wait/0, wait/1, guarded/1, private/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
 
 -define(IDLE_MS, 30000).
@@ -165,15 +165,30 @@ replace(Path) ->
             {error, Reason}
     end.
 
+%% The directory of the socket, closed to other users. A new one is made
+%% under another name and renamed: a console that finds the directory before
+%% its mode is set refuses it for good.
+-spec private(file:filename_all()) -> ok | {error, term()}.
 private(Dir) ->
+    case guarded(Dir) of
+        {error, enoent} -> made(Dir, unicode:characters_to_binary([Dir, $., os:getpid()]));
+        Known -> Known
+    end.
+
+made(Dir, Hidden) when is_binary(Hidden) ->
+    _ = file:del_dir(Hidden),
     maybe
         ok ?= filelib:ensure_dir(Dir),
-        ok ?= file:make_dir(Dir),
-        file:change_mode(Dir, 8#700)
+        ok ?= file:make_dir(Hidden),
+        ok ?= file:change_mode(Hidden, 8#700),
+        ok ?= file:rename(Hidden, Dir)
     else
-        {error, eexist} -> guarded(Dir);
-        {error, Reason} -> {error, Reason}
-    end.
+        {error, _} ->
+            _ = file:del_dir(Hidden),
+            guarded(Dir)
+    end;
+made(Dir, _Hidden) ->
+    {error, {bad_path, Dir}}.
 
 accept(#{listen := closed} = State) ->
     State#{acceptor := undefined};
