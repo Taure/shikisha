@@ -1132,6 +1132,18 @@ transcript_test() ->
 
 %% Session text reaches the scrollback cleaned as in a frame: no escape,
 %% control or bidi character of its own.
+%% What is copied out of the scrollback carries no invisible text. A joiner
+%% inside an emoji stays.
+transcript_hidden_test() ->
+    Hidden =
+        <<"a", 16#200B/utf8, "b", 16#2060/utf8, "c", 16#FEFF/utf8, "d", 16#E0041/utf8,
+            16#E007F/utf8, "e", 16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8>>,
+    Out = iolist_to_binary(shikisha_screen:transcript(1, 0, [[{[], Hidden}]])),
+    [_Head, Line, _Foot] = binary:split(Out, ~"\r\n", [global]),
+    ?assertEqual(
+        <<"a b c d  e", 16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8, "\e[0m">>, Line
+    ).
+
 transcript_unsafe_test() ->
     Unsafe = <<"a\e]52;c;aGk=", 7, "\e[2Jb\r\n\x{202E}c"/utf8, 16#9B/utf8, "d">>,
     Out = iolist_to_binary(shikisha_screen:transcript(1, 0, [[{[], Unsafe}]])),

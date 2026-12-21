@@ -111,9 +111,10 @@
 
 -export_type([ui/0, scroll/0, kept/0, key/0, action/0, view/0, sgr/0, span/0, line/0]).
 
-%% Control characters, and the bidi controls that can reorder what is shown.
+%% Control characters, the bidi controls that can reorder what is shown, and
+%% the invisible ones that would ride along in what is copied. ZWJ stays.
 -define(UNSAFE,
-    ~B"[\x00-\x1f\x7f\x{80}-\x{9f}\x{61c}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}]"
+    ~B"[\x00-\x1f\x7f\x{80}-\x{9f}\x{61c}\x{200b}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2060}-\x{2064}\x{2066}-\x{2069}\x{feff}\x{e0000}-\x{e007f}]"
 ).
 %% What `safe/1` takes out: every control and format character, and the line
 %% and paragraph separators. A frame keeps the format characters that join an

@@ -6,9 +6,9 @@
 
 -define(ENTER, ~"\e[?1049h\e[?25l\e[?7l\e[?2004h\e[2J").
 -define(LEAVE, ~"\e[?2026l\e[?2004l\e[?7h\e[?25h\e[?1049l").
-%% Out of the alternate screen with wrapping on, so that what is written goes
-%% to the terminal's own scrollback.
--define(OUT, ~"\e[?7h\e[?1049l\r\n").
+%% Out of the alternate screen with wrapping and the cursor on, so that what
+%% is written goes to the terminal's own scrollback.
+-define(OUT, ~"\e[?7h\e[?25h\e[?1049l\r\n").
 -define(BELL, ~"\a").
 %% A terminal that knows synchronized output shows a frame whole or not at all.
 -define(FRAME_START, ~"\e[?2026h").
@@ -51,6 +51,12 @@ handle_info({input, eof}, State) ->
     {stop, normal, State};
 handle_info({'DOWN', _Ref, process, Client, _Reason}, #{client := Client} = State) ->
     {stop, normal, State};
+%% The read that brings the console back from the scrollback is that key and
+%% nothing else, and what was typed before it was seen again answers nothing.
+handle_info({input, Typed}, #{ui := #{mode := transcript} = Ui, unread := Unread} = State) ->
+    {_Keys, Rest} = shikisha_screen:keys(<<Unread/binary, Typed/binary>>),
+    Back = shown(Ui, State#{ui := Ui#{mode := normal}, unread := unfinished(Rest)}),
+    {noreply, render(drained(Back))};
 handle_info({input, Typed}, #{ui := Ui, client := Client, unread := Unread} = State) ->
     {Keys, Rest} = shikisha_screen:keys(<<Unread/binary, Typed/binary>>),
     case press(Keys, Ui, Client) of
@@ -81,6 +87,16 @@ read(Tui) ->
             read(Tui);
         _ ->
             Tui ! {input, eof}
+    end.
+
+drained(State) ->
+    receive
+        {input, eof} = Eof ->
+            self() ! Eof,
+            State;
+        {input, _} ->
+            drained(State)
+    after 0 -> State
     end.
 
 %% A paste that never ends is dropped instead of growing without bound.
