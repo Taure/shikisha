@@ -3,7 +3,8 @@
 # start, a session that asks for permission, allow, list from the shell,
 # detach, stop. The suites cannot do this, they have no terminal.
 #
-# Needs tmux, and `rebar3 escriptize` to have run. Uses a private socket.
+# Needs tmux, and `rebar3 escriptize` to have run. Uses a private socket and a
+# home of its own: on macOS the log is under the home, whatever XDG says.
 set -eu
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -12,6 +13,8 @@ dir=$(mktemp -d /tmp/shikisha-smoke.XXXXXX)
 tmux="tmux -L shikisha-smoke-$$"
 export SHIKISHA_SOCKET="$dir/run/sock"
 export XDG_CACHE_HOME="$dir/cache"
+export HOME="$dir/home"
+mkdir -p "$HOME"
 export SHIKISHA_CLAUDE="escript $root/test/shikisha_SUITE_data/fake_claude"
 
 finish() {
@@ -19,6 +22,8 @@ finish() {
     if [ "$status" -ne 0 ]; then
         echo "--- the screen when it failed"
         $tmux capture-pane -p 2>/dev/null || true
+        echo "--- the log of the daemon"
+        find "$dir" -name shikisha.log -exec cat {} + 2>/dev/null || true
     fi
     $tmux kill-server 2>/dev/null || true
     "$bin" stop --forget >/dev/null 2>&1 || true
@@ -26,6 +31,8 @@ finish() {
     exit "$status"
 }
 trap finish EXIT
+# dash leaves the EXIT trap out when a signal ends the script.
+trap 'exit 130' INT TERM HUP
 
 # Waits until the screen shows the text, for at most twenty seconds.
 shows() {
@@ -40,7 +47,10 @@ shows() {
     done
 }
 
-$tmux new-session -d -x 110 -y 28 "$bin; echo \$? > $dir/status"
+# The pane runs /bin/sh whatever the login shell is, and stays when the
+# console is gone, so that a late failure still has a screen to show.
+SHELL=/bin/sh $tmux new-session -d -x 110 -y 28 "'$bin'; echo \$? > '$dir/status'" \; \
+    set-option -w remain-on-exit on
 shows "0 sessions"
 
 $tmux send-keys n Enter

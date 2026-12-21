@@ -154,8 +154,16 @@ console is a client that attaches over a unix socket and can detach.
 
 - Linux and macOS are both supported. Nothing in `src` reads `/proc` or
   runs a command that only one of them has without a branch on `os:type/0`,
-  and the suites use `kill -0`, not `/proc`, to see a process. The `macos`
-  job in CI runs the suites and `.github/scripts/console-smoke.sh` there.
+  and the suites use `kill -0`, not `/proc`, to see a process. The `console`
+  job in CI runs `.github/scripts/console-smoke.sh` on both and the suites on
+  macOS.
+- A program the daemon runs for itself is started with
+  `shikisha_admission:output/1`: by its full path and without a shell, never
+  by its name with `os:cmd/1`, which would find it through PATH and the
+  daemon's directory. The `kill` of a session is the shell's own. Keep
+  `output_test` and `output_bounded_test` passing.
+- On macOS the log is under the home directory whatever `XDG_CACHE_HOME`
+  says. A test or script that starts a daemon sets `HOME` as well.
 
 ## Checks
 

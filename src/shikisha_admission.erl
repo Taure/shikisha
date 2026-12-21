@@ -1,6 +1,10 @@
 -module(shikisha_admission).
 
--export([check/1, free_mb/0, parse/1, pages/1]).
+-export([check/1, free_mb/0, parse/1, pages/1, output/1]).
+
+-define(VM_STAT, "/usr/bin/vm_stat").
+-define(OUTPUT_MAX, 8192).
+-define(OUTPUT_MS, 2000).
 
 -type load() :: #{
     live := non_neg_integer(),
@@ -21,25 +25,71 @@ check(#{}) ->
     ok.
 
 %% The memory a new process could have: what Linux calls available, and on
-%% macOS the pages that are free or given back when asked for.
+%% macOS the pages that are free, purgeable or backed by a file. An inactive
+%% page of a program is not among them: it is compressed or swapped out
+%% before another program has it.
 -spec free_mb() -> non_neg_integer() | undefined.
 free_mb() ->
     case os:type() of
         {unix, darwin} ->
-            case unicode:characters_to_binary(os:cmd("vm_stat")) of
-                Stat when is_binary(Stat) -> pages(Stat);
-                _ -> undefined
+            case output(?VM_STAT) of
+                undefined -> undefined;
+                Stat -> pages(Stat)
             end;
-        _ ->
+        {unix, linux} ->
             case file:read_file("/proc/meminfo") of
                 {ok, Meminfo} -> parse(Meminfo);
                 {error, _} -> undefined
-            end
+            end;
+        _ ->
+            undefined
+    end.
+
+%% What a program prints. It is started by its full path and without a shell,
+%% so nothing found through PATH or in the daemon's directory runs in its
+%% place, and it is closed when it prints too much or takes too long.
+-spec output(file:filename()) -> binary() | undefined.
+output(Program) ->
+    try open_port({spawn_executable, Program}, [binary, exit_status, in]) of
+        Port -> printed(Port, <<>>, erlang:monotonic_time(millisecond) + ?OUTPUT_MS)
+    catch
+        error:_ -> undefined
+    end.
+
+printed(Port, Printed, _Deadline) when byte_size(Printed) > ?OUTPUT_MAX ->
+    closed(Port);
+printed(Port, Printed, Deadline) ->
+    receive
+        {Port, {data, Data}} -> printed(Port, <<Printed/binary, Data/binary>>, Deadline);
+        {Port, {exit_status, 0}} -> Printed;
+        {Port, {exit_status, _}} -> undefined
+    after left(Deadline) -> closed(Port)
+    end.
+
+-spec left(integer()) -> non_neg_integer().
+left(Deadline) ->
+    case Deadline - erlang:monotonic_time(millisecond) of
+        Ms when Ms > 0 -> Ms;
+        _ -> 0
+    end.
+
+closed(Port) ->
+    try
+        port_close(Port)
+    catch
+        error:badarg -> true
+    end,
+    flushed(Port).
+
+flushed(Port) ->
+    receive
+        {Port, _} -> flushed(Port)
+    after 0 -> undefined
     end.
 
 -spec parse(binary()) -> non_neg_integer() | undefined.
 parse(Meminfo) ->
-    case re:run(Meminfo, ~B"MemAvailable:\s+(\d+) kB", [{capture, all_but_first, binary}]) of
+    case re:run(Meminfo, ~B"MemAvailable:\s+(\d{1,15}) kB", [{capture, all_but_first, binary}]) of
         {match, [Kb]} when is_binary(Kb) -> binary_to_integer(Kb) div 1024;
         _ -> undefined
     end.
@@ -50,17 +100,17 @@ pages(Stat) ->
     Counts = [
         counted(Stat, Pattern)
      || Pattern <- [
-            ~B"page size of (\d+) bytes",
-            ~B"Pages free:\s+(\d+)\.",
-            ~B"Pages inactive:\s+(\d+)\.",
-            ~B"Pages speculative:\s+(\d+)\."
+            ~B"page size of (\d{1,15}) bytes",
+            ~B"Pages free:\s+(\d{1,15})\.",
+            ~B"Pages purgeable:\s+(\d{1,15})\.",
+            ~B"File-backed pages:\s+(\d{1,15})\."
         ]
     ],
     case Counts of
-        [Size, Free, Inactive, Speculative] when
-            is_integer(Size), is_integer(Free), is_integer(Inactive), is_integer(Speculative)
+        [Size, Free, Purgeable, Files] when
+            is_integer(Size), is_integer(Free), is_integer(Purgeable), is_integer(Files)
         ->
-            (Free + Inactive + Speculative) * Size div (1 bsl 20);
+            (Free + Purgeable + Files) * Size div (1 bsl 20);
         _ ->
             undefined
     end.

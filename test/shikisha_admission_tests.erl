@@ -21,23 +21,56 @@ parse_test() ->
     ?assertEqual(undefined, shikisha_admission:parse(~"MemTotal: 1 kB\n")).
 
 pages_test() ->
-    Stat = <<
-        "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
-        "Pages free:                               10000.\n"
-        "Pages active:                            300000.\n"
-        "Pages inactive:                          200000.\n"
-        "Pages speculative:                         5000.\n"
-        "Pages wired down:                        100000.\n"
-    >>,
+    Stat =
+        ~"""
+    Mach Virtual Memory Statistics: (page size of 16384 bytes)
+    Pages free:                               10000.
+    Pages active:                            300000.
+    Pages inactive:                          250000.
+    Pages speculative:                         2500.
+    Pages wired down:                        100000.
+    Pages purgeable:                           5000.
+    "Translation faults":                 943383746.
+    File-backed pages:                       200000.
+    Anonymous pages:                         380000.
+    """,
     ?assertEqual(3359, shikisha_admission:pages(Stat)),
     ?assertEqual(undefined, shikisha_admission:pages(~"Pages free:   10000.\n")),
-    ?assertEqual(undefined, shikisha_admission:pages(~"vm_stat: command not found\n")),
     ?assertEqual(undefined, shikisha_admission:pages(<<>>)).
+
+%% A count too long to be one is not read: no number is built from it.
+pages_bounded_test() ->
+    Long = binary:copy(~"9", 16),
+    Stat = <<
+        "(page size of 16384 bytes)\nPages free: ",
+        Long/binary,
+        ".\nPages purgeable: 1.\nFile-backed pages: 1.\n"
+    >>,
+    ?assertEqual(undefined, shikisha_admission:pages(Stat)),
+    ?assertEqual(undefined, shikisha_admission:parse(<<"MemAvailable: ", Long/binary, " kB\n">>)).
+
+output_test() ->
+    ?assertEqual(~"\n", shikisha_admission:output("/bin/echo")),
+    ?assertEqual(undefined, shikisha_admission:output("/usr/bin/false")),
+    ?assertEqual(undefined, shikisha_admission:output("/no/such/program")),
+    ?assertEqual(undefined, shikisha_admission:output("echo")).
+
+%% A program that never stops printing is closed, and leaves nothing behind
+%% in the mailbox of the process that asked.
+output_bounded_test() ->
+    ?assertEqual(undefined, shikisha_admission:output("/usr/bin/yes")),
+    ?assertEqual(
+        none,
+        receive
+            Message -> Message
+        after 0 -> none
+        end
+    ).
 
 %% Linux and macOS are the systems shikisha runs on, and on both it knows.
 free_mb_test() ->
     case {os:type(), filelib:is_file("/proc/meminfo")} of
         {{unix, darwin}, _} -> ?assert(is_integer(shikisha_admission:free_mb()));
-        {_, true} -> ?assert(is_integer(shikisha_admission:free_mb()));
-        {_, false} -> ?assertEqual(undefined, shikisha_admission:free_mb())
+        {{unix, linux}, true} -> ?assert(is_integer(shikisha_admission:free_mb()));
+        _ -> ?assertEqual(undefined, shikisha_admission:free_mb())
     end.

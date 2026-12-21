@@ -539,7 +539,8 @@ daemon(Config) ->
     Env = [
         {"SHIKISHA_SOCKET", Path},
         {"SHIKISHA_CLAUDE", "escript " ++ config(fake, Config)},
-        {"XDG_CACHE_HOME", Dir}
+        {"XDG_CACHE_HOME", Dir},
+        {"HOME", Dir}
     ],
     Node = fun() ->
         {ok, Peer, _} = peer:start(#{
@@ -953,7 +954,8 @@ peer_daemon(Config) ->
     Env = [
         {"SHIKISHA_SOCKET", Path},
         {"SHIKISHA_CLAUDE", "escript " ++ config(fake, Config)},
-        {"XDG_CACHE_HOME", Dir}
+        {"XDG_CACHE_HOME", Dir},
+        {"HOME", Dir}
     ],
     {ok, Peer, _} = peer:start(#{connection => standard_io, env => Env, args => ["-pa", ebin()]}),
     Down = monitor(process, Peer),
