@@ -1,8 +1,8 @@
 -module(shikisha_tui).
 -behaviour(gen_server).
 
--export([run/1]).
--export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
+-export([run/1, dropped/2]).
+-export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
 -define(ENTER, ~"\e[?1049h\e[?25l\e[?7l\e[?2004h\e[2J").
 -define(LEAVE, ~"\e[?2026l\e[?2004l\e[?7h\e[?25h\e[?1049l").
@@ -47,16 +47,23 @@ handle_call(_Request, _From, State) ->
 handle_cast(_Request, State) ->
     {noreply, State}.
 
+%% A console that ends while the log is out goes back to its own screen
+%% first, so that leaving it shows the shell where it was.
+terminate(_Reason, #{ui := #{mode := transcript}}) ->
+    io:put_chars(?ENTER);
+terminate(_Reason, _State) ->
+    ok.
+
 handle_info({input, eof}, State) ->
     {stop, normal, State};
 handle_info({'DOWN', _Ref, process, Client, _Reason}, #{client := Client} = State) ->
     {stop, normal, State};
 %% The read that brings the console back from the scrollback is that key and
-%% nothing else, and what was typed before it was seen again answers nothing.
+%% nothing else, and what was typed before the frame was seen again answers
+%% nothing.
 handle_info({input, Typed}, #{ui := #{mode := transcript} = Ui, unread := Unread} = State) ->
-    {_Keys, Rest} = shikisha_screen:keys(<<Unread/binary, Typed/binary>>),
-    Back = shown(Ui, State#{ui := Ui#{mode := normal}, unread := unfinished(Rest)}),
-    {noreply, render(drained(Back))};
+    Back = shown(Ui, State#{ui := Ui#{mode := normal}, unread := dropped(Unread, Typed)}),
+    {noreply, drained(render(Back))};
 handle_info({input, Typed}, #{ui := Ui, client := Client, unread := Unread} = State) ->
     {Keys, Rest} = shikisha_screen:keys(<<Unread/binary, Typed/binary>>),
     case press(Keys, Ui, Client) of
@@ -89,15 +96,23 @@ read(Tui) ->
             Tui ! {input, eof}
     end.
 
-drained(State) ->
+drained(#{unread := Unread} = State) ->
     receive
         {input, eof} = Eof ->
             self() ! Eof,
             State;
-        {input, _} ->
-            drained(State)
+        {input, Typed} ->
+            drained(State#{unread := dropped(Unread, Typed)})
     after 0 -> State
     end.
+
+%% What is left of input that is read and dropped: the start of a key, or of
+%% a paste, that has not ended yet. A paste is followed to its end, so that
+%% neither what it holds nor the keys after it are read wrong.
+-spec dropped(binary(), binary()) -> binary().
+dropped(Unread, Typed) ->
+    {_Keys, Rest} = shikisha_screen:keys(<<Unread/binary, Typed/binary>>),
+    unfinished(Rest).
 
 %% A paste that never ends is dropped instead of growing without bound.
 unfinished(Rest) when byte_size(Rest) > ?PASTE_MAX -> <<>>;
@@ -126,11 +141,17 @@ act([], Ui, _Client) ->
 
 %% `o` leaves the alternate screen and writes the log there; the next key comes
 %% back to it.
-shown(#{mode := transcript}, #{ui := #{mode := transcript}} = State) ->
-    State;
-shown(_Before, #{ui := #{mode := transcript, selected := Id}, kept := {Id, First, Lines}} = State) ->
-    ok = io:put_chars([?OUT, shikisha_screen:transcript(Id, First, Lines)]),
-    State;
+shown(
+    _Before,
+    #{ui := #{mode := transcript, selected := Id} = Ui, client := Client, kept := Kept} = State
+) ->
+    case log(Client, Id, Kept) of
+        {Id, First, Lines} = Log ->
+            ok = io:put_chars([?OUT, shikisha_screen:transcript(Id, First, Lines)]),
+            State#{kept := Log};
+        Log ->
+            State#{ui := Ui#{mode := normal}, kept := Log}
+    end;
 shown(_Before, #{ui := #{mode := transcript} = Ui} = State) ->
     State#{ui := Ui#{mode := normal}};
 shown(#{mode := transcript}, State) ->

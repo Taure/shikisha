@@ -77,6 +77,18 @@ shows "a allow"
     exit 1
 }
 
+# A long paste while the log is out comes in many reads and is dropped
+# whole: the console still answers keys after it.
+$tmux send-keys o
+shows "any key goes back"
+printf '%04000d' 0 > "$dir/paste"
+$tmux load-buffer "$dir/paste" \; paste-buffer -p
+shows "a allow"
+$tmux send-keys '?'
+shows "any key closes this"
+$tmux send-keys Escape
+shows "a allow"
+
 $tmux send-keys a
 shows "your turn"
 

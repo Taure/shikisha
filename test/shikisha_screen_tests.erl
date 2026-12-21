@@ -1123,26 +1123,36 @@ transcript_test() ->
     ?assertEqual(~"\e[2m── shikisha · session 3 · lines 15001 to 15004 ──\e[0m", Head),
     ?assertEqual(~"\e[1m\e[36m> \e[0m\e[1mhi\e[0m", Prompt),
     ?assertEqual(~"", Empty),
-    %% A line is cut where a frame cuts it, and left for the terminal to wrap.
-    ?assertEqual(<<"wide ", (binary:copy(~"x", 1995))/binary, "\e[0m">>, Wide),
+    %% A line is written whole, for the terminal to wrap.
+    ?assertEqual(<<"wide ", (binary:copy(~"x", 2500))/binary, "\e[0m">>, Wide),
     ?assertEqual(~"a\e[0m\e[7m[40 blanks]\e[0mb\e[0m", Blanks),
     ?assertEqual(
         ~"\e[2m── end of session 3 · any key goes back to the console ──\e[0m", Foot
+    ),
+    ?assertMatch(
+        [~"\e[2m── shikisha · session 3 · no lines kept ──\e[0m", _],
+        binary:split(iolist_to_binary(shikisha_screen:transcript(3, 5, [])), ~"\r\n", [global])
+    ).
+
+%% What is copied out of the scrollback carries no invisible text: it is left
+%% out, and a line separator is a blank. A joiner inside an emoji stays, and
+%% so does the selector that asks for its emoji style.
+transcript_hidden_test() ->
+    Hidden =
+        <<"a", 16#200B/utf8, "b", 16#2060/utf8, "c", 16#FEFF/utf8, "d", 16#E0041/utf8,
+            16#E007F/utf8, "e", 16#AD/utf8, "f", 16#FE01/utf8, 16#E0100/utf8, "g", 16#2028/utf8,
+            "h", 16#3164/utf8, 16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8, 16#2764/utf8,
+            16#FE0F/utf8>>,
+    Out = iolist_to_binary(shikisha_screen:transcript(1, 0, [[{[], Hidden}]])),
+    [_Head, Line, _Foot] = binary:split(Out, ~"\r\n", [global]),
+    ?assertEqual(
+        <<"abcdefg h", 16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8, 16#2764/utf8, 16#FE0F/utf8,
+            "\e[0m">>,
+        Line
     ).
 
 %% Session text reaches the scrollback cleaned as in a frame: no escape,
 %% control or bidi character of its own.
-%% What is copied out of the scrollback carries no invisible text. A joiner
-%% inside an emoji stays.
-transcript_hidden_test() ->
-    Hidden =
-        <<"a", 16#200B/utf8, "b", 16#2060/utf8, "c", 16#FEFF/utf8, "d", 16#E0041/utf8,
-            16#E007F/utf8, "e", 16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8>>,
-    Out = iolist_to_binary(shikisha_screen:transcript(1, 0, [[{[], Hidden}]])),
-    [_Head, Line, _Foot] = binary:split(Out, ~"\r\n", [global]),
-    ?assertEqual(
-        <<"a b c d  e", 16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8, "\e[0m">>, Line
-    ).
 
 transcript_unsafe_test() ->
     Unsafe = <<"a\e]52;c;aGk=", 7, "\e[2Jb\r\n\x{202E}c"/utf8, 16#9B/utf8, "d">>,
