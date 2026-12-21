@@ -180,8 +180,12 @@ console is a client that attaches over a unix socket and can detach.
   `{detail, Line}` (`shikisha_screen:entry()`). A driver gives what a tool
   returned as detail through `shikisha_proto:gave/2`, which bounds it; the
   console hides detail until `t`. `{log, Id}` answers the lines without
-  detail and without marks, as a script reads them. Keep `details_test`,
-  `prompt_hop_test`, `gave_test` and `details` passing.
+  detail and without marks, as a script reads them. Every line of what the
+  operator sent is marked `prompt`; the console draws those on a band
+  (`shade`, only ever added in `shikisha_screen`, never kept in a log), and
+  `{`/`}` stop once for the lines of one prompt. Keep `details_test`,
+  `prompt_hop_test`, `prompt_lines_hop_test`, `band_test`, `gave_test` and
+  `details` passing.
 - The log is read at a line, by the number it got when the session wrote it,
   never at a count of rows from the end: what arrives or is dropped does not
   move what the operator reads. The console asks for the lines after the ones

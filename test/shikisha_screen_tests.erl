@@ -1178,6 +1178,13 @@ fits(Text, Cols) ->
 text(Line) ->
     iolist_to_binary([Text || {_, Text} <- Line]).
 
+shaded(Style) ->
+    is_list(Style) andalso lists:member(shade, Style).
+
+%% A row of a prompt is padded to the edge of the frame.
+trimmed(Line) ->
+    string:trim(text(Line), trailing, " ").
+
 view(Sessions, Log) ->
     #{sessions => Sessions, log => Log, free_mb => 2048, now => 100}.
 
@@ -1357,7 +1364,7 @@ details_test() ->
     Size = {30, 12},
     Seek = fun(Ui) -> shikisha_screen:seek(Ui, view(Sessions, Log), Size) end,
     Shown = fun(Ui) ->
-        [text(Line) || Line <- body(shikisha_screen:frame(Ui, view(Sessions, Log), Size))]
+        [trimmed(Line) || Line <- body(shikisha_screen:frame(Ui, view(Sessions, Log), Size))]
     end,
     Ui = Seek((ui())#{selected := 1}),
     ?assertMatch(#{height := 7, details := false}, Ui),
@@ -1435,7 +1442,7 @@ prompt_hop_test() ->
     Sessions = [session(1)],
     Size = {30, 12},
     Seek = fun(Ui) -> shikisha_screen:seek(Ui, view(Sessions, Log), Size) end,
-    Top = fun(Ui) -> text(hd(body(shikisha_screen:frame(Ui, view(Sessions, Log), Size)))) end,
+    Top = fun(Ui) -> trimmed(hd(body(shikisha_screen:frame(Ui, view(Sessions, Log), Size)))) end,
     Ui = Seek((ui())#{selected := 1}),
     Back = Seek(type([{char, ${}], Ui)),
     ?assertEqual(~"> ask 4", Top(Back)),
@@ -1449,6 +1456,48 @@ prompt_hop_test() ->
     ?assertEqual(~"> ask 1", Top(First)),
     ?assertEqual(~"> ask 1", Top(Seek(type([{char, ${}], First)))),
     ?assertMatch(#{scroll := follow}, Seek(type(lists:duplicate(3, {char, $}}), Again))).
+
+%% What the operator wrote is drawn on a band to the edge of the frame,
+%% every row of it, and what the agent wrote is not.
+band_test() ->
+    Prompt = fun(Text) -> {prompt, [{[bold, cyan], ~"> "}, {[bold], Text}]} end,
+    Log = [Prompt(~"first line"), Prompt(~"second line"), [{[], ~"an answer"}]],
+    Sessions = [session(1)],
+    Size = {30, 12},
+    Ui = shikisha_screen:seek((ui())#{selected := 1}, view(Sessions, Log), Size),
+    Body = body(shikisha_screen:frame(Ui, view(Sessions, Log), Size)),
+    [First, Second, Answer] = [Row || Row <- Body, text(Row) =/= <<>>],
+    _ = [
+        begin
+            ?assertEqual(30, shikisha_width:width(text(Row))),
+            ?assertEqual([], [Span || {Style, _} = Span <- Row, not shaded(Style)])
+        end
+     || Row <- [First, Second]
+    ],
+    ?assertMatch([{[shade, bold, cyan], ~"> "} | _], First),
+    ?assertEqual([{[], ~"an answer"}], Answer),
+    Painted = iolist_to_binary(shikisha_screen:paint([First])),
+    ?assertNotEqual(nomatch, binary:match(Painted, ~"\e[48;5;236m")).
+
+%% The lines of one prompt are one stop for { and }.
+prompt_lines_hop_test() ->
+    Log = lists:append([
+        [
+            {prompt, [{[], format("> ask ~b", [N])}]},
+            {prompt, [{[], format("> more ~b", [N])}]}
+            | [[{[], format("say ~b", [N])}] || _ <- lists:seq(1, 6)]
+        ]
+     || N <- lists:seq(1, 4)
+    ]),
+    Sessions = [session(1)],
+    Size = {30, 12},
+    Seek = fun(Ui) -> shikisha_screen:seek(Ui, view(Sessions, Log), Size) end,
+    Top = fun(Ui) -> trimmed(hd(body(shikisha_screen:frame(Ui, view(Sessions, Log), Size)))) end,
+    Ui = Seek((ui())#{selected := 1}),
+    ?assertEqual(~"> more 4", Top(Ui)),
+    Back = Seek(type([{char, ${}, {char, ${}], Ui)),
+    ?assertEqual(~"> ask 3", Top(Back)),
+    ?assertEqual(~"> ask 4", Top(Seek(type([{char, $}}], Back)))).
 
 %% A hop not made yet is dropped by g, G and a session chosen.
 hop_dropped_test() ->

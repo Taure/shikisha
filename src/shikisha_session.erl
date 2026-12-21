@@ -486,8 +486,7 @@ prompt(Text, #{title := Title, driver := Driver, dstate := DState} = Data) ->
             ~"" -> Sent#{title := First};
             _ -> Sent
         end,
-    [Head | Tail] = [[{[bold, cyan], ~"> "}, {[bold], Line}] || Line <- Lines],
-    add([{prompt, Head} | Tail], Titled).
+    add([{prompt, [{[bold, cyan], ~"> "}, {[bold], Line}]} || Line <- Lines], Titled).
 
 plain({prompt, Line}) -> [Line];
 plain({detail, _Line}) -> [];
