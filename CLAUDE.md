@@ -32,7 +32,7 @@ console is a client that attaches over a unix socket and can detach.
 - `shikisha_screen`: pure. Key parsing, the key-to-action reducer and the
   frame as a list of lines, each a list of `{Styles, Text}` spans. `seek/3`
   runs before each frame and settles what needs the log and the size: where
-  a search stands, how far a request view can scroll.
+  a search stands, where the log is read, how far a request view can scroll.
 - `shikisha_width`: pure. Terminal columns of text, and cutting, padding and
   tailing by columns. Every width in `shikisha_screen` goes through it. It
   counts too many columns for a cluster before it counts too few.
@@ -118,6 +118,10 @@ console is a client that attaches over a unix socket and can detach.
   loses its end unseen. A width from `shikisha_width` may be too large, never
   too small, and the request view says where it ends and writes long runs of
   blanks out. Keep `view_blanks_test` and `view_wide_cluster_test_` passing.
+- The log is read at a line, by the number it got when the session wrote it,
+  never at a count of rows from the end: what arrives or is dropped does not
+  move what the operator reads. The console asks for the lines after the ones
+  it has (`{log, Id, Since}`). Keep `scroll_test` and `numbered` passing.
 - What is typed in a search is text, never a pattern: `pattern/1` in
   `shikisha_screen` escapes it before it is compiled.
 - Console and daemon are two BEAMs. Anything the console shows comes from a
