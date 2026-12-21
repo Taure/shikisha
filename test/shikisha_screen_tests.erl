@@ -1158,6 +1158,15 @@ transcript_hidden_test() ->
             16#FE0F/utf8>>,
     Out = iolist_to_binary(shikisha_screen:transcript(1, 0, [[{[], Hidden}]])),
     [_Head, Line, _Foot] = binary:split(Out, ~"\r\n", [global]),
+    %% Runs of joiners and selectors carry nothing either, and a keycap stays.
+    Runs =
+        <<"x", 16#200C/utf8, 16#2066/utf8, "y",
+            (binary:copy(<<16#FE0F/utf8, 16#200D/utf8>>, 40))/binary, "1", 16#FE0F/utf8,
+            16#20E3/utf8>>,
+    [_, Kept, _] = binary:split(
+        iolist_to_binary(shikisha_screen:transcript(1, 0, [[{[], Runs}]])), ~"\r\n", [global]
+    ),
+    ?assertEqual(<<"x y1", 16#FE0F/utf8, 16#20E3/utf8, "\e[0m">>, Kept),
     ?assertEqual(
         <<"abcdefg h", 16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8, 16#2764/utf8, 16#FE0F/utf8,
             "\e[0m">>,

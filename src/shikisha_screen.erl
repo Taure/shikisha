@@ -116,11 +116,13 @@
 -define(UNSAFE,
     ~B"[\x00-\x1f\x7f\x{80}-\x{9f}\x{61c}\x{200e}\x{200f}\x{2028}-\x{202e}\x{2066}-\x{2069}]"
 ).
-%% What shows nothing and would ride along in what is copied: zero-width
-%% spaces and joiners other than ZWJ, fillers, tags and the variation
-%% selectors past the two that pick text or emoji. Each is left out.
+%% What shows nothing and would ride along in what is copied: every format
+%% character but ZWJ, fillers, and the variation selectors past the two that
+%% pick text or emoji. ZWJ and those two go too after plain ASCII other than
+%% a digit, `#` or `*`, which they turn into a keycap, and in runs of more
+%% than two. Each is left out.
 -define(INVISIBLE,
-    ~B"[\x{ad}\x{34f}\x{115f}\x{180e}\x{200b}\x{2060}-\x{2064}\x{3164}\x{fe00}-\x{fe0d}\x{feff}\x{ffa0}\x{fff9}-\x{fffb}\x{e0000}-\x{e007f}\x{e0100}-\x{e01ef}]"
+    ~B"(?!\x{200d})[\p{Cf}\x{2065}\x{34f}\x{115f}\x{1160}\x{17b4}\x{17b5}\x{180b}-\x{180f}\x{3164}\x{fe00}-\x{fe0d}\x{ffa0}\x{e0100}-\x{e01ef}]|(?<=[\x{0}-\x{22}\x{24}-\x{29}\x{2b}-\x{2f}\x{3a}-\x{7f}])[\x{200d}\x{fe0e}\x{fe0f}]+|(?<=[\x{200d}\x{fe0e}\x{fe0f}]{2})[\x{200d}\x{fe0e}\x{fe0f}]+"
 ).
 %% What `safe/1` takes out: every control and format character, and the line
 %% and paragraph separators. A frame keeps the format characters that join an
@@ -1170,8 +1172,8 @@ clean(Line) ->
     [{Style, plain(Text)} || {Style, Text} <- Line, Text =/= <<>>].
 
 plain(Text) ->
-    Seen = re:replace(Text, ?INVISIBLE, ~"", [global, unicode, {return, binary}]),
-    re:replace(Seen, ?UNSAFE, ~" ", [global, unicode, {return, binary}]).
+    Blank = re:replace(Text, ?UNSAFE, ~" ", [global, unicode, {return, binary}]),
+    re:replace(Blank, ?INVISIBLE, ~"", [global, unicode, {return, binary}]).
 
 text(Line) ->
     iolist_to_binary([Text || {_, Text} <- Line]).

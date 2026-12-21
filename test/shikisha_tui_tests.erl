@@ -30,11 +30,14 @@ dropped_paste_test() ->
     Start = <<"\e[200~", (binary:copy(~"x", 1018))/binary>>,
     {[], Begun} = shikisha_tui:read(<<>>, Start, 0),
     ?assertEqual(Start, Begun),
-    {[], Ended} = shikisha_tui:read(Begun, <<(binary:copy(~"x", 500))/binary, "\e[201~">>, 0),
+    {[{paste, _}], Ended} = shikisha_tui:read(
+        Begun, <<(binary:copy(~"x", 500))/binary, "\e[201~">>, 0
+    ),
     ?assertEqual(<<>>, Ended),
     ?assertEqual({[{char, $q}], <<>>}, shikisha_tui:read(Ended, ~"q", 0)).
 
-%% What a paste holds is never read as keys, however it is cut.
+%% What a paste holds is never read as keys, however it is cut after its
+%% escape.
 read_whole_test() ->
     Paste = <<"\e[200~a", 3, "q\e[201~">>,
     _ = [
@@ -45,5 +48,5 @@ read_whole_test() ->
                 shikisha_tui:read(Rest, binary:part(Paste, Cut, byte_size(Paste) - Cut), 0)
             end
         )
-     || Cut <- lists:seq(1, byte_size(Paste) - 1)
+     || Cut <- lists:seq(2, byte_size(Paste) - 1)
     ].

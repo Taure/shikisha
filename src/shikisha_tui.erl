@@ -167,10 +167,11 @@ shown(
             ok = io:put_chars([?OUT, shikisha_screen:transcript(Id, First, Lines)]),
             State#{kept := Log};
         Log ->
-            State#{ui := Ui#{mode := normal}, kept := Log}
+            State#{
+                ui := Ui#{mode := normal, note := ~"the log of this session could not be read"},
+                kept := Log
+            }
     end;
-shown(_Before, #{ui := #{mode := transcript} = Ui} = State) ->
-    State#{ui := Ui#{mode := normal}};
 shown(#{mode := transcript}, State) ->
     ok = io:put_chars(?ENTER),
     State;
