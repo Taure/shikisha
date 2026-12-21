@@ -107,3 +107,43 @@ read_esc_test() ->
     ?assertMatch(#{held := none}, shikisha_tui:held(#{unread => Quiet, held => none})),
     {[], Late} = shikisha_tui:read(Pressed, ~"[", 2900),
     ?assertEqual({[{paste, ~"ad"}], <<>>}, shikisha_tui:read(Late, ~"200~ad\e[201~", 3100)).
+
+%% The start of a paste that stops short, as after Alt+[, waits only as long
+%% as an Esc: then it is an Esc, what came after it is keys, and the next key
+%% is a key, not the end of a sequence. The rest of a paste start is still a
+%% paste in the gap.
+read_held_start_test() ->
+    _ = [
+        ?assertMatch(
+            #{held := Ref} when is_reference(Ref),
+            shikisha_tui:held(#{unread => Start, held => none})
+        )
+     || Start <- [~"\e[", ~"\e[2", ~"\e[20", ~"\e[200"]
+    ],
+    {[], Alt} = shikisha_tui:read(<<>>, ~"\e[", 0),
+    {[esc], Fired} = shikisha_tui:fired(Alt, 1000),
+    ?assertEqual({esc, 1000, ~"[", true}, Fired),
+    ?assertMatch(
+        #{held := Ref} when is_reference(Ref), shikisha_tui:held(#{unread => Fired, held => none})
+    ),
+    ?assertEqual({[{char, $[}, {char, $j}], <<>>}, shikisha_tui:read(Fired, ~"j", 1100)),
+    ?assertEqual({[{char, $[}], <<>>}, shikisha_tui:fired(Fired, 3100)),
+    ?assertEqual({[{paste, ~"ad"}], <<>>}, shikisha_tui:read(Fired, ~"200~ad\e[201~", 1100)),
+    {[], Most} = shikisha_tui:read(<<>>, ~"\e[200", 0),
+    {[esc], Short} = shikisha_tui:fired(Most, 1000),
+    ?assertEqual({[{paste, ~"ad"}], <<>>}, shikisha_tui:read(Short, ~"~ad\e[201~", 1100)).
+
+%% A paste whose end does not come keeps the console deaf only until a gap:
+%% then it is dropped, what still comes of it is skipped, and after another
+%% gap a key is a key.
+read_unfinished_paste_test() ->
+    {[], Open} = shikisha_tui:read(<<>>, ~"\e[200~abc", 0),
+    ?assertMatch(
+        #{held := Ref} when is_reference(Ref), shikisha_tui:held(#{unread => Open, held => none})
+    ),
+    {[], Skip} = shikisha_tui:fired(Open, 2000),
+    ?assertMatch({skip, _, 2000}, Skip),
+    ?assertMatch(#{held := none}, shikisha_tui:held(#{unread => Skip, held => none})),
+    ?assertMatch({[], {skip, _, 3000}}, shikisha_tui:read(Skip, ~"a q", 3000)),
+    ?assertEqual({[{char, $q}], <<>>}, shikisha_tui:read(Skip, ~"de\e[201~q", 3000)),
+    ?assertEqual({[{char, $q}], <<>>}, shikisha_tui:read(Skip, ~"q", 4500)).
