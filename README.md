@@ -82,12 +82,14 @@ The log stays where you scrolled it. New lines arrive below without moving
 what you read, the rule above the log says how many newer lines there are,
 and `G` or `end` goes back to the newest and follows it. Each session is read
 where you left it, and writing a message follows its answer. A session keeps
-its last 10,000 to 20,000 lines; the console fetches only the lines it does
-not have yet.
+its last 10,000 to 20,000 lines as they show with the details hidden, and at
+most 4 to 8 MB of text; the console fetches only the lines it does not have
+yet.
 
 What a tool call gave back is one line under the call. The rest of it, up to
 200 lines, is kept and shown under that line when you press `t`; `t` again
-hides it. Showing or hiding it does not move the line you read. `{` and `}`
+hides it. Showing or hiding it does not move the line you read. A search
+looks in it too, and shows it to go to a match there. `{` and `}`
 put the prompt before or after the one at the top of the screen at the top,
 so a long session is read turn by turn. This works the same for every agent.
 

@@ -130,7 +130,7 @@ gave_test() ->
     ?assertEqual(201, length(Gave)),
     ?assertEqual({detail, [{[dim], ~"    … 50 more lines"}]}, lists:last(Gave)),
     ?assertEqual(
-        {detail, [{[dim], ~"    … 1 more lines"}]},
+        {detail, [{[dim], ~"    … 1 more line"}]},
         lists:last(
             shikisha_proto:gave(
                 iolist_to_binary([[integer_to_binary(N), ~"\n"] || N <- lists:seq(1, 201)]), [dim]
@@ -312,6 +312,37 @@ full_test() ->
     ?assertEqual(507, length(Lines)),
     ?assertEqual([], shikisha_proto:full(#{})),
     ?assertEqual([[{[], ~"n: 1"}]], shikisha_proto:full(#{~"n" => 1, n => 2})).
+
+%% A field of one long line shows its first pieces, copied out of it, and
+%% counts the rest without cutting it up.
+detail_long_line_test() ->
+    Line = iolist_to_binary(
+        json:encode(#{
+            type => control_request,
+            request_id => ~"r1",
+            request => #{
+                subtype => can_use_tool,
+                tool_name => ~"Write",
+                input => #{file_path => ~"/tmp/a", content => binary:copy(~"x", 1000 * 1000)}
+            }
+        })
+    ),
+    {permission, _, Detail} = shikisha_proto:decode(Line),
+    ?assertEqual(201, length(Detail)),
+    ?assertEqual([{[bold, red], ~"  │ … 801 more lines not shown"}], lists:last(Detail)),
+    Texts = [Text || Spans <- Detail, {_, Text} <- Spans],
+    ?assert(lists:max([binary:referenced_byte_size(Text) || Text <- Texts]) < 4096).
+
+%% Past a megabyte, what a tool gave back is cut and says so, and the lines
+%% past the ones kept are counted.
+gave_big_test() ->
+    Big = iolist_to_binary([[binary:copy(~"y", 99), ~"\n"] || _ <- lists:seq(1, 20000)]),
+    Gave = shikisha_proto:gave(Big, [dim]),
+    ?assertEqual(202, length(Gave)),
+    ?assertEqual(
+        {detail, [{[dim], <<"    … the rest past 1 MB was not kept"/utf8>>}]}, lists:last(Gave)
+    ),
+    ?assertEqual({detail, [{[dim], ~"    … 10286 more lines"}]}, lists:nth(201, Gave)).
 
 detail_cap_test() ->
     <<"\n", Content/binary>> = iolist_to_binary([

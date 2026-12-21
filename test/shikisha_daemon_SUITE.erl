@@ -8,6 +8,7 @@
     attach/1,
     numbered/1,
     weighed/1,
+    detailed/1,
     details/1,
     events/1,
     detach_keeps_sessions/1,
@@ -54,6 +55,7 @@ all() ->
         attach,
         numbered,
         weighed,
+        detailed,
         details,
         events,
         detach_keeps_sessions,
@@ -163,6 +165,16 @@ numbered(Config) ->
         #{first => 15001, from => 25001, lines => [[{[green], ~"✓ done"}]]},
         call(Client, {log, Id, 25001})
     ),
+    ok = call(Client, {close, Id}).
+
+%% What tools gave back does not count against the lines a log keeps: they
+%% are counted as they show with the details hidden.
+detailed(Config) ->
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    {ok, Id} = call(Client, {start, #{cwd => dir(Config), prompt => ~"chatty"}}),
+    _ = state(Client, Id, idle),
+    #{first := 0, lines := Lines} = call(Client, {log, Id, 0}),
+    ?assert(length(Lines) > 20000),
     ok = call(Client, {close, Id}).
 
 %% Long lines are dropped by their weight as well as by their number.

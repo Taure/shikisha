@@ -255,12 +255,11 @@ streamed_test() ->
         {detail, [{[dim], ~"    b"}]},
         {detail, [{[dim], ~"    c"}]}
     ],
-    Fed = fun(Updates) ->
-        lists:foldl(
-            fun(Update, {_, _, State}) -> feed(update(Update), State) end, {[], [], Told}, Updates
-        )
-    end,
+    Fed = fun(Updates) -> fed(Updates, {[], [], Told}) end,
     ?assertMatch({[{log, Whole}], [], _}, Fed([Out(~"a\n"), Out(~"b\n"), Out(~"c\n"), Done])),
+    %% The last piece, sent with the end, does not stand for the whole.
+    Last = Done#{content => [#{type => content, content => text(~"c")}]},
+    ?assertMatch({[{log, Whole}], [], _}, Fed([Out(~"a\n"), Out(~"b\n"), Last])),
     ?assertMatch(
         {[{log, Whole}], [], _}, Fed([Out(~"a\n"), Out(~"a\nb\n"), Out(~"a\nb\nc"), Done])
     ),
@@ -290,14 +289,7 @@ full_tools_test() ->
         }
     end,
     Ids = [integer_to_binary(N) || N <- lists:seq(1, 256)],
-    Full = lists:foldl(
-        fun(Id, State) ->
-            {_, [], Next} = feed(update(Call(Id)), State),
-            Next
-        end,
-        busy(),
-        Ids
-    ),
+    {_, [], Full} = fed([Call(Id) || Id <- Ids], {[], [], busy()}),
     Going = #{sessionUpdate => tool_call_update, toolCallId => ~"1", status => in_progress},
     {[], [], Still} = feed(update(Going), Full),
     Done = #{
@@ -878,3 +870,8 @@ options() ->
 
 option(Id, Kind) ->
     #{optionId => Id, name => Id, kind => Kind}.
+
+fed([Update | Updates], {_, _, State}) ->
+    fed(Updates, feed(update(Update), State));
+fed([], Step) ->
+    Step.

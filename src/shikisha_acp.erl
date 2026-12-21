@@ -517,9 +517,14 @@ known(Tool, Update, #{tools := Tools} = State) ->
         },
     Before = maps:get(Tool, Tools, #{}),
     Known =
-        case out(maps:get(out, Before, <<>>), whole(Update)) of
-            {Out, true} -> maps:merge(Before, Changed#{out => Out, cut => true});
-            {Out, false} -> maps:merge(Before, Changed#{out => Out})
+        case Before of
+            #{cut := true} ->
+                maps:merge(Before, Changed);
+            #{} ->
+                case out(maps:get(out, Before, <<>>), whole(Update)) of
+                    {Out, true} -> maps:merge(Before, Changed#{out => Out, cut => true});
+                    {Out, false} -> maps:merge(Before, Changed#{out => Out})
+                end
         end,
     Room =
         case map_size(Tools) >= ?TOOLS_MAX andalso not is_map_key(Tool, Tools) of
@@ -593,18 +598,18 @@ outcome(~"completed", true, Update, Known) ->
 outcome(_Status, _Told, _Update, _Known) ->
     [].
 
-gave(Out, Style, #{cut := true}) ->
-    shikisha_proto:gave(Out, Style) ++
-        [{detail, [{[dim], ~"    … the rest past 1 MB was not kept"}]}];
-gave(Out, Style, #{}) ->
-    shikisha_proto:gave(Out, Style).
+gave(Out, Style, Known) ->
+    shikisha_proto:gave(Out, Style, maps:get(cut, Known, false)).
 
-%% The line under the call: what its last update says, or the start of what
-%% it gave back when that says nothing.
+%% The line under the call: what its last update says when that is all it
+%% gave back, or else the start of what it gave back. An agent that sends
+%% only what is new would otherwise have its last piece stand for all of it.
 said(Update, Out) ->
-    case printed(Update) of
-        ~"" -> shikisha_proto:brief(Out);
-        What -> What
+    case {whole(Update), printed(Update)} of
+        {_, ~""} -> shikisha_proto:brief(Out);
+        {Out, What} -> What;
+        {_, What} when Out =:= <<>> -> What;
+        {_, _} -> shikisha_proto:brief(Out)
     end.
 
 printed(Update) ->

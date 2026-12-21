@@ -27,7 +27,7 @@ code_change_test() ->
     %% A session from before the log was weighed is weighed.
     Logged = New#{log => [[{[], ~"ab"}, {[dim], ~"c"}], {detail, [{[], ~"de"}]}]},
     ?assertEqual(
-        {ok, idle, Logged#{bytes => 5}},
+        {ok, idle, Logged#{bytes => 5, shown => 1}},
         shikisha_session:code_change(undefined, idle, Logged, reload)
     ),
     Counting = Old#{agent => vibe, driver => shikisha_counting_driver, dstate => 7, first => 0},
