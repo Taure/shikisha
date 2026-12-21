@@ -62,11 +62,13 @@ console is a client that attaches over a unix socket and can detach.
   paths and account rate-limit data. Tests use
   `test/shikisha_SUITE_data/fake_claude`.
 - Text from a session reaches the terminal only through
-  `shikisha_screen:frame/3`, or through `shikisha_screen:safe/1` for a command
-  that prints without a frame. Both strip control characters, and `safe/1`
-  also the format characters and line separators. Do not write session text
-  to the terminal any other way. Keep `ls_unsafe_test`, `show_unsafe_test`
-  and `safe_test_` passing.
+  `shikisha_screen:frame/3`, through `shikisha_screen:transcript/3` for the
+  log written into the scrollback by `o`, or through `shikisha_screen:safe/1`
+  for a command that prints without a frame. All three strip control
+  characters, and `safe/1` also the format characters and line separators.
+  Do not write session text to the terminal any other way, and never to a
+  file for a pager to read. Keep `ls_unsafe_test`, `show_unsafe_test`,
+  `transcript_unsafe_test` and `safe_test_` passing.
 - The commands for scripts never start a daemon and never go around
   `shikisha_conn`: a command is one request from the closed set. A reply
   they cannot read is an error with exit status 1, never a crash. Keep
@@ -110,7 +112,9 @@ console is a client that attaches over a unix socket and can detach.
 - A key acts on a session only where the operator sees that session's log or
   request. The key that closes the help list does nothing else, and in the
   request view only `a`, `d` and `D` reach the session. Keep `help_test` and
-  `view_test` passing.
+  `view_test` passing. The read that brings the console back from the
+  scrollback is that key alone, and what was typed while the log was out is
+  dropped; the console smoke test presses Alt+a there.
 - The request view is of one request, named by its id in the mode. It closes
   when that request is no longer the oldest of the selected session, and a
   key pressed before it closed answers nothing. Keep

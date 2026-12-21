@@ -66,6 +66,38 @@ echo "$listed" | grep -q "awaiting_permission" || {
     exit 1
 }
 
+# Out to the scrollback and back with Alt+a: the key that comes back is
+# that and nothing else, so the request still waits.
+$tmux send-keys o
+shows "any key goes back"
+$tmux send-keys -l "$(printf '\033a')"
+shows "a allow"
+"$bin" ls | grep -q "awaiting_permission" || {
+    echo "the key that left the scrollback answered the request"
+    exit 1
+}
+
+# A long paste while the log is out comes in many reads and is dropped
+# whole: the console still answers keys after it.
+$tmux send-keys o
+shows "any key goes back"
+printf '%04000d' 0 > "$dir/paste"
+$tmux load-buffer "$dir/paste" \; paste-buffer -p
+shows "a allow"
+
+# Esc that comes back from the scrollback is that key and nothing else:
+# the search it would clear stays.
+$tmux send-keys /
+$tmux send-keys -l perm
+$tmux send-keys Enter
+shows "esc clears"
+$tmux send-keys o
+shows "any key goes back"
+$tmux send-keys Escape
+shows "a allow"
+sleep 0.3
+shows "esc clears"
+
 # Esc alone, with nothing after it, is still the key.
 $tmux send-keys '?'
 shows "any key closes this"

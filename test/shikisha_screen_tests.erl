@@ -1110,3 +1110,142 @@ session(Id, State) ->
         usage => undefined,
         restarts => 0
     }.
+
+%% `o` hands the log to the terminal's scrollback; any key comes back, and
+%% does nothing else.
+transcript_keys_test() ->
+    Sessions = [session(7, awaiting_permission)],
+    Ui = (ui())#{selected := 7},
+    {Out, []} = shikisha_screen:key({char, $o}, Ui, Sessions),
+    ?assertMatch(#{mode := transcript}, Out),
+    ?assertMatch({#{mode := normal}, []}, shikisha_screen:key({char, $o}, ui(), [])),
+    _ = [
+        ?assertEqual({Ui, []}, shikisha_screen:key(Key, Out, Sessions))
+     || Key <- [{char, $a}, {char, $x}, {char, $q}, stop, enter, {paste, ~"ax"}]
+    ].
+
+transcript_test() ->
+    Lines = [
+        [{[bold, cyan], ~"> "}, {[bold], ~"hi"}],
+        [],
+        [{[], <<"wide ", (binary:copy(~"x", 2500))/binary>>}],
+        [{[], <<"a", (binary:copy(~" ", 40))/binary, "b">>}]
+    ],
+    Out = iolist_to_binary(shikisha_screen:transcript(3, 15001, Lines)),
+    [Head, Prompt, Empty, Wide, Blanks, Foot] = binary:split(Out, ~"\r\n", [global]),
+    ?assertEqual(~"\e[2m── shikisha · session 3 · lines 15001 to 15004 ──\e[0m", Head),
+    ?assertEqual(~"\e[1m\e[36m> \e[0m\e[1mhi\e[0m", Prompt),
+    ?assertEqual(~"", Empty),
+    %% A line is written whole, for the terminal to wrap.
+    ?assertEqual(<<"wide ", (binary:copy(~"x", 2500))/binary, "\e[0m">>, Wide),
+    ?assertEqual(~"a\e[0m\e[7m[40 blanks]\e[0mb\e[0m", Blanks),
+    ?assertEqual(
+        ~"\e[2m── end of session 3 · any key goes back to the console ──\e[0m", Foot
+    ),
+    ?assertMatch(
+        [~"\e[2m── shikisha · session 3 · no lines kept ──\e[0m", _],
+        binary:split(iolist_to_binary(shikisha_screen:transcript(3, 5, [])), ~"\r\n", [global])
+    ).
+
+%% What is copied out of the scrollback carries no invisible text: it is left
+%% out, and a line separator is a blank. A joiner inside an emoji stays, and
+%% so does the selector that asks for its emoji style.
+transcript_hidden_test() ->
+    Hidden =
+        <<"a", 16#200B/utf8, "b", 16#2060/utf8, "c", 16#FEFF/utf8, "d", 16#E0041/utf8,
+            16#E007F/utf8, "e", 16#AD/utf8, "f", 16#FE01/utf8, 16#E0100/utf8, "g", 16#2028/utf8,
+            "h", 16#3164/utf8, 16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8, 16#2764/utf8,
+            16#FE0F/utf8>>,
+    Out = iolist_to_binary(shikisha_screen:transcript(1, 0, [[{[], Hidden}]])),
+    [_Head, Line, _Foot] = binary:split(Out, ~"\r\n", [global]),
+    %% Runs of joiners and selectors carry nothing either, and a keycap stays.
+    Runs =
+        <<"x", 16#200C/utf8, 16#2066/utf8, "y",
+            (binary:copy(<<16#FE0F/utf8, 16#200D/utf8>>, 40))/binary, "1", 16#FE0F/utf8,
+            16#20E3/utf8>>,
+    [_, Kept, _] = binary:split(
+        iolist_to_binary(shikisha_screen:transcript(1, 0, [[{[], Runs}]])), ~"\r\n", [global]
+    ),
+    ?assertEqual(<<"x y1", 16#FE0F/utf8, 16#20E3/utf8, "\e[0m">>, Kept),
+    %% Nor do joiners put after what is left out, after a letter of any
+    %% script, or in a span of their own.
+    Sly = [
+        {
+            [],
+            <<"a",
+                (iolist_to_binary([
+                    [<<16#200B/utf8>>, <<J/utf8>>]
+                 || J <- [16#200D, 16#FE0F, 16#FE0E]
+                ]))/binary, "b">>
+        },
+        {[], <<16#E5/utf8, 16#200D/utf8, 16#FE0F/utf8>>},
+        {[bold], <<16#200D/utf8, 16#FE0F/utf8>>},
+        {[], <<16#2764/utf8, 16#FE0F/utf8, 16#200D/utf8, 16#1F525/utf8>>}
+    ],
+    [_, Plain, _] = binary:split(
+        iolist_to_binary(shikisha_screen:transcript(1, 0, [Sly])), ~"\r\n", [global]
+    ),
+    ?assertEqual(
+        <<"ab\e[0m", 16#E5/utf8, "\e[0m", 16#2764/utf8, 16#FE0F/utf8, 16#200D/utf8, 16#1F525/utf8,
+            "\e[0m">>,
+        Plain
+    ),
+    ?assertEqual(
+        <<"abcdefg h", 16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8, 16#2764/utf8, 16#FE0F/utf8,
+            "\e[0m">>,
+        Line
+    ),
+    %% A sequence split between two spans keeps its joiners, also when the
+    %% span before ends in one.
+    Split = fun(Spans) ->
+        [_, Two, _] = binary:split(
+            iolist_to_binary(shikisha_screen:transcript(1, 0, [Spans])), ~"\r\n", [global]
+        ),
+        re:replace(Two, ~B"\e\[[0-9;]*m", ~"", [global, {return, binary}])
+    end,
+    ?assertEqual(
+        <<16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8, 16#200D/utf8, 16#1F467/utf8>>,
+        Split([
+            {[], <<16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8>>},
+            {[bold], <<16#200D/utf8, 16#1F467/utf8>>}
+        ])
+    ),
+    ?assertEqual(
+        <<16#2764/utf8, 16#200D/utf8, 16#1F525/utf8, 16#FE0F/utf8>>,
+        Split([{[], <<16#2764/utf8, 16#200D/utf8, 16#1F525/utf8>>}, {[], <<16#FE0F/utf8>>}])
+    ),
+    %% Digits carry no joiners but a keycap, and nothing that is ignored by
+    %% default rides along, assigned or not.
+    ?assertEqual(
+        <<"123#", 16#FE0F/utf8, 16#20E3/utf8>>,
+        Split([
+            {
+                [],
+                <<"1", 16#FE0F/utf8, 16#200D/utf8, "2", 16#200D/utf8, 16#FE0E/utf8, "3",
+                    16#FE0E/utf8, 16#FE0F/utf8, "#", 16#FE0F/utf8, 16#20E3/utf8>>
+            }
+        ])
+    ),
+    ?assertEqual(
+        ~"abcd",
+        Split([
+            {
+                [],
+                <<"a", 16#FFF0/utf8, "b", 16#E0002/utf8, 16#E0080/utf8, "c", 16#E01F0/utf8,
+                    16#E0FFF/utf8, "d">>
+            }
+        ])
+    ).
+
+%% Session text reaches the scrollback cleaned as in a frame: no escape,
+%% control or bidi character of its own.
+
+transcript_unsafe_test() ->
+    Unsafe = <<"a\e]52;c;aGk=", 7, "\e[2Jb\r\n\x{202E}c"/utf8, 16#9B/utf8, "d">>,
+    Out = iolist_to_binary(shikisha_screen:transcript(1, 0, [[{[], Unsafe}]])),
+    [_Head, Line, _Foot] = binary:split(Out, ~"\r\n", [global]),
+    ?assertEqual(~"a ]52;c;aGk=  [2Jb   c d\e[0m", Line),
+    Text = binary:replace(Line, ~"\e[0m", ~""),
+    ?assertEqual(
+        nomatch, re:run(Text, ~B"[\x00-\x1f\x7f\x{80}-\x{9f}\x{202a}-\x{202e}]", [unicode])
+    ).

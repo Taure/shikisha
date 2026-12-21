@@ -24,6 +24,32 @@ read_split_start_test() ->
     {[{char, $x}], Rest} = shikisha_tui:read(<<>>, ~"x\e[20", 0),
     ?assertEqual({[{paste, ~"ad"}], <<>>}, shikisha_tui:read(Rest, ~"0~ad\e[201~", 0)).
 
+%% A paste begun while the log is out and ended in a read that is dropped
+%% leaves nothing behind: the next key is a key.
+dropped_paste_test() ->
+    Start = <<"\e[200~", (binary:copy(~"x", 1018))/binary>>,
+    {[], Begun} = shikisha_tui:read(<<>>, Start, 0),
+    ?assertEqual(Start, Begun),
+    {[{paste, _}], Ended} = shikisha_tui:read(
+        Begun, <<(binary:copy(~"x", 500))/binary, "\e[201~">>, 0
+    ),
+    ?assertEqual(<<>>, Ended),
+    ?assertEqual({[{char, $q}], <<>>}, shikisha_tui:read(Ended, ~"q", 0)).
+
+%% What a paste holds is never read as keys, however it is cut.
+read_whole_test() ->
+    Paste = <<"\e[200~a", 3, "q\e[201~">>,
+    _ = [
+        ?assertMatch(
+            {[{paste, ~"aq"}], <<>>},
+            begin
+                {[], Rest} = shikisha_tui:read(<<>>, binary:part(Paste, 0, Cut), 0),
+                shikisha_tui:read(Rest, binary:part(Paste, Cut, byte_size(Paste) - Cut), 0)
+            end
+        )
+     || Cut <- lists:seq(1, byte_size(Paste) - 1)
+    ].
+
 %% An Esc at the end of a read waits for the next one: alone it is the key,
 %% and a paste it starts is still a paste.
 read_esc_test() ->

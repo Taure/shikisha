@@ -13,6 +13,7 @@
     rings/3,
     frame/3,
     paint/1,
+    transcript/3,
     reason/1,
     safe/1
 ]).
@@ -20,7 +21,8 @@
 -type id() :: shikisha_session:id().
 -type kind() ::
     message | {reason, binary()} | directory | search | {prompt, binary(), binary()}.
--type mode() :: normal | help | {view, binary(), non_neg_integer()} | {input, kind(), binary()}.
+-type mode() ::
+    normal | help | transcript | {view, binary(), non_neg_integer()} | {input, kind(), binary()}.
 %% A search of the log. `at` counts matching lines from the newest one. `seek/3`
 %% fills in how many there are and which log line `at` is, and scrolls to it
 %% when `jump` is set.
@@ -109,9 +111,20 @@
 
 -export_type([ui/0, scroll/0, kept/0, key/0, action/0, view/0, sgr/0, span/0, line/0]).
 
-%% Control characters, and the bidi controls that can reorder what is shown.
+%% Control characters, the line separators, and the bidi controls that can
+%% reorder what is shown. Each is written as a blank.
 -define(UNSAFE,
-    ~B"[\x00-\x1f\x7f\x{80}-\x{9f}\x{61c}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}]"
+    ~B"[\x00-\x1f\x7f\x{80}-\x{9f}\x{61c}\x{200e}\x{200f}\x{2028}-\x{202e}\x{2066}-\x{2069}]"
+).
+%% What shows nothing and would ride along in what is copied: every format
+%% and default ignorable character but ZWJ and the two selectors that pick
+%% text or emoji. Each is left out.
+-define(SILENT, ~B"(?![\x{200d}\x{fe0e}\x{fe0f}])[\p{Cf}\p{DI}]").
+%% ZWJ and those two selectors where no emoji or keycap is built: after a
+%% digit, # or * unless it starts a keycap, after anything else that is not
+%% an emoji, and past two in a row. Each is left out.
+-define(JOINERS,
+    ~B"(?<=[0-9#*])(?!\x{fe0f}\x{20e3})[\x{200d}\x{fe0e}\x{fe0f}]+|(?<![\p{ExtPict}\x{1f3fb}-\x{1f3ff}0-9#*\x{200d}\x{fe0e}\x{fe0f}])[\x{200d}\x{fe0e}\x{fe0f}]+|(?<=[\x{200d}\x{fe0e}\x{fe0f}]{2})[\x{200d}\x{fe0e}\x{fe0f}]+"
 ).
 %% What `safe/1` takes out: every control and format character, and the line
 %% and paragraph separators. A frame keeps the format characters that join an
@@ -126,7 +139,7 @@
 -define(PASTE_START, "\e[200~").
 -define(PASTE_END, "\e[201~").
 -define(HINTS,
-    ~"n new · i message · a allow · d/D deny · m mode · c interrupt · x close · tab next · ? keys · q detach"
+    ~"n new · i message · a allow · d/D deny · m mode · c interrupt · x close · o scrollback · ? keys · q detach"
 ).
 -define(KEYS, [
     {~"up down j k", ~"select a session"},
@@ -139,6 +152,7 @@
     {~"m", ~"switch the permission mode: ask, edits, auto, plan"},
     {~"c", ~"interrupt the running turn"},
     {~"x", ~"close the session and stop its claude"},
+    {~"o", ~"the whole log in the terminal's own scrollback, to search and copy"},
     {~"pgup pgdn", ~"scroll the log a page, ctrl+u ctrl+d half a page"},
     {~"shift+up down", ~"scroll the log a row"},
     {~"g home", ~"the oldest line of the log"},
@@ -509,6 +523,8 @@ key(Key, #{mode := normal} = Ui, Sessions) ->
     normal(Key, Ui#{note := ~""}, Sessions);
 key(_Key, #{mode := help} = Ui, _Sessions) ->
     {Ui#{mode := normal}, []};
+key(_Key, #{mode := transcript} = Ui, _Sessions) ->
+    {Ui#{mode := normal}, []};
 key(Key, #{mode := {view, Request, Scroll}} = Ui, Sessions) ->
     case pending(Ui, Sessions) of
         [#{id := Request}] -> view(Key, Request, Scroll, Ui#{note := ~""});
@@ -574,6 +590,8 @@ normal({char, $m}, #{selected := Id} = Ui, Sessions) ->
     {Ui, [{mode, Id, next(Mode)} || #{id := Other, mode := Mode} <- Sessions, Other =:= Id]};
 normal({char, $c}, #{selected := Id} = Ui, _Sessions) ->
     {Ui, [{interrupt, Id}]};
+normal({char, $o}, Ui, _Sessions) ->
+    {Ui#{mode := transcript}, []};
 normal({char, $x}, #{selected := Id} = Ui, _Sessions) ->
     {Ui, [{close, Id}]};
 normal({char, $/}, Ui, _Sessions) ->
@@ -1066,10 +1084,34 @@ paint(Lines) ->
     paint(Lines, 1).
 
 paint([Line | Lines], Row) ->
-    Spans = [[[code(Sgr) || Sgr <- Style], Text, ~"\e[0m"] || {Style, Text} <- Line],
-    [[format("\e[~b;1H", [Row]), Spans, ~"\e[K"] | paint(Lines, Row + 1)];
+    [[format("\e[~b;1H", [Row]), spans(Line), ~"\e[K"] | paint(Lines, Row + 1)];
 paint([], _Row) ->
     [].
+
+spans(Line) ->
+    [[[code(Sgr) || Sgr <- Style], Text, ~"\e[0m"] || {Style, Text} <- Line].
+
+%% The log of a session as it is written into the terminal's own scrollback,
+%% outside the alternate screen, where the terminal scrolls, searches and
+%% copies it. Each line is cleaned as in a frame and left for the terminal to
+%% wrap, so a copied line is one line.
+-spec transcript(id(), non_neg_integer(), [line()]) -> iodata().
+transcript(Id, First, Lines) ->
+    Head =
+        case length(Lines) of
+            0 ->
+                format("── shikisha · session ~b · no lines kept ──", [Id]);
+            Count ->
+                format("── shikisha · session ~b · lines ~b to ~b ──", [
+                    Id, First, First + Count - 1
+                ])
+        end,
+    Foot = format("── end of session ~b · any key goes back to the console ──", [Id]),
+    [
+        [spans([{[dim], Head}]), ~"\r\n"],
+        [[spans(blanks(clean(Line))), ~"\r\n"] || Line <- Lines],
+        spans([{[dim], Foot}])
+    ].
 
 code(bold) -> ~"\e[1m";
 code(dim) -> ~"\e[2m";
@@ -1131,10 +1173,46 @@ fit(Line, Cols) ->
     end.
 
 clean(Line) ->
-    [{Style, plain(Text)} || {Style, Text} <- Line, Text =/= <<>>].
+    joined([{Style, plain(Text)} || {Style, Text} <- Line, Text =/= <<>>], <<>>).
 
 plain(Text) ->
-    re:replace(Text, ?UNSAFE, ~" ", [global, unicode, {return, binary}]).
+    Blank = re:replace(Text, ?UNSAFE, ~" ", [global, unicode, {return, binary}]),
+    re:replace(Blank, ?SILENT, ~"", [global, unicode, {return, binary}]).
+
+%% Joiners are judged by what is shown before them, in the span before too,
+%% once everything that is left out is gone.
+joined([{Style, Text} | Spans], Before) ->
+    case joiners(Text, Before) of
+        <<>> -> joined(Spans, Before);
+        Kept -> [{Style, Kept} | joined(Spans, last_two(<<Before/binary, Kept/binary>>))]
+    end;
+joined([], _Before) ->
+    [].
+
+joiners(Text, Before) ->
+    case binary:match(Text, [~"\x{200d}", ~"\x{fe0e}", ~"\x{fe0f}"]) of
+        nomatch -> Text;
+        _ -> judged(Text, Before)
+    end.
+
+judged(Text, Before) ->
+    Size = byte_size(Before),
+    case
+        re:replace(<<Before/binary, Text/binary>>, ?JOINERS, ~"", [
+            global, unicode, {offset, Size}, {return, binary}
+        ])
+    of
+        <<_:Size/binary, Kept/binary>> -> Kept;
+        _ -> <<>>
+    end.
+
+%% At least the last two characters of a text: a lookbehind of ?JOINERS
+%% reads no further back.
+last_two(Text) ->
+    lead(binary:part(Text, byte_size(Text), -min(8, byte_size(Text)))).
+
+lead(<<2#10:2, _:6, Rest/binary>>) -> lead(Rest);
+lead(Text) -> Text.
 
 text(Line) ->
     iolist_to_binary([Text || {_, Text} <- Line]).

@@ -2,10 +2,13 @@
 -behaviour(gen_server).
 
 -export([run/1, read/3]).
--export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
+-export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
 -define(ENTER, ~"\e[?1049h\e[?25l\e[?7l\e[?2004h\e[2J").
 -define(LEAVE, ~"\e[?2026l\e[?2004l\e[?7h\e[?25h\e[?1049l").
+%% Out of the alternate screen with wrapping and the cursor on, so that what
+%% is written goes to the terminal's own scrollback.
+-define(OUT, ~"\e[?7h\e[?25h\e[?1049l\r\n").
 -define(BELL, ~"\a").
 %% A terminal that knows synchronized output shows a frame whole or not at all.
 -define(FRAME_START, ~"\e[?2026h").
@@ -57,6 +60,13 @@ handle_call(_Request, _From, State) ->
 handle_cast(_Request, State) ->
     {noreply, State}.
 
+%% A console that ends while the log is out goes back to its own screen
+%% first, so that leaving it shows the shell where it was.
+terminate(_Reason, #{ui := #{mode := transcript}}) ->
+    io:put_chars(?ENTER);
+terminate(_Reason, _State) ->
+    ok.
+
 handle_info({input, eof}, State) ->
     {stop, normal, State};
 handle_info({'DOWN', _Ref, process, Client, _Reason}, #{client := Client} = State) ->
@@ -93,11 +103,36 @@ read(Tui) ->
             Tui ! {input, eof}
     end.
 
+%% The read that brings the console back from the scrollback is that key and
+%% nothing else, and what was typed before the frame was seen again answers
+%% nothing.
+typed(_Keys, #{ui := #{mode := transcript} = Ui} = State) ->
+    Back = shown(Ui, State#{ui := Ui#{mode := normal}}),
+    {noreply, drained(render(Back))};
 typed(Keys, #{ui := Ui, client := Client} = State) ->
     case press(Keys, Ui, Client) of
         quit -> {stop, normal, State};
-        Next -> {noreply, render(State#{ui := Next})}
+        Next -> {noreply, render(shown(Ui, State#{ui := Next}))}
     end.
+
+drained(#{unread := Unread} = State) ->
+    receive
+        {input, eof} = Eof ->
+            self() ! Eof,
+            State;
+        {input, Typed, At} ->
+            {_Dropped, Rest} = read(Unread, Typed, At),
+            drained(State#{unread := Rest})
+    after wait(Unread) -> State#{unread := dropped(Unread), held := none}
+    end.
+
+%% An Esc that ends what was drained waits for what it may start, and is
+%% dropped with the rest if nothing follows.
+wait(~"\e") -> ?ESC_MS;
+wait(_Unread) -> 0.
+
+dropped(~"\e") -> <<>>;
+dropped(Unread) -> Unread.
 
 %% An Esc left at the end of a read waits a moment for the rest of what it
 %% may start, such as a paste.
@@ -167,6 +202,30 @@ act([Action | Actions], Ui, Client) ->
 act([], Ui, _Client) ->
     Ui.
 
+%% `o` leaves the alternate screen and writes the log there; the next key comes
+%% back to it.
+shown(
+    _Before,
+    #{ui := #{mode := transcript, selected := Id} = Ui, client := Client, kept := Kept} = State
+) ->
+    case log(Client, Id, Kept) of
+        {Id, First, Lines} = Log ->
+            ok = io:put_chars([?OUT, shikisha_screen:transcript(Id, First, Lines)]),
+            State#{kept := Log};
+        Log ->
+            State#{
+                ui := Ui#{mode := normal, note := ~"the log of this session could not be read"},
+                kept := Log
+            }
+    end;
+shown(#{mode := transcript}, State) ->
+    ok = io:put_chars(?ENTER),
+    State;
+shown(_Before, State) ->
+    State.
+
+render(#{ui := #{mode := transcript}} = State) ->
+    State;
 render(#{ui := Ui, client := Client, seen := Seen, kept := Kept} = State) ->
     #{sessions := Sessions} = Status = status(Client),
     #{selected := Selected} = Settled = shikisha_screen:settle(Ui, Sessions),

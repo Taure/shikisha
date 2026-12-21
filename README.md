@@ -63,6 +63,7 @@ _build/default/bin/shikisha
 | `m` | switch the permission mode: ask, edits, auto, plan |
 | `c` | interrupt the running turn |
 | `x` | close the session and kill its `claude` process |
+| `o` | write the whole log into the terminal's own scrollback |
 | `tab` | jump to the next session that waits on you |
 | `up` `down` `j` `k` | select |
 | `pgup` `pgdn` | scroll the log a page |
@@ -81,6 +82,12 @@ and `G` or `end` goes back to the newest and follows it. Each session is read
 where you left it, and writing a message follows its answer. A session keeps
 its last 10,000 to 20,000 lines; the console fetches only the lines it does
 not have yet.
+
+`o` leaves the console's screen and writes the whole log of the session
+into the terminal's own scrollback, so the terminal's scrolling, search and
+copy work on it, as does tmux copy mode. A line is written whole and wrapped by
+the terminal, so a copied line is one line. Any key goes back to the console;
+the log stays in the scrollback after you detach.
 
 While you type, `alt+enter` adds a line and a paste keeps its line breaks. A
 paste is only ever text: outside an input line it is ignored, so pasted
