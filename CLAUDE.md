@@ -153,7 +153,8 @@ console is a client that attaches over a unix socket and can detach.
   name from a peer or a file is made into an atom or a module.
 - A paste is text, never keys. `shikisha_screen:keys/1` turns a bracketed
   paste into one `{paste, Text}` key and the reducer ignores it outside an
-  input line. Keep `paste_test` passing.
+  input line. A paste too long to keep is skipped to its end, not read as
+  keys. Keep `paste_test` and `read_overflow_test` passing.
 - A key acts on a session only where the operator sees that session's log or
   request. The key that closes the help list does nothing else, and in the
   request view only `a`, `d` and `D` reach the session. Keep `help_test` and
