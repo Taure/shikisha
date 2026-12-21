@@ -681,6 +681,32 @@ help_test() ->
     ],
     ?assertEqual(4, length(shikisha_screen:frame(Help, view(Sessions, []), {80, 4}))).
 
+%% z gives the log the rows of the session list. The rule says so and which
+%% session it is, the arrows scroll the log a row, and j k still select.
+zoom_test() ->
+    Log = [[{[], format("line ~b", [Line])}] || Line <- lists:seq(1, 40)],
+    Sessions = [session(1), session(2)],
+    Size = {60, 14},
+    Ui = shikisha_screen:seek((ui())#{selected := 1}, view(Sessions, Log), Size),
+    ?assertMatch(#{height := 8}, Ui),
+    {Zoomed, []} = shikisha_screen:key({char, $z}, Ui, Sessions),
+    Seen = shikisha_screen:seek(Zoomed, view(Sessions, Log), Size),
+    ?assertMatch(#{zoom := true, height := 10, scroll := follow}, Seen),
+    [_Header, Rule | Rest] = Frame = shikisha_screen:frame(Seen, view(Sessions, Log), Size),
+    ?assertEqual(14, length(Frame)),
+    ?assertNotEqual(nomatch, string:prefix(text(Rule), ~"── 1 · /work · zoom ─")),
+    ?assertEqual(~"line 40", text(lists:nth(10, Rest))),
+    Up = shikisha_screen:seek(type([up], Seen), view(Sessions, Log), Size),
+    ?assertMatch(#{selected := 1, scroll := {at, 38, 0}}, Up),
+    ?assertMatch(
+        #{scroll := follow},
+        shikisha_screen:seek(type([down], Up), view(Sessions, Log), Size)
+    ),
+    ?assertMatch(#{selected := 2, zoom := true}, type([{char, $j}], Seen, Sessions)),
+    {Back, []} = shikisha_screen:key({char, $z}, Seen, Sessions),
+    ?assertMatch(#{zoom := false}, Back),
+    ?assertMatch(#{selected := 2}, type([down], Back, Sessions)).
+
 bell_test() ->
     Ui = ui(),
     ?assertMatch(#{bell := true}, Ui),

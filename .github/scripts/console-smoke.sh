@@ -124,6 +124,12 @@ shows "any key closes this"
 $tmux send-keys Escape
 shows "a allow"
 
+# z gives the log the whole screen and says so; z again gives it back.
+$tmux send-keys z
+shows "· zoom"
+$tmux send-keys z
+shows "a allow"
+
 # Alt+[ is an Esc and a [ once its wait runs out, and the key after it is
 # a key, not the end of a sequence: it opens the help.
 $tmux send-keys -l "$(printf '\033[')"

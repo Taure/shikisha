@@ -65,7 +65,7 @@ _build/default/bin/shikisha
 | `x` | close the session and kill its `claude` process |
 | `o` | write the whole log into the terminal's own scrollback |
 | `tab` | jump to the next session that waits on you |
-| `up` `down` `j` `k` | select |
+| `up` `down` `j` `k` | select; while zoomed, `up` `down` scroll the log a row |
 | `pgup` `pgdn` | scroll the log a page |
 | `ctrl+u` `ctrl+d` | scroll the log half a page |
 | `shift+up` `shift+down` | scroll the log a row |
@@ -73,6 +73,7 @@ _build/default/bin/shikisha
 | `G` `end` | the newest line, and follow what arrives |
 | `{` `}` | the prompt before, the prompt after |
 | `t` | show or hide what the tools gave back |
+| `z` | zoom: the log takes the whole screen, the session list is hidden |
 | `/` | search the log; `[` older match, `]` newer, `esc` clears |
 | `b` | bell on or off |
 | `?` | list the keys |

@@ -47,6 +47,7 @@
     move := integer(),
     hop := integer(),
     details := boolean(),
+    zoom := boolean(),
     height := pos_integer(),
     places := #{id() => scroll()},
     note := binary(),
@@ -153,8 +154,7 @@
     {~"tab", ~"jump to the next session that waits on you"},
     {~"n", ~"new session: directory, then a first prompt; tab picks the agent, then its mode"},
     {~"i enter", ~"write a message; alt+enter adds a line"},
-    {~"a  d", ~"allow or deny the oldest permission request"},
-    {~"D", ~"deny and tell the session why"},
+    {~"a  d  D", ~"allow or deny the oldest permission request; D says why"},
     {~"v", ~"read the whole request before you answer"},
     {~"m", ~"switch the permission mode: ask, edits, auto, plan"},
     {~"c", ~"interrupt the running turn"},
@@ -164,6 +164,7 @@
     {~"g G", ~"the oldest line, the newest; G and end follow what arrives"},
     {~"{  }", ~"the prompt before, the one after"},
     {~"t", ~"show or hide what the tools gave back"},
+    {~"z", ~"the log on the whole screen; up down then scroll it a row"},
     {~"/", ~"search the log; [ older match, ] newer, esc clears"},
     {~"b", ~"bell on or off"},
     {~"q", ~"detach; the sessions keep running"},
@@ -179,6 +180,7 @@ new(Cwd, Home) ->
         move => 0,
         hop => 0,
         details => false,
+        zoom => false,
         height => 20,
         places => #{},
         note => ~"",
@@ -341,11 +343,11 @@ pending(#{selected := Selected}, Sessions) ->
 %% scrolled.
 -spec seek(ui(), view(), {pos_integer(), pos_integer()}) -> ui().
 seek(#{mode := {view, Request, Scroll}} = Ui, #{sessions := Sessions}, {Cols, Rows}) ->
-    {_Room, Body} = layout(Sessions, Rows),
+    {_Room, Body} = layout(Ui, Sessions, Rows),
     Paged = paged(Ui#{height := most(1, Body)}, Sessions, most(2, Cols)),
     Paged#{mode := {view, Request, least(Scroll, most(0, length(page(Paged)) - Body))}};
 seek(Ui, #{sessions := Sessions} = View, {Cols, Rows}) ->
-    {_Room, Body} = layout(Sessions, Rows),
+    {_Room, Body} = layout(Ui, Sessions, Rows),
     Found = found(Ui#{height := most(1, Body)}, View, most(2, Cols)),
     Log = log(Found, View, most(2, Cols)),
     placed(lined(Found, Log), Log, Body).
@@ -660,6 +662,12 @@ key(Key, #{mode := {view, Request, Scroll}} = Ui, Sessions) ->
 key(Key, #{mode := {input, Kind, Text}} = Ui, _Sessions) ->
     input(Key, Kind, Text, Ui).
 
+%% With the list out of sight the arrows scroll the log, as does a wheel
+%% that a terminal turns into them.
+normal(up, #{zoom := true} = Ui, _Sessions) ->
+    {scrolled(line_up, Ui), []};
+normal(down, #{zoom := true} = Ui, _Sessions) ->
+    {scrolled(line_down, Ui), []};
 normal(up, Ui, Sessions) ->
     {step(-1, Ui, Sessions), []};
 normal(down, Ui, Sessions) ->
@@ -681,6 +689,8 @@ normal(Key, Ui, _Sessions) when
     {scrolled(Key, Ui), []};
 normal({char, $t}, #{details := Details} = Ui, _Sessions) ->
     {Ui#{details := not Details}, []};
+normal({char, $z}, #{zoom := Zoom} = Ui, _Sessions) ->
+    {Ui#{zoom := not Zoom}, []};
 normal({char, ${}, #{hop := Hop} = Ui, _Sessions) ->
     {Ui#{hop := Hop - 1, move := 0}, []};
 normal({char, $}}, #{hop := Hop} = Ui, _Sessions) ->
@@ -927,18 +937,25 @@ asks(#{state := State}) -> {State, none}.
 
 -spec frame(ui(), view(), {pos_integer(), pos_integer()}) -> [line()].
 frame(#{selected := Selected} = Seen, #{sessions := Sessions} = View, {Cols, Rows}) ->
-    {Room, Body} = layout(Sessions, Rows),
+    {Room, Body} = layout(Seen, Sessions, Rows),
     Ui = paged(Seen, Sessions, most(2, Cols)),
     Chosen = [Info || #{id := Id} = Info <- Sessions, Id =:= Selected],
+    Listed =
+        case Room of
+            0 -> [];
+            _ -> list(Selected, Sessions, Room, View)
+        end,
     Lines =
-        [header(Ui, View)] ++ list(Selected, Sessions, Room, View) ++
+        [header(Ui, View)] ++ Listed ++
             [rule(Ui, Chosen, Cols, Body, behind(Ui, View))] ++
             body(Ui, View, Cols, Body) ++ [rule(Cols), footer(Ui, Chosen, Cols)],
     [fit(Line, Cols) || Line <- lists:sublist(Lines, Rows)].
 
 %% How many rows the session list may take, and how many are left for the body
-%% between the two rules.
-layout(Sessions, Rows) ->
+%% between the two rules. A zoomed log takes the rows of the list too.
+layout(#{zoom := true}, _Sessions, Rows) ->
+    {0, most(0, Rows - 4)};
+layout(_Ui, Sessions, Rows) ->
     Room = most(1, Rows div 3),
     Listed = most(1, least(Room, length(Sessions))),
     {Room, most(0, Rows - Listed - 4)}.
@@ -1103,9 +1120,14 @@ behind(#{mode := normal} = Ui, View) ->
             #{} ->
                 ~""
         end,
+    Shown =
+        case Ui of
+            #{details := true} -> <<" · details"/utf8, Below/binary>>;
+            #{} -> Below
+        end,
     case Ui of
-        #{details := true} -> <<" · details"/utf8, Below/binary>>;
-        #{} -> Below
+        #{zoom := true} -> <<" · zoom"/utf8, Shown/binary>>;
+        #{} -> Shown
     end;
 behind(_Ui, _View) ->
     ~"".

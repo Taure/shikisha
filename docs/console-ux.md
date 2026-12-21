@@ -141,7 +141,8 @@ This is a change to `shikisha_screen` with a small one in
 
 ### 5. Smaller items, each optional
 
-- `z`: zoom the log to the whole screen and hide the session list.
+- `z`: zoom the log to the whole screen and hide the session list. Done:
+  while zoomed, `up`/`down` scroll the log a row instead of selecting.
 - Synchronized output: bracket each frame with `?2026h`/`?2026l` so that a
   repaint never shows half a frame. Terminals that do not support it ignore
   it.
@@ -149,7 +150,11 @@ This is a change to `shikisha_screen` with a small one in
   - Alternate-scroll mode `?1007h`. The terminal turns the wheel into
     up/down keys in the alternate screen, and native selection keeps working.
     It conflicts with up/down selecting a session. Not checked across
-    terminals (Windows Terminal, macOS Terminal).
+    terminals (Windows Terminal, macOS Terminal). shikisha sets no mouse
+    mode: while zoomed the arrows scroll, so a terminal that already turns
+    the wheel into arrows in the alternate screen scrolls the log with it.
+    Setting `?1007h` was left out because a terminal that has it on by
+    default would be left with it off after the console exits.
   - SGR mouse `?1000h`+`?1006h` behind a toggle, which costs native
     selection. Step 2 makes this less needed.
 - The log after a daemon restart: done. shikisha keeps each session's log in
