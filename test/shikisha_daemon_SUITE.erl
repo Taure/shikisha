@@ -30,6 +30,7 @@
     newer_file/1,
     old_stop/1,
     keep_from_stranger/1,
+    batched/1,
     stop_keeps_latest/1,
     start_ignores_saved_fields/1,
     args_not_saved/1,
@@ -79,6 +80,7 @@ all() ->
         newer_file,
         old_stop,
         keep_from_stranger,
+        batched,
         stop_keeps_latest,
         start_ignores_saved_fields,
         args_not_saved,
@@ -597,6 +599,19 @@ old_stop(Config) ->
     ?assertEqual([], saved(Config)).
 
 %% Only the session's own process may change what is saved about it.
+%% What a connection has waiting that a session changed goes to its console
+%% as one event, and an event of another kind is not held back by it.
+batched(Config) ->
+    {ok, Console} = shikisha_client:attach(path(Config)),
+    ok = shikisha_client:watch(Console),
+    [Conn] = pg:get_members(shikisha, watchers),
+    true = erlang:suspend_process(Conn),
+    _ = [Conn ! {shikisha, 7, changed} || _ <- lists:seq(1, 500)],
+    Conn ! {shikisha, 8, gone},
+    _ = [Conn ! {shikisha, 7, changed} || _ <- lists:seq(1, 500)],
+    true = erlang:resume_process(Conn),
+    ?assertEqual([{7, changed}, {8, gone}], received([])).
+
 keep_from_stranger(Config) ->
     {ok, Id} = shikisha:start_session(#{cwd => dir(Config), prompt => ~"hi"}),
     until(fun() -> [Turns || #{turns := Turns} <- saved(Config)] =:= [1] end),
@@ -1304,6 +1319,12 @@ event(Id, Wanted) ->
         {shikisha, Id, Wanted} -> ok;
         {shikisha, Id, _Other} -> event(Id, Wanted)
     after 5000 -> ct:fail({no_event, Wanted})
+    end.
+
+received(Got) ->
+    receive
+        {shikisha, Id, Event} -> received([{Id, Event} | Got])
+    after 500 -> lists:reverse(Got)
     end.
 
 exists(Path) ->
