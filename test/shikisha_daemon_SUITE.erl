@@ -25,6 +25,8 @@
     fleet_restart/1,
     not_restored/1,
     damaged_file/1,
+    orphans/1,
+    gone_directory/1,
     newer_file/1,
     old_stop/1,
     keep_from_stranger/1,
@@ -72,6 +74,8 @@ all() ->
         fleet_restart,
         not_restored,
         damaged_file,
+        orphans,
+        gone_directory,
         newer_file,
         old_stop,
         keep_from_stranger,
@@ -525,14 +529,52 @@ damaged_file(Config) ->
     {ok, Id} = call(Client, {start, #{cwd => dir(Config), prompt => ~"hi"}}),
     _ = state(Client, Id, idle),
     ok = application:stop(shikisha),
+    {0, Before} = shikisha_history:load(shikisha_history:path(path(Config), Id)),
     File = shikisha_store:beside(path(Config)),
     Damaged = ~"{\"sessions\": [{\"id\"",
     ok = file:write_file(File, Damaged),
     {ok, _} = application:ensure_all_started(shikisha),
     ?assertEqual([], shikisha:sessions()),
     ?assertEqual({ok, Damaged}, file:read_file(<<File/binary, ".bad">>)),
-    {ok, New} = shikisha:start_session(#{cwd => dir(Config), prompt => ~"hi"}),
-    until(fun() -> [Kept || #{id := Kept, turns := 1} <- saved(Config)] =:= [New] end).
+    {ok, New} = shikisha:start_session(#{cwd => dir(Config), prompt => ~"other"}),
+    until(fun() -> [Kept || #{id := Kept, turns := 1} <- saved(Config)] =:= [New] end),
+    %% The logs of its sessions are moved aside with it, and a new session
+    %% with the same id does not write over one.
+    Aside = <<(shikisha_history:beside(path(Config)))/binary, ".bad">>,
+    ?assertEqual(
+        {0, Before}, shikisha_history:load(<<Aside/binary, "/", (integer_to_binary(Id))/binary>>)
+    ).
+
+%% The log of a closed session is gone at once, and a log no session owns is
+%% gone when the daemon starts.
+orphans(Config) ->
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    {ok, Id} = call(Client, {start, #{cwd => dir(Config), prompt => ~"hi"}}),
+    _ = state(Client, Id, idle),
+    Log = shikisha_history:path(path(Config), Id),
+    until(fun() -> filelib:is_file(Log) end),
+    ok = call(Client, {close, Id}),
+    ?assertNot(filelib:is_file(Log)),
+    Orphan = shikisha_history:path(path(Config), 99),
+    {ok, _} = shikisha_history:save(Orphan, 0, [[{[], ~"stale"}]]),
+    ok = restart(),
+    ?assertNot(filelib:is_file(Orphan)).
+
+%% A saved session whose directory is gone is dropped, and its log with it.
+gone_directory(Config) ->
+    Cwd = filename:join(dir(Config), "gone"),
+    ok = file:make_dir(Cwd),
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    {ok, Id} = call(Client, {start, #{cwd => unicode:characters_to_binary(Cwd), prompt => ~"hi"}}),
+    _ = state(Client, Id, idle),
+    Log = shikisha_history:path(path(Config), Id),
+    until(fun() -> filelib:is_file(Log) andalso length(saved(Config)) =:= 1 end),
+    ok = application:stop(shikisha),
+    ?assert(filelib:is_file(Log)),
+    ok = file:del_dir_r(Cwd),
+    {ok, _} = application:ensure_all_started(shikisha),
+    ?assertEqual([], shikisha:sessions()),
+    ?assertNot(filelib:is_file(Log)).
 
 newer_file(Config) ->
     ok = application:stop(shikisha),

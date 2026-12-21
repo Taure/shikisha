@@ -210,8 +210,9 @@ console is a client that attaches over a unix socket and can detach.
 - A session leaves the sessions file only when the operator closes it, its
   `claude` exits for good, its process dies, or its directory is gone when
   the daemon starts, and its log on disk goes with it. A log no saved or
-  running session owns is deleted when the daemon starts, unless the
-  sessions file could not be read. Stopping the daemon keeps it. A session
+  running session owns is deleted when the daemon starts. A sessions file
+  that cannot be read is moved to `.bad` with the logs beside it, so that a
+  new session does not write over the log of an old one with the same id. Stopping the daemon keeps it. A session
   started with `args` is never in the file: they are not saved, and a
   session resumed without them would not be the same one.
 - The bare `shutdown` request closes every session, as the console that

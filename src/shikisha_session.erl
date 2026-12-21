@@ -246,17 +246,25 @@ handle_event({call, From}, interrupt, idle, _Data) ->
 handle_event({call, From}, _Request, _State, _Data) ->
     {keep_state_and_data, [{reply, From, {error, nothing_pending}}]}.
 
+%% The CLI is stopped before the log is written: a slow disk does not leave
+%% it running.
 terminate(_Reason, _State, #{port := Port, os_pid := OsPid} = Data) when is_port(Port) ->
-    _ = saved(Data),
     try
         port_close(Port)
     catch
         error:badarg -> ok
     end,
-    kill(OsPid);
+    ok = kill(OsPid),
+    last(Data);
 terminate(_Reason, _State, Data) ->
-    _ = saved(Data),
-    ok.
+    last(Data).
+
+last(Data) ->
+    try saved(Data) of
+        _ -> ok
+    catch
+        _:_ -> ok
+    end.
 
 %% Called by `shikisha_reload` with the session held still. A build that
 %% changes what `Data` holds carries the old shape over here.
@@ -566,19 +574,27 @@ later(#{history := File, saving := false} = Data) when is_binary(File) ->
 later(Data) ->
     Data.
 
-%% The file holds the lines from `first` up to the number in `stored`. What
-%% came after them is added to it. When the log dropped older lines, or the
-%% file is not known to hold what it should, it is written anew.
+%% `stored` says what the file holds: the lines up to `Upto` of the log as it
+%% was when its oldest line was `First`, in `Size` bytes. What came after them
+%% is added to it. When the log dropped older lines since, the file is too
+%% full, or it is not known to hold what it should, it is written anew.
 saved(#{history := File} = Data) when is_binary(File) ->
     #{log := Log, first := First, lines := Count, stored := Stored, id := Id} = Data,
-    Result =
+    Appended =
         case Stored of
-            {First, Upto} -> shikisha_history:append(File, newer(Log, First + Count - Upto));
-            _ -> shikisha_history:save(File, First, newer(Log, Count))
+            {First, Upto, Size} ->
+                shikisha_history:append(File, Size, newer(Log, First + Count - Upto));
+            _ ->
+                full
+        end,
+    Result =
+        case Appended of
+            full -> shikisha_history:save(File, First, newer(Log, Count));
+            _ -> Appended
         end,
     case Result of
-        ok ->
-            Data#{stored := {First, First + Count}};
+        {ok, Bytes} ->
+            Data#{stored := {First, First + Count, Bytes}};
         {error, Reason} ->
             ?LOG_WARNING(#{msg => log_not_saved, id => Id, reason => Reason}),
             Data#{stored := none}

@@ -145,11 +145,26 @@ tidy(false, _Ids) ->
     ok.
 
 %% A file this build cannot read is not this build's to overwrite: a newer
-%% build may have written it. It is moved out of the way and kept.
+%% build may have written it. It is moved out of the way and kept, and the
+%% logs of its sessions with it: the ids start again from 1, and a new
+%% session would write over the log of an old one.
 aside(File, Reason) ->
     Moved = file:rename(File, <<File/binary, ".bad">>),
-    ?LOG_WARNING(#{msg => sessions_file_unreadable, reason => kind(Reason), moved => Moved}),
+    Logs = logs_aside(),
+    ?LOG_WARNING(#{
+        msg => sessions_file_unreadable, reason => kind(Reason), moved => Moved, logs => Logs
+    }),
     [].
+
+logs_aside() ->
+    case socket() of
+        undefined ->
+            ok;
+        Socket ->
+            Dir = shikisha_history:beside(Socket),
+            ok = shikisha_history:empty(<<Dir/binary, ".bad">>),
+            file:rename(Dir, <<Dir/binary, ".bad">>)
+    end.
 
 next(Highest) when is_integer(Highest) ->
     Highest + 1.

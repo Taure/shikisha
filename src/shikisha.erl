@@ -229,7 +229,22 @@ absent(keep, _Socket) ->
     "shikisha: no daemon is running\n";
 absent(forget, Socket) ->
     File = shikisha_store:beside(Socket),
-    ok = shikisha_history:forget(Socket),
+    Dir = filename:dirname(File),
+    case shikisha_server:guarded(Dir) of
+        ok ->
+            ok = shikisha_history:forget(Socket),
+            forgotten(File);
+        {error, enoent} ->
+            "shikisha: no daemon is running\n";
+        {error, _} ->
+            io_lib:format(
+                "shikisha: no daemon is running, and ~ts is not a private directory of yours, "
+                "so nothing was removed~n",
+                [Dir]
+            )
+    end.
+
+forgotten(File) ->
     case file:delete(File) of
         ok ->
             "shikisha: no daemon is running, saved sessions are forgotten\n";

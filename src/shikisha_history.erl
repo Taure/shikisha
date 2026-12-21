@@ -2,7 +2,7 @@
 
 -include_lib("kernel/include/file.hrl").
 
--export([beside/1, path/2, load/1, save/3, append/2, delete/1, keep_only/2, forget/1]).
+-export([beside/1, path/2, load/1, save/3, append/3, delete/1, keep_only/2, forget/1, empty/1]).
 -export([encode/2, frames/1, decode/1]).
 
 %% The log of a session kept on disk, so that the session a later daemon
@@ -12,6 +12,9 @@
 
 -define(VERSION, 1).
 -define(FILE_MAX, (32 bsl 20)).
+%% A log written anew keeps its newest entries that fit in half of the file,
+%% so that what is appended has room before it is written anew again.
+-define(SAVE_MAX, (?FILE_MAX div 2)).
 -define(FRAME_MAX, (1 bsl 20)).
 -define(ENTRIES_MAX, 60000).
 -define(FIRST_MAX, (1 bsl 48)).
@@ -38,32 +41,60 @@ load(File) ->
             {0, []}
     end.
 
-%% The whole log, written beside the file and renamed over it. The file and
+%% The log, written beside the file and renamed over it, and the size of the
+%% file. Its oldest entries are left out when they do not fit. The file and
 %% its directory are private before anything is written.
 -spec save(file:filename_all(), non_neg_integer(), [shikisha_screen:entry()]) ->
-    ok | {error, term()}.
+    {ok, non_neg_integer()} | {error, term()}.
 save(File, First, Entries) ->
     Path = chars(File),
     Temporary = <<Path/binary, ".tmp">>,
     _ = file:delete(Temporary),
+    Bytes = iolist_to_binary(fitting(First, Entries)),
     maybe
         ok ?= directory(filename:dirname(Path)),
         {ok, Device} ?= file:open(Temporary, [write, exclusive, raw, binary]),
-        ok ?= written(Device, Temporary, encode(First, Entries)),
-        ok ?= file:rename(Temporary, Path)
+        ok ?= written(Device, Temporary, Bytes),
+        ok ?= file:rename(Temporary, Path),
+        {ok, byte_size(Bytes)}
     else
         {error, Reason} -> {error, Reason}
     end.
 
-%% The entries after the ones the file holds. Only to a file `save/3` made.
--spec append(file:filename_all(), [shikisha_screen:entry()]) -> ok | {error, term()}.
-append(_File, []) ->
-    ok;
-append(File, Entries) ->
+fitting(First, Entries) ->
+    Frames = [framed(Entry) || Entry <- Entries],
+    {Kept, Count} = newest(lists:reverse(Frames), ?SAVE_MAX, []),
+    [frame({shikisha_history, ?VERSION, First + length(Frames) - Count}) | Kept].
+
+newest([Frame | Older], Room, Kept) ->
+    case iolist_size(Frame) of
+        Size when Size =< Room -> newest(Older, Room - Size, [Frame | Kept]);
+        _ -> {Kept, length(Kept)}
+    end;
+newest([], _Room, Kept) ->
+    {Kept, length(Kept)}.
+
+%% The entries after the ones a file of `Size` bytes holds, and its size
+%% after. Only to a file `save/3` made, and only while it stays small enough
+%% to be read back: past that it is `full` and is to be written anew.
+-spec append(file:filename_all(), non_neg_integer(), [shikisha_screen:entry()]) ->
+    {ok, non_neg_integer()} | full | {error, term()}.
+append(_File, Size, []) ->
+    {ok, Size};
+append(File, Size, Entries) ->
+    Bytes = iolist_to_binary(frames(Entries)),
     case file:read_link_info(File) of
-        {ok, #file_info{type = regular}} -> file:write_file(File, frames(Entries), [append, raw]);
-        {ok, _} -> {error, not_a_log};
-        {error, Reason} -> {error, Reason}
+        {ok, #file_info{type = regular}} when Size + byte_size(Bytes) > ?FILE_MAX ->
+            full;
+        {ok, #file_info{type = regular}} ->
+            case file:write_file(File, Bytes, [append, raw]) of
+                ok -> {ok, Size + byte_size(Bytes)};
+                {error, Reason} -> {error, Reason}
+            end;
+        {ok, _} ->
+            {error, not_a_log};
+        {error, Reason} ->
+            {error, Reason}
     end.
 
 -spec delete(file:filename_all()) -> ok.
@@ -72,21 +103,37 @@ delete(File) ->
     _ = file:delete(<<(chars(File))/binary, ".tmp">>),
     ok.
 
-%% Every file in the directory that is not the log of one of `Ids`.
+%% Every log in the directory that is not of one of `Ids`.
 -spec keep_only(file:filename_all(), [shikisha_session:id()]) -> ok.
 keep_only(Socket, Ids) ->
     Kept = [integer_to_binary(Id) || Id <- Ids],
     Dir = beside(Socket),
-    _ = [delete_in(Dir, Name) || Name <- listed(Dir), not lists:member(Name, Kept)],
+    _ = [delete_in(Dir, Name) || {Id, Name} <- ours(Dir), not lists:member(Id, Kept)],
     ok.
 
 %% Every log, and the directory.
 -spec forget(file:filename_all()) -> ok.
 forget(Socket) ->
-    Dir = beside(Socket),
-    _ = [delete_in(Dir, Name) || Name <- listed(Dir)],
+    empty(beside(Socket)).
+
+%% Every log in a directory of logs, and the directory.
+-spec empty(file:filename_all()) -> ok.
+empty(Logs) ->
+    Dir = chars(Logs),
+    _ = [delete_in(Dir, Name) || {_Id, Name} <- ours(Dir)],
     _ = file:del_dir(Dir),
     ok.
+
+%% Only the names `save/3` writes, with the id each is of, and only in a
+%% directory that is ours and closed: never through a link to another one.
+ours(Dir) ->
+    case shikisha_server:guarded(Dir) of
+        ok -> [{Id, Name} || Name <- listed(Dir), {match, [Id]} <- [named(Name)]];
+        {error, _} -> []
+    end.
+
+named(Name) ->
+    re:run(Name, ~B"\A([1-9][0-9]*)(\.tmp)?\z", [{capture, [1], binary}]).
 
 listed(Dir) ->
     case file:list_dir(Dir) of
@@ -102,7 +149,7 @@ delete_in(Dir, Name) ->
 directory(Dir) ->
     case file:make_dir(Dir) of
         ok -> file:change_mode(Dir, 8#700);
-        {error, eexist} -> ok;
+        {error, eexist} -> shikisha_server:guarded(Dir);
         {error, Reason} -> {error, Reason}
     end.
 
@@ -165,7 +212,11 @@ entries(<<Size:32, Frame:Size/binary, Rest/binary>>, Left) when Size =< ?FRAME_M
 entries(_Bytes, _Left) ->
     [].
 
-%% `safe` makes no atom and no function that this node does not know.
+%% `safe` makes no atom and no function that this node does not know. It
+%% does inflate a compressed term, which `term_to_binary/1` never writes: a
+%% small frame could be one far larger than any log.
+term(<<131, 80, _/binary>>) ->
+    error;
 term(Bytes) ->
     try
         {ok, binary_to_term(Bytes, [safe])}
@@ -180,10 +231,11 @@ entry(Line) -> line(Line, []).
 kind(Kind, {ok, Line}) -> {ok, {Kind, Line}};
 kind(_Kind, error) -> error.
 
+%% Text that is not UTF-8 is never written; a console could not clean it.
 line([{Styles, Text} | Rest], Spans) when is_binary(Text) ->
-    case styles(Styles, []) of
-        {ok, Valid} -> line(Rest, [{Valid, Text} | Spans]);
-        error -> error
+    case {shikisha_proto:valid(Text), styles(Styles, [])} of
+        {true, {ok, Valid}} -> line(Rest, [{Valid, Text} | Spans]);
+        _ -> error
     end;
 line([], Spans) ->
     {ok, lists:reverse(Spans)};

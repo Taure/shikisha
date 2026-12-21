@@ -273,8 +273,9 @@ can attach at the same time and see the same sessions.
 - Sessions survive the daemon. It saves which sessions are open, and the next
   daemon starts `claude --resume` for each of them: after `shikisha stop`, a
   reboot or a crash they are back in the list with their id, directory, mode,
-  turns and cost, waiting for you. The log on screen starts empty again, and a
-  turn that was running when the daemon stopped is cut off. Closing a session
+  turns and cost, waiting for you. Their logs come back as well, with the
+  same line numbers, and a turn that was running when the daemon stopped is
+  cut off. Closing a session
   with `x`, or all of them with `shikisha stop --forget`, is what ends one for
   good.
 - A saved session that cannot start, because `max_sessions` are live or
@@ -372,7 +373,7 @@ commands for the daemon.
 ## Privacy
 
 Sessions run your own `claude` with your own login and settings. shikisha
-stores two things, both readable only by you:
+stores three things, all readable only by you:
 
 - An operational log in the user log directory: session ids and exit
   statuses, no conversation content. When a process crashes, the log records
@@ -381,9 +382,16 @@ stores two things, both readable only by you:
   (`~/.cache/shikisha/run/sock.sessions`), so they can be resumed. Per session
   it holds the id `claude` gave it, the directory, the model, the permission
   mode, turns, cost and the title. The title is the first line of your first
-  prompt, cut at 200 characters, and is the only conversation text shikisha
-  writes to disk. The conversation itself is kept by `claude`, as for any
-  session you run without shikisha.
+  prompt, cut at 200 characters.
+- The log of each of those sessions as the console shows it, in a directory
+  beside the socket (`~/.cache/shikisha/run/sock.logs/<id>`), so that a
+  resumed session shows what it said before. This is conversation text: your
+  prompts, the answers and what the tools gave back, which can hold anything
+  a tool read, secrets included. It is deleted when the session is closed or
+  its CLI exits for good, and `shikisha stop --forget` deletes all of them.
+  A session started with extra arguments is never saved, and neither is its
+  log. The conversation itself is also kept by `claude`, as for any session
+  you run without shikisha.
 
 ## Tests
 
