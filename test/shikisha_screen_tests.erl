@@ -1167,6 +1167,29 @@ transcript_hidden_test() ->
         iolist_to_binary(shikisha_screen:transcript(1, 0, [[{[], Runs}]])), ~"\r\n", [global]
     ),
     ?assertEqual(<<"x y1", 16#FE0F/utf8, 16#20E3/utf8, "\e[0m">>, Kept),
+    %% Nor do joiners put after what is left out, after a letter of any
+    %% script, or in a span of their own.
+    Sly = [
+        {
+            [],
+            <<"a",
+                (iolist_to_binary([
+                    [<<16#200B/utf8>>, <<J/utf8>>]
+                 || J <- [16#200D, 16#FE0F, 16#FE0E]
+                ]))/binary, "b">>
+        },
+        {[], <<16#E5/utf8, 16#200D/utf8, 16#FE0F/utf8>>},
+        {[bold], <<16#200D/utf8, 16#FE0F/utf8>>},
+        {[], <<16#2764/utf8, 16#FE0F/utf8, 16#200D/utf8, 16#1F525/utf8>>}
+    ],
+    [_, Plain, _] = binary:split(
+        iolist_to_binary(shikisha_screen:transcript(1, 0, [Sly])), ~"\r\n", [global]
+    ),
+    ?assertEqual(
+        <<"ab\e[0m", 16#E5/utf8, "\e[0m", 16#2764/utf8, 16#FE0F/utf8, 16#200D/utf8, 16#1F525/utf8,
+            "\e[0m">>,
+        Plain
+    ),
     ?assertEqual(
         <<"abcdefg h", 16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8, 16#2764/utf8, 16#FE0F/utf8,
             "\e[0m">>,
