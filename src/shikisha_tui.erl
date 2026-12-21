@@ -12,6 +12,8 @@
 -define(FRAME_END, ~"\e[?2026l").
 -define(PASTE_MAX, (1 bsl 20)).
 -define(SKIP_GAP_MS, 2000).
+%% How long an Esc at the end of a read waits for the rest of a sequence.
+-define(ESC_MS, 50).
 
 -type unread() :: binary() | {skip, binary(), integer()}.
 -define(SETTLE_MS, 40).
@@ -38,7 +40,15 @@ init(Client) ->
     {ok, Here} = file:get_cwd(),
     Ui = shikisha_screen:new(utf8(Here), utf8(os:getenv("HOME", Here))),
     Rung = Ui#{bell := os:getenv("SHIKISHA_BELL", "on") =/= "off"},
-    State = #{ui => Rung, due => false, client => Client, unread => <<>>, seen => [], kept => none},
+    State = #{
+        ui => Rung,
+        due => false,
+        client => Client,
+        unread => <<>>,
+        held => none,
+        seen => [],
+        kept => none
+    },
     {ok, render(State)}.
 
 handle_call(_Request, _From, State) ->
@@ -51,12 +61,12 @@ handle_info({input, eof}, State) ->
     {stop, normal, State};
 handle_info({'DOWN', _Ref, process, Client, _Reason}, #{client := Client} = State) ->
     {stop, normal, State};
-handle_info({input, Typed}, #{ui := Ui, client := Client, unread := Unread} = State) ->
-    {Keys, Rest} = read(Unread, Typed, erlang:monotonic_time(millisecond)),
-    case press(Keys, Ui, Client) of
-        quit -> {stop, normal, State};
-        Next -> {noreply, render(State#{ui := Next, unread := Rest})}
-    end;
+handle_info({input, Typed, At}, #{unread := Unread} = State) ->
+    {Keys, Rest} = read(Unread, Typed, At),
+    typed(Keys, held(State#{unread := Rest}));
+%% An Esc that nothing followed is the key.
+handle_info({held, Ref}, #{held := Ref, unread := <<"\e">>} = State) ->
+    typed([esc], State#{unread := <<>>, held := none});
 handle_info({shikisha, _Id, _Event}, #{due := false} = State) ->
     _ = erlang:send_after(?SETTLE_MS, self(), render),
     {noreply, State#{due := true}};
@@ -77,17 +87,33 @@ utf8(Chars) ->
 read(Tui) ->
     case io:get_chars(~"", 1024) of
         Typed when is_binary(Typed); is_list(Typed) ->
-            Tui ! {input, unicode:characters_to_binary(Typed)},
+            Tui ! {input, unicode:characters_to_binary(Typed), erlang:monotonic_time(millisecond)},
             read(Tui);
         _ ->
             Tui ! {input, eof}
     end.
 
+typed(Keys, #{ui := Ui, client := Client} = State) ->
+    case press(Keys, Ui, Client) of
+        quit -> {stop, normal, State};
+        Next -> {noreply, render(State#{ui := Next})}
+    end.
+
+%% An Esc left at the end of a read waits a moment for the rest of what it
+%% may start, such as a paste.
+held(#{unread := <<"\e">>} = State) ->
+    Ref = make_ref(),
+    _ = erlang:send_after(?ESC_MS, self(), {held, Ref}),
+    State#{held := Ref};
+held(State) ->
+    State#{held := none}.
+
 %% The keys of what was typed, and what is left of it for the next read. A
 %% paste longer than ?PASTE_MAX is dropped, and what comes after is skipped
 %% up to its end, never taken for keys. A skip that hears nothing for
 %% ?SKIP_GAP_MS ends, so that a paste that never ends cannot keep the
-%% console deaf.
+%% console deaf. `Now` is when the reader had the bytes, not when they are
+%% handled. An Esc that ends what was read is left for the next read.
 -spec read(unread(), binary(), integer()) -> {[shikisha_screen:key()], unread()}.
 read({skip, _Tail, Since}, Typed, Now) when Now - Since > ?SKIP_GAP_MS ->
     read(<<>>, Typed, Now);
@@ -98,9 +124,22 @@ read({skip, Tail, _Since}, Typed, Now) ->
         [_] -> {[], {skip, ending(Bytes), Now}}
     end;
 read(Unread, Typed, Now) ->
-    case shikisha_screen:keys(<<Unread/binary, Typed/binary>>) of
-        {Keys, Rest} when byte_size(Rest) > ?PASTE_MAX -> {Keys, {skip, ending(Rest), Now}};
-        Read -> Read
+    Bytes = <<Unread/binary, Typed/binary>>,
+    case shikisha_screen:keys(Bytes) of
+        {Keys, Rest} when byte_size(Rest) > ?PASTE_MAX ->
+            {Keys, {skip, ending(Rest), Now}};
+        {_Keys, <<>>} = Read when
+            byte_size(Bytes) > 0, binary_part(Bytes, byte_size(Bytes), -1) =:= <<"\e">>
+        ->
+            before_esc(Bytes, Read);
+        Read ->
+            Read
+    end.
+
+before_esc(Bytes, Read) ->
+    case shikisha_screen:keys(binary_part(Bytes, 0, byte_size(Bytes) - 1)) of
+        {Keys, <<>>} -> {Keys, <<"\e">>};
+        _ -> Read
     end.
 
 %% The bytes at the end that could start the end of a paste.

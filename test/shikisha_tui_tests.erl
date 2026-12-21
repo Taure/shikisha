@@ -23,3 +23,12 @@ read_gap_test() ->
 read_split_start_test() ->
     {[{char, $x}], Rest} = shikisha_tui:read(<<>>, ~"x\e[20", 0),
     ?assertEqual({[{paste, ~"ad"}], <<>>}, shikisha_tui:read(Rest, ~"0~ad\e[201~", 0)).
+
+%% An Esc at the end of a read waits for the next one: alone it is the key,
+%% and a paste it starts is still a paste.
+read_esc_test() ->
+    ?assertEqual({[{char, $x}], ~"\e"}, shikisha_tui:read(<<>>, ~"x\e", 0)),
+    ?assertEqual({[esc, {char, $x}], <<>>}, shikisha_tui:read(<<>>, ~"\ex", 0)),
+    {[], Held} = shikisha_tui:read(<<>>, ~"\e", 0),
+    ?assertEqual({[{paste, ~"aq"}], <<>>}, shikisha_tui:read(Held, <<"[200~a", 3, "q\e[201~">>, 0)),
+    ?assertEqual({[esc, {char, $j}], <<>>}, shikisha_tui:read(Held, ~"j", 0)).
