@@ -110,9 +110,31 @@ tool_result_test() ->
       {"type":"tool_result","content":"ok\nmore"},
       {"type":"tool_result","is_error":true,"content":[{"type":"text","text":"boom"}]}]}}
     """,
+    %% The first line, and what does not fit in it as detail.
     ?assertEqual(
-        {log, [[{[dim], ~"  ⎿ ok…"}], [{[red], ~"  ⎿ error: boom"}]]}, shikisha_proto:decode(Line)
+        {log, [
+            [{[dim], ~"  ⎿ ok…"}],
+            {detail, [{[dim], ~"    ok"}]},
+            {detail, [{[dim], ~"    more"}]},
+            [{[red], ~"  ⎿ error: boom"}]
+        ]},
+        shikisha_proto:decode(Line)
     ).
+
+%% What a tool gave back is kept to a number of lines and of bytes, and a
+%% character is never cut in two.
+gave_test() ->
+    ?assertEqual([], shikisha_proto:gave(~"ok\n", [dim])),
+    Many = iolist_to_binary([[integer_to_binary(N), ~"\n"] || N <- lists:seq(1, 250)]),
+    Gave = shikisha_proto:gave(Many, [dim]),
+    ?assertEqual(201, length(Gave)),
+    ?assertEqual({detail, [{[dim], ~"    … 50 more lines"}]}, lists:last(Gave)),
+    Wide = binary:copy(~"é", 3000),
+    [{detail, [{[], <<"    ", Cut/binary>>}]}] = shikisha_proto:gave(Wide, []),
+    ?assertEqual(<<(binary:copy(~"é", 2000))/binary, "…"/utf8>>, Cut),
+    Odd = <<(binary:copy(~"x", 3999))/binary, (binary:copy(~"é", 10))/binary>>,
+    [{detail, [{[], <<"    ", Half/binary>>}]}] = shikisha_proto:gave(Odd, []),
+    ?assertEqual(<<(binary:copy(~"x", 3999))/binary, "…"/utf8>>, Half).
 
 replayed_user_test() ->
     Line =

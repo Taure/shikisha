@@ -205,11 +205,23 @@ updates_test() ->
         status => failed,
         content => [#{type => content, content => text(~"exit 1\nmore")}]
     },
+    %% The error in its first line, and all of it as detail.
     ?assertMatch(
-        {[{log, [[{[red], <<"  ⎿ error: exit 1…"/utf8>>}]]}], [], _}, feed(update(Failed), State)
+        {
+            [
+                {log, [
+                    [{[red], <<"  ⎿ error: exit 1…"/utf8>>}],
+                    {detail, [{[red], ~"    exit 1"}]},
+                    {detail, [{[red], ~"    more"}]}
+                ]}
+            ],
+            [],
+            _
+        },
+        feed(update(Failed), State)
     ),
     %% A call that fails before it was logged is named with its error.
-    {[{log, [Named, [{[red], _}]]}], [], _} = feed(update(Failed#{title => ~"bash"}), State),
+    {[{log, [Named, [{[red], _}] | _]}], [], _} = feed(update(Failed#{title => ~"bash"}), State),
     ?assertEqual(shikisha_proto:called(~"bash", #{}), Named),
     %% Of one that ends and was never told of, there is nothing to say, not
     %% even what it gave back.
@@ -240,11 +252,18 @@ late_input_test() ->
     ?assertEqual({[], [], Done}, feed(update(#{sessionUpdate => tool_call_update}), Done)),
     %% What it gave back is logged in its first line, a changed file by its path.
     Gave = fun(Content) ->
-        {[{log, [Back]}], [], _} = feed(
+        {[{log, [Back | _]}], [], _} = feed(
             update(Patch#{status := completed, content => Content}), Same
         ),
         Back
     end,
+    {[{log, [_ | Whole]}], [], _} = feed(
+        update(Patch#{
+            status := completed, content => [#{type => content, content => text(~"built\nin 2 s")}]
+        }),
+        Same
+    ),
+    ?assertEqual([{detail, [{[dim], ~"    built"}]}, {detail, [{[dim], ~"    in 2 s"}]}], Whole),
     ?assertEqual(
         [{[dim], <<"  ⎿ built…"/utf8>>}],
         Gave([#{type => content, content => text(~"built\nin 2 s")}])

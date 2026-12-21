@@ -54,7 +54,7 @@
 %% line the session still keeps. A line keeps its number for good: the first
 %% line a session writes is line 0.
 -type tail() :: #{
-    first := non_neg_integer(), from := non_neg_integer(), lines := [shikisha_screen:line()]
+    first := non_neg_integer(), from := non_neg_integer(), lines := [shikisha_screen:entry()]
 }.
 
 -export_type([id/0, state/0, opts/0, info/0, request/0, tail/0]).
@@ -150,8 +150,11 @@ handle_event(info, _Other, _State, _Data) ->
     keep_state_and_data;
 handle_event({call, From}, info, State, Data) ->
     {keep_state_and_data, [{reply, From, info(State, Data)}]};
+%% The lines as a console shows them at first: a prompt as any line, and
+%% without what the tools gave back.
 handle_event({call, From}, log, _State, #{log := Log}) ->
-    {keep_state_and_data, [{reply, From, lists:reverse(Log)}]};
+    Lines = [Line || Entry <- lists:reverse(Log), Line <- plain(Entry)],
+    {keep_state_and_data, [{reply, From, Lines}]};
 handle_event({call, From}, {log, Since}, _State, Data) ->
     {keep_state_and_data, [{reply, From, tail(Since, Data)}]};
 handle_event({call, From}, entry, exited, _Data) ->
@@ -420,7 +423,12 @@ prompt(Text, #{title := Title, driver := Driver, dstate := DState} = Data) ->
             ~"" -> Sent#{title := First};
             _ -> Sent
         end,
-    add([[{[bold, cyan], ~"> "}, {[bold], Line}] || Line <- Lines], Titled).
+    [Head | Tail] = [[{[bold, cyan], ~"> "}, {[bold], Line}] || Line <- Lines],
+    add([{prompt, Head} | Tail], Titled).
+
+plain({prompt, Line}) -> [Line];
+plain({detail, _Line}) -> [];
+plain(Line) -> [Line].
 
 driven({Out, DState}, Data) ->
     write(Out, Data),

@@ -142,6 +142,31 @@ user(~"noise", _Session) ->
     io:put_chars(~"warning: not json\n"),
     say(~"after noise"),
     result(~"success", false);
+user(~"tools", _Session) ->
+    emit(#{
+        type => assistant,
+        message => #{
+            role => assistant,
+            content => [
+                #{type => tool_use, id => ~"tool-9", name => ~"Bash", input => #{command => ~"ls"}}
+            ]
+        }
+    }),
+    emit(#{
+        type => user,
+        message => #{
+            role => user,
+            content => [
+                #{
+                    type => tool_result,
+                    tool_use_id => ~"tool-9",
+                    content => ~"a.erl\nb.erl\nc.erl\n"
+                }
+            ]
+        }
+    }),
+    say(~"three files"),
+    result(~"success", false);
 user(~"flood", _Session) ->
     say(iolist_to_binary(lists:join(~"\n", [integer_to_binary(N) || N <- lists:seq(1, 25000)]))),
     result(~"success", false);

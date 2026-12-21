@@ -1,7 +1,7 @@
 -module(shikisha_proto).
 
 -export([decode/1, valid/1, modes/0, user/1, allow/1, deny/2, interrupt/1, mode/2, full/1]).
--export([asked/3, called/2, summary/1, noise/1, brief/1, cost/1]).
+-export([asked/3, called/2, gave/2, summary/1, noise/1, brief/1, cost/1]).
 
 -type permission() :: #{
     id := binary(),
@@ -20,7 +20,7 @@
 -type event() ::
     {init, binary(), binary(), binary()}
     | {mode, binary()}
-    | {log, [shikisha_screen:line()]}
+    | {log, [shikisha_screen:entry()]}
     | {permission, permission(), [shikisha_screen:line()]}
     | {cancel, binary()}
     | {result, result()}
@@ -46,6 +46,9 @@
 -define(SUMMARY_MAX, 200).
 -define(DETAIL_MAX, 200).
 -define(DETAIL_WIDTH, 1000).
+%% What one tool call gave back is kept to this many lines of this many bytes.
+-define(GAVE_LINES, 200).
+-define(GAVE_BYTES, 4000).
 
 -spec decode(binary()) -> event().
 decode(Line) ->
@@ -120,7 +123,7 @@ event(#{~"type" := Type, ~"message" := #{~"content" := Blocks}} = Json) when
     is_list(Blocks), Type =:= ~"assistant" orelse Type =:= ~"user"
 ->
     Indent = indent(maps:get(~"parent_tool_use_id", Json, null)),
-    {log, [Indent ++ Line || Block <- Blocks, Line <- block(Block)]};
+    {log, [indented(Indent, Entry) || Block <- Blocks, Entry <- block(Block)]};
 event(#{
     ~"type" := ~"control_request",
     ~"request_id" := Id,
@@ -186,6 +189,9 @@ cost(_) -> 0.
 indent(null) -> [];
 indent(_) -> [{[dim], ~"  │ "}].
 
+indented(Indent, {detail, Line}) -> {detail, Indent ++ Line};
+indented(Indent, Line) -> Indent ++ Line.
+
 block(#{~"type" := ~"text", ~"text" := Text}) ->
     shikisha_markdown:render(Text);
 block(#{~"type" := ~"tool_use", ~"name" := Name} = Block) ->
@@ -196,7 +202,8 @@ block(#{~"type" := ~"tool_result"} = Block) ->
             true -> {[red], ~"  ⎿ error: "};
             _ -> {[dim], ~"  ⎿ "}
         end,
-    [[{Style, iolist_to_binary([Mark, brief(text(maps:get(~"content", Block, ~"")))])}]];
+    Text = text(maps:get(~"content", Block, ~"")),
+    [[{Style, iolist_to_binary([Mark, brief(Text)])}] | gave(Text, Style)];
 block(_) ->
     [].
 
@@ -206,6 +213,53 @@ text(Parts) when is_list(Parts) ->
     iolist_to_binary([Text || #{~"type" := ~"text", ~"text" := Text} <- Parts]);
 text(_) ->
     ~"".
+
+%% What a tool call gave back, whole, as the lines a console shows when
+%% details are: nothing when its first line already says all of it. At most
+%% ?GAVE_LINES lines of ?GAVE_BYTES each are kept.
+-spec gave(binary(), [shikisha_screen:sgr()]) -> [shikisha_screen:entry()].
+gave(Text, Style) ->
+    case binary:split(trimmed(Text), ~"\n", [global]) of
+        [Only] when byte_size(Only) =< ?SUMMARY_MAX ->
+            [];
+        Lines ->
+            {Kept, Over} = lists:split(min(?GAVE_LINES, length(Lines)), Lines),
+            Shown = [
+                {detail, [{Style, <<"    ", (bytes(Line, ?GAVE_BYTES))/binary>>}]}
+             || Line <- Kept
+            ],
+            More = [
+                {detail, [
+                    {
+                        [dim],
+                        iolist_to_binary([
+                            ~"    … ", integer_to_binary(length(Over)), ~" more lines"
+                        ])
+                    }
+                ]}
+             || Over =/= []
+            ],
+            Shown ++ More
+    end.
+
+%% Without the line ends it ends with.
+trimmed(<<>>) ->
+    <<>>;
+trimmed(Text) ->
+    case binary:last(Text) of
+        End when End =:= $\n; End =:= $\r -> trimmed(binary:part(Text, 0, byte_size(Text) - 1));
+        _ -> Text
+    end.
+
+%% At most `Max` bytes of UTF-8, never a character cut in two.
+bytes(Text, Max) when byte_size(Text) =< Max ->
+    Text;
+bytes(Text, Max) ->
+    case unicode:characters_to_binary(binary:part(Text, 0, Max)) of
+        {incomplete, Whole, _} -> <<Whole/binary, "…"/utf8>>;
+        {error, Whole, _} -> <<Whole/binary, "…"/utf8>>;
+        Whole when is_binary(Whole) -> <<Whole/binary, "…"/utf8>>
+    end.
 
 %% The first line of a text, cut where it gets long.
 -spec brief(binary()) -> binary().

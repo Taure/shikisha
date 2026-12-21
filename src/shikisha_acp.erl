@@ -548,23 +548,36 @@ input(#{}) -> #{}.
 %% What an update holds is read only when the call has ended: an agent sends
 %% many of them for one call.
 outcome(~"failed", _Told, Update) ->
-    [[{[red], <<"  ⎿ error: "/utf8, (printed(Update))/binary>>}]];
+    [
+        [{[red], <<"  ⎿ error: "/utf8, (printed(Update))/binary>>}]
+        | shikisha_proto:gave(whole(Update), [red])
+    ];
 outcome(~"completed", true, Update) ->
     case printed(Update) of
-        ~"" -> [];
-        What -> [[{[dim], <<"  ⎿ "/utf8, What/binary>>}]]
+        ~"" ->
+            [];
+        What ->
+            [[{[dim], <<"  ⎿ "/utf8, What/binary>>}] | shikisha_proto:gave(whole(Update), [dim])]
     end;
 outcome(_Status, _Told, _Update) ->
     [].
 
-printed(#{~"content" := Content}) when is_list(Content) ->
-    Said = [Words || Item <- Content, Words <- [words(Item)], Words =/= ~""],
-    shikisha_proto:brief(iolist_to_binary(spaced(Said)));
-printed(#{}) ->
-    ~"".
+printed(Update) ->
+    shikisha_proto:brief(iolist_to_binary(joined(~" ", items(Update)))).
 
-spaced([First | Rest]) -> [First | [[~" ", Next] || Next <- Rest]];
-spaced([]) -> [].
+%% Everything a call gave back, whole, one item under the other.
+whole(Update) ->
+    iolist_to_binary(joined(~"\n", items(Update))).
+
+-spec joined(binary(), [binary()]) -> iodata().
+joined(Between, [First | Rest]) -> [First | [[Between, Next] || Next <- Rest]];
+joined(_Between, []) -> [].
+
+-spec items(map()) -> [binary()].
+items(#{~"content" := Content}) when is_list(Content) ->
+    [Words || Item <- Content, Words <- [words(Item)], Words =/= ~""];
+items(#{}) ->
+    [].
 
 -spec words(term()) -> binary().
 words(#{~"type" := ~"content", ~"content" := #{~"type" := ~"text", ~"text" := Text}}) when
