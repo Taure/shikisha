@@ -47,6 +47,7 @@ _build/default/bin/shikisha
 | `shikisha stop --forget` | close every session for good and stop the daemon |
 | `shikisha daemon` | run the daemon in the foreground |
 | `shikisha reload` | load a new build into the running daemon |
+| `shikisha new [--mode MODE] DIR [TEXT]` | open a session in `DIR`, `TEXT` its first prompt; prints its id |
 | `shikisha ls` | list the sessions, one per line |
 | `shikisha show ID` | print the permission request a session waits on, all of it |
 | `shikisha send ID TEXT` | send a message to a session |

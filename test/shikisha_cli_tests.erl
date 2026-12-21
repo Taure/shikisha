@@ -7,6 +7,17 @@ command_test_() ->
         ?_assertEqual({ok, Expected}, shikisha_cli:command(Args))
      || {Args, Expected} <- [
             {["ls"], ls},
+            {["new", "/work/app"], {new, #{cwd => ~"/work/app"}}},
+            {["new", "/work/app", " "], {new, #{cwd => ~"/work/app"}}},
+            {
+                ["new", "/work/app", "review", "#3"],
+                {new, #{cwd => ~"/work/app", prompt => ~"review #3"}}
+            },
+            {["new", "3"], {new, #{cwd => unicode:characters_to_binary(filename:absname("3"))}}},
+            {
+                ["new", "--mode", "auto", "/w", "go"],
+                {new, #{mode => ~"auto", cwd => ~"/w", prompt => ~"go"}}
+            },
             {["show", "3"], {show, 3}},
             {["send", "3", "hello", "there"], {send, 3, ~"hello there"}},
             {["send", "3", "a  b"], {send, 3, ~"a  b"}},
@@ -27,6 +38,12 @@ usage_test_() ->
             ["nonsense"],
             ["ls", "-l"],
             ["ls", "3"],
+            ["new"],
+            ["new", ""],
+            ["new", "--mode"],
+            ["new", "--mode", "auto"],
+            ["new", "--mode", "", "/w"],
+            ["new", "--mode", "auto", "--mode", "plan", "/w"],
             ["show"],
             ["show", "3", "req-1"],
             ["send"],
@@ -84,6 +101,7 @@ request_test_() ->
         ?_assertEqual(Request, shikisha_cli:request(Command))
      || {Command, Request} <- [
             {ls, sessions},
+            {{new, #{cwd => ~"/w", mode => ~"auto"}}, {start, #{cwd => ~"/w", mode => ~"auto"}}},
             {{show, 3}, sessions},
             {{send, 3, ~"hi"}, {send, 3, ~"hi"}},
             {{allow, 3, ~"r"}, {allow, 3, ~"r"}},
@@ -231,4 +249,17 @@ reply_test_() ->
                 {{send, 7, ~"hi"}, {error, {not_a_directory, 3}}}
             ]
         ]
+    ].
+
+new_reply_test_() ->
+    New = {new, #{cwd => ~"/w"}},
+    [
+        ?_assertEqual({ok, [~"12", $\n]}, shikisha_cli:reply(New, {ok, 12})),
+        ?_assertMatch(
+            {error, <<_/binary>>}, shikisha_cli:reply(New, {error, {not_a_directory, ~"/w"}})
+        ),
+        ?_assertEqual(
+            {error, ~"the daemon gave an answer this build does not know"},
+            shikisha_cli:reply(New, ok)
+        )
     ].

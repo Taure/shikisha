@@ -5,6 +5,7 @@
 -type id() :: shikisha_session:id().
 -type command() ::
     ls
+    | {new, shikisha_fleet:opts()}
     | {show, id()}
     | {send, id(), binary()}
     | {allow, id(), binary()}
@@ -25,6 +26,8 @@ usage() ->
     "       shikisha stop                        stop the daemon, its sessions resume at the next start\n"
     "       shikisha stop --forget               close every session for good and stop the daemon\n"
     "       shikisha reload                      load a new build into the running daemon\n"
+    "       shikisha new [--mode MODE] DIR [TEXT]\n"
+    "                                            open a session in DIR, TEXT its first prompt; prints its id\n"
     "       shikisha ls                          list the sessions, one per line\n"
     "       shikisha show ID                     print the permission request a session waits on\n"
     "       shikisha send ID TEXT                send a message to a session\n"
@@ -55,12 +58,29 @@ text(_Arg) ->
 
 words([~"ls"]) ->
     {ok, ls};
+words([~"new", ~"--mode", Mode | Rest]) when Mode =/= <<>> ->
+    opened(#{mode => Mode}, Rest);
+words([~"new" | Rest]) ->
+    opened(#{}, Rest);
 words([Verb, Arg | Rest]) ->
     case id(Arg) of
         {ok, Id} -> verb(Verb, Id, Rest);
         error -> usage
     end;
 words(_Words) ->
+    usage.
+
+opened(_Opts, [~"--mode" | _Rest]) ->
+    usage;
+opened(Opts, [Dir | Words]) when Dir =/= <<>> ->
+    Cwd = unicode:characters_to_binary(filename:absname(Dir)),
+    Given =
+        case spaced(Words) of
+            blank -> Opts#{cwd => Cwd};
+            Prompt -> Opts#{cwd => Cwd, prompt => Prompt}
+        end,
+    {ok, {new, Given}};
+opened(_Opts, _Words) ->
     usage.
 
 %% Digits only, as `ls` prints an id: no sign and no leading zero.
@@ -111,6 +131,7 @@ joined([Word | Words]) -> <<Word/binary, " ", (joined(Words))/binary>>.
 %% A command is one request from the closed set of `shikisha_conn`.
 -spec request(command()) -> shikisha_conn:request().
 request(ls) -> sessions;
+request({new, Opts}) -> {start, Opts};
 request({show, _Id}) -> sessions;
 request({send, _Id, _Text} = Send) -> Send;
 request({allow, _Id, _Request} = Allow) -> Allow;
@@ -141,7 +162,11 @@ replied({show, Id}, Sessions) when is_list(Sessions) ->
         [] ->
             {error, shikisha_screen:reason(not_found)}
     end;
-replied(Command, ok) when Command =/= ls, element(1, Command) =/= show ->
+replied({new, _Opts}, {ok, Id}) when is_integer(Id) ->
+    {ok, [integer_to_binary(Id), $\n]};
+replied(Command, ok) when
+    Command =/= ls, element(1, Command) =/= show, element(1, Command) =/= new
+->
     {ok, []};
 replied(_Command, {error, disconnected}) ->
     {error, ~"the daemon went away before it answered"};
