@@ -147,9 +147,10 @@ deny(#{id := Key}, _Message, #{asked := Asked} = State) ->
         #{} -> {[], State}
     end.
 
+%% The answer is logged, so no call is the line above any more.
 -spec closed(binary(), state()) -> state().
 closed(Key, #{asked := Asked} = State) ->
-    State#{asked := maps:remove(Key, Asked)}.
+    State#{asked := maps:remove(Key, Asked), last := none}.
 
 %% The turn is cancelled first, then every request it still waits on, which
 %% the protocol leaves to the client. They are open no longer.
@@ -468,7 +469,7 @@ update(Kind, #{~"toolCallId" := Tool} = Update, State) when
             (says(Status, input(Known)) orelse
                 (Status =/= ~"pending" andalso map_size(maps:without([out, cut], Known)) > 0)),
     Call = [shikisha_proto:called(tool(Known), input(Known)) || Tell],
-    Apart = is_map_key(told, Known) andalso (Last =/= Tool orelse Text =/= []),
+    Apart = not Tell andalso (not is_map_key(told, Known) orelse Last =/= Tool orelse Text =/= []),
     Outcome = outcome(Status, Tell orelse is_map_key(told, Known), Update, named(Apart, Known)),
     Left =
         case Status =:= ~"completed" orelse Status =:= ~"failed" of
@@ -481,10 +482,10 @@ update(Kind, #{~"toolCallId" := Tool} = Update, State) when
             {[], [], Kept#{tools := Left}};
         Lines ->
             {Said, Quiet} = said(Kept#{tools := Left}),
-            {Said ++ [{log, Lines}], [], Quiet#{last := Tool}}
+            {Said ++ [{log, Lines}], [], Quiet#{last := binary:copy(Tool)}}
     end;
 update(~"current_mode_update", #{~"currentModeId" := Mode}, State) when is_binary(Mode) ->
-    {[{mode, Mode}], [], State};
+    {[{mode, Mode}], [], State#{last := none}};
 update(~"usage_update", Update, State) ->
     case amount(Update) of
         undefined -> {[], [], State};
@@ -615,9 +616,9 @@ named(true, Known) -> Known#{named => true};
 named(false, Known) -> Known.
 
 name(#{named := true} = Known) ->
-    case shikisha_proto:summary(input(Known)) of
-        ~"" -> <<(tool(Known))/binary, ": ">>;
-        Summary -> <<(tool(Known))/binary, " ", Summary/binary, ": ">>
+    case input(Known) of
+        Input when map_size(Input) =:= 0 -> <<(tool(Known))/binary, ": ">>;
+        Input -> <<(tool(Known))/binary, " ", (shikisha_proto:summary(Input))/binary, ": ">>
     end;
 name(#{}) ->
     ~"".
@@ -686,7 +687,9 @@ request(
         {#{busy := true}, true} when is_binary(Allow), Open =:= [], map_size(Asked) < ?ASKED_MAX ->
             Key = integer_to_binary(erlang:unique_integer([positive, monotonic])),
             Request = shikisha_proto:asked(Key, tool(Known), input(Known)),
-            {Said ++ [Request], [], Quiet#{asked := Asked#{Key => {Id, Allow, Reject}}}};
+            {Said ++ [Request], [], Quiet#{
+                asked := Asked#{Key => {Id, Allow, Reject}}, last := none
+            }};
         _ ->
             %% An answer to an id that is open twice is the answer to both.
             Closed = [{cancel, Key} || Key <- Open],
@@ -694,7 +697,7 @@ request(
             {
                 Said ++ Closed ++ [Refused],
                 refused(Id, Reject),
-                Quiet#{asked := maps:without(Open, Asked)}
+                Quiet#{asked := maps:without(Open, Asked), last := none}
             }
     end;
 request(_Method, Id, _Params, State) ->
