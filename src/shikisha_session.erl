@@ -52,16 +52,6 @@
 -define(MAX_RESTARTS, 3).
 -define(LOG_KEEP, 1000).
 -define(LINE_BYTES, 65536).
--define(FLAGS, [
-    "-p",
-    "--input-format",
-    "stream-json",
-    "--output-format",
-    "stream-json",
-    "--verbose",
-    "--permission-prompt-tool",
-    "stdio"
-]).
 
 -spec start_link(opts()) -> gen_statem:start_ret().
 start_link(Opts) ->
@@ -84,6 +74,8 @@ init(#{id := Id, cwd := Cwd, command := Command} = Opts) ->
         id => Id,
         cwd => Cwd,
         command => Command,
+        driver => shikisha_driver:module(claude),
+        dstate => undefined,
         args => maps:get(args, Opts, []),
         model => maps:get(model, Opts, ~""),
         mode => maps:get(mode, Opts, ~""),
@@ -123,9 +115,11 @@ handle_event(info, {Port, {data, {noeol, Chunk}}}, _State, #{port := Port} = Dat
     {keep_state, Data#{buffer := [Buffer, Chunk]}};
 handle_event(info, {Port, {data, {eol, Chunk}}}, State, #{port := Port} = Data) ->
     #{buffer := Buffer} = Data,
+    #{driver := Driver, dstate := DState} = Data,
     Line = iolist_to_binary([Buffer, Chunk]),
     notify(Data),
-    event(shikisha_proto:decode(Line), State, Data#{buffer := []});
+    {Event, Out, Next} = Driver:decode(Line, DState),
+    event(Event, State, driven({Out, Next}, Data#{buffer := []}));
 handle_event(info, {Port, {exit_status, Status}}, _State, #{port := Port} = Data) ->
     exited(Status, Data);
 handle_event(info, _Other, _State, _Data) ->
@@ -154,20 +148,19 @@ handle_event(
     {call, From},
     {allow, Id},
     awaiting_permission,
-    #{pending := [#{id := Id} = Request | _]} = Data
+    #{pending := [#{id := Id} = Request | _], driver := Driver, dstate := DState} = Data
 ) ->
-    write(shikisha_proto:allow(Request), Data),
-    answered({[green], ~"  ⎿ allowed"}, From, Data);
+    answered({[green], ~"  ⎿ allowed"}, From, driven(Driver:allow(Request, DState), Data));
 handle_event(
     {call, From},
     {deny, Id, Message},
     awaiting_permission,
-    #{pending := [#{id := Id} = Request | _]} = Data
+    #{pending := [#{id := Id} = Request | _], driver := Driver, dstate := DState} = Data
 ) ->
     case shikisha_proto:valid(Message) of
         true ->
-            write(shikisha_proto:deny(Request, Message), Data),
-            answered({[red], ~"  ⎿ denied"}, From, Data);
+            Denied = driven(Driver:deny(Request, Message, DState), Data),
+            answered({[red], ~"  ⎿ denied"}, From, Denied);
         false ->
             {keep_state_and_data, [{reply, From, {error, invalid_text}}]}
     end;
@@ -175,17 +168,18 @@ handle_event({call, From}, {allow, _Other}, awaiting_permission, _Data) ->
     {keep_state_and_data, [{reply, From, {error, another_request}}]};
 handle_event({call, From}, {deny, _Other, _Message}, awaiting_permission, _Data) ->
     {keep_state_and_data, [{reply, From, {error, another_request}}]};
-handle_event({call, From}, {mode, Mode}, _State, Data) ->
-    case lists:member(Mode, shikisha_proto:modes()) of
+handle_event({call, From}, {mode, Mode}, _State, #{driver := Driver, dstate := DState} = Data) ->
+    case lists:member(Mode, Driver:modes()) of
         true ->
-            write(shikisha_proto:mode(request_id(), Mode), Data),
-            {keep_state, keep(Data#{wanted := Mode}), [{reply, From, ok}]};
+            Asked = driven(Driver:mode(Mode, DState), Data),
+            {keep_state, keep(Asked#{wanted := Mode}), [{reply, From, ok}]};
         false ->
             {keep_state_and_data, [{reply, From, {error, invalid_mode}}]}
     end;
-handle_event({call, From}, interrupt, State, Data) when State =/= idle ->
-    write(shikisha_proto:interrupt(request_id()), Data),
-    {keep_state_and_data, [{reply, From, ok}]};
+handle_event({call, From}, interrupt, State, #{driver := Driver, dstate := DState} = Data) when
+    State =/= idle
+->
+    {keep_state, driven(Driver:interrupt(DState), Data), [{reply, From, ok}]};
 handle_event({call, From}, interrupt, idle, _Data) ->
     {keep_state_and_data, [{reply, From, {error, idle}}]};
 handle_event({call, From}, _Request, _State, _Data) ->
@@ -203,8 +197,12 @@ terminate(_Reason, _State, _Data) ->
 
 %% Called by `shikisha_reload` with the session held still. A build that
 %% changes what `Data` holds carries the old shape over here.
+code_change(_Vsn, State, #{driver := _} = Data, _Extra) ->
+    {ok, State, Data};
+%% A session from before there were drivers runs `claude`, whose driver keeps
+%% nothing between lines.
 code_change(_Vsn, State, Data, _Extra) ->
-    {ok, State, Data}.
+    {ok, State, Data#{driver => shikisha_driver:module(claude), dstate => none}}.
 
 kill(OsPid) when is_integer(OsPid) ->
     _ = os:cmd("kill " ++ integer_to_list(OsPid)),
@@ -261,14 +259,11 @@ moded(Mode, #{mode := ~""} = Data) ->
 moded(Mode, Data) ->
     note([{[yellow], <<"· mode "/utf8, Mode/binary>>}], followed(Data#{mode := Mode})).
 
-followed(#{mode := Mode} = Data) ->
-    case lists:member(Mode, shikisha_proto:modes()) of
+followed(#{mode := Mode, driver := Driver} = Data) ->
+    case lists:member(Mode, Driver:modes()) of
         true -> Data#{wanted := Mode};
         false -> Data
     end.
-
-request_id() ->
-    integer_to_binary(erlang:unique_integer([positive])).
 
 answered(Line, From, #{pending := [_ | Rest]} = Data) ->
     Next =
@@ -293,9 +288,10 @@ exited(Status, #{id := Id} = Data) ->
     Closed = Data#{port := undefined, os_pid := undefined, pending := []},
     {next_state, exited, note([{[red], Line}], Closed)}.
 
-open(#{cwd := Cwd, command := [Executable | Fixed]} = Data) ->
+open(#{cwd := Cwd, command := [Executable | Fixed], driver := Driver} = Data) ->
+    Start = start(Data),
     Port = open_port({spawn_executable, Executable}, [
-        {args, Fixed ++ ?FLAGS ++ args(Data)},
+        {args, Fixed ++ Driver:args(Start)},
         {cd, Cwd},
         {line, ?LINE_BYTES},
         binary,
@@ -308,27 +304,26 @@ open(#{cwd := Cwd, command := [Executable | Fixed]} = Data) ->
             {os_pid, Pid} -> Pid;
             undefined -> undefined
         end,
-    Data#{port := Port, os_pid := OsPid, buffer := []}.
+    driven(Driver:open(Start), Data#{port := Port, os_pid := OsPid, buffer := []}).
 
-args(#{session_id := Session, args := Args} = Data) when is_binary(Session) ->
-    ["--resume", binary_to_list(Session) | wanted(Data) ++ Args];
-args(#{model := ~"", args := Args} = Data) ->
-    wanted(Data) ++ Args;
-args(#{model := Model, args := Args} = Data) ->
-    ["--model", binary_to_list(Model) | wanted(Data) ++ Args].
+%% What a driver is told about the session it starts or resumes.
+start(#{cwd := Cwd, session_id := Session, model := Model, wanted := Wanted, args := Args}) ->
+    #{cwd => Cwd, session_id => Session, model => Model, mode => Wanted, args => Args}.
 
-wanted(#{wanted := undefined}) -> [];
-wanted(#{wanted := Mode}) -> ["--permission-mode", binary_to_list(Mode)].
-
-prompt(Text, #{title := Title} = Data) ->
-    write(shikisha_proto:user(Text), Data),
+prompt(Text, #{title := Title, driver := Driver, dstate := DState} = Data) ->
+    Sent = driven(Driver:user(Text, DState), Data),
     [First | _] = Lines = binary:split(Text, ~"\n", [global]),
     Titled =
         case Title of
-            ~"" -> Data#{title := First};
-            _ -> Data
+            ~"" -> Sent#{title := First};
+            _ -> Sent
         end,
     add([[{[bold, cyan], ~"> "}, {[bold], Line}] || Line <- Lines], Titled).
+
+%% Writes what a driver wants sent and keeps what it wants kept.
+driven({Out, DState}, Data) ->
+    write(Out, Data),
+    Data#{dstate := DState}.
 
 write(Json, #{port := Port}) ->
     try
