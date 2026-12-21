@@ -1192,11 +1192,11 @@ joiners(Text, Before) ->
     Size = byte_size(Before),
     case
         re:replace(<<Before/binary, Text/binary>>, ?JOINERS, ~"", [
-            global, unicode, {return, binary}
+            global, unicode, {offset, Size}, {return, binary}
         ])
     of
-        <<Before:Size/binary, Kept/binary>> -> Kept;
-        _ -> re:replace(Text, ?JOINERS, ~"", [global, unicode, {return, binary}])
+        <<_:Size/binary, Kept/binary>> -> Kept;
+        _ -> <<>>
     end.
 
 %% At least the last two characters of a text.

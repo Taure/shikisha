@@ -1194,6 +1194,25 @@ transcript_hidden_test() ->
         <<"abcdefg h", 16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8, 16#2764/utf8, 16#FE0F/utf8,
             "\e[0m">>,
         Line
+    ),
+    %% A sequence split between two spans keeps its joiners, also when the
+    %% span before ends in one.
+    Split = fun(Spans) ->
+        [_, Two, _] = binary:split(
+            iolist_to_binary(shikisha_screen:transcript(1, 0, [Spans])), ~"\r\n", [global]
+        ),
+        re:replace(Two, ~B"\e\[[0-9;]*m", ~"", [global, {return, binary}])
+    end,
+    ?assertEqual(
+        <<16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8, 16#200D/utf8, 16#1F467/utf8>>,
+        Split([
+            {[], <<16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8>>},
+            {[bold], <<16#200D/utf8, 16#1F467/utf8>>}
+        ])
+    ),
+    ?assertEqual(
+        <<16#2764/utf8, 16#200D/utf8, 16#1F525/utf8, 16#FE0F/utf8>>,
+        Split([{[], <<16#2764/utf8, 16#200D/utf8, 16#1F525/utf8>>}, {[], <<16#FE0F/utf8>>}])
     ).
 
 %% Session text reaches the scrollback cleaned as in a frame: no escape,

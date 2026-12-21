@@ -84,6 +84,20 @@ shows "any key goes back"
 printf '%04000d' 0 > "$dir/paste"
 $tmux load-buffer "$dir/paste" \; paste-buffer -p
 shows "a allow"
+
+# Esc that comes back from the scrollback is that key and nothing else:
+# the search it would clear stays.
+$tmux send-keys /
+$tmux send-keys -l perm
+$tmux send-keys Enter
+shows "esc clears"
+$tmux send-keys o
+shows "any key goes back"
+$tmux send-keys Escape
+shows "a allow"
+sleep 0.3
+shows "esc clears"
+
 # Esc alone, with nothing after it, is still the key.
 $tmux send-keys '?'
 shows "any key closes this"
