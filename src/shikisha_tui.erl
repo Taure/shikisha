@@ -1,7 +1,7 @@
 -module(shikisha_tui).
 -behaviour(gen_server).
 
--export([run/1, read/3, fired/2]).
+-export([run/1, read/3, fired/2, held/1, dropped/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
 -define(ENTER, ~"\e[?1049h\e[?25l\e[?7l\e[?2004h\e[2J").
@@ -138,13 +138,16 @@ drained(#{unread := Unread} = State) ->
 wait(~"\e") -> ?ESC_MS;
 wait(_Unread) -> 0.
 
-dropped(~"\e") -> {esc, erlang:monotonic_time(millisecond), <<>>, false};
-dropped({esc, Pressed, Part, _Keys}) -> {esc, Pressed, Part, false};
+-spec dropped(unread()) -> unread().
+dropped(~"\e") -> {esc, erlang:monotonic_time(millisecond), <<>>, true};
+dropped({esc, Pressed, <<_, _/binary>> = Part, _Keys}) -> {esc, Pressed, Part, false};
 dropped(Unread) -> Unread.
 
 %% An Esc left at the end of a read waits a moment for the rest of what it
 %% may start, such as a paste. What came after an Esc that acted waits for
 %% the rest of the gap.
+-spec held(#{unread := unread(), held := reference() | none, atom() => term()}) ->
+    #{unread := unread(), held := reference() | none, atom() => term()}.
 held(#{unread := ~"\e"} = State) ->
     timer(?ESC_MS, State);
 held(#{unread := {esc, _Pressed, <<_, _/binary>>, true}} = State) ->
@@ -181,7 +184,8 @@ fired(Unread, _Now) ->
 -spec read(unread(), binary(), integer()) -> {[shikisha_screen:key()], unread()}.
 read({esc, Pressed, Part, Keys}, Typed, Now) ->
     Bytes = <<Part/binary, Typed/binary>>,
-    Gap = Now - Pressed =< ?SKIP_GAP_MS,
+    %% What waits under a timer of its own is judged by that timer.
+    Gap = Now - Pressed =< ?SKIP_GAP_MS orelse (Keys andalso Part =/= <<>>),
     case Bytes of
         <<"[200~", _/binary>> when Gap ->
             read(~"\e", Bytes, Now);

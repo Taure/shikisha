@@ -92,4 +92,18 @@ read_esc_test() ->
     Quiet = {esc, At, Started, false},
     ?assertEqual({[{char, $j}], <<>>}, shikisha_tui:read(Quiet, ~"j", 1150)),
     ?assertEqual({[], <<>>}, shikisha_tui:fired(Quiet, 3100)),
-    ?assertEqual({[{paste, ~"ad"}], <<>>}, shikisha_tui:read(Quiet, ~"200~ad\e[201~", 1200)).
+    ?assertEqual({[{paste, ~"ad"}], <<>>}, shikisha_tui:read(Quiet, ~"200~ad\e[201~", 1200)),
+    ?assertMatch({esc, 1000, ~"[", false}, shikisha_tui:dropped(Bracket)),
+    %% An Esc that brought the frame back leaves nothing to drop: a [ typed
+    %% after it is the key.
+    {esc, _, <<>>, true} = Back = shikisha_tui:dropped(~"\e"),
+    {[], Typed} = shikisha_tui:read(setelement(2, Back, 1000), ~"[", 1100),
+    ?assertEqual({[{char, $[}], <<>>}, shikisha_tui:fired(Typed, 3100)),
+    %% What waits for the rest of a paste has a timer, and is a paste when
+    %% the rest comes before it fires, even past the gap.
+    ?assertMatch(
+        #{held := Ref} when is_reference(Ref), shikisha_tui:held(#{unread => Bracket, held => none})
+    ),
+    ?assertMatch(#{held := none}, shikisha_tui:held(#{unread => Quiet, held => none})),
+    {[], Late} = shikisha_tui:read(Pressed, ~"[", 2900),
+    ?assertEqual({[{paste, ~"ad"}], <<>>}, shikisha_tui:read(Late, ~"200~ad\e[201~", 3100)).
