@@ -4,7 +4,10 @@
 %% `claude -p` speaking stream-json in both directions. The wire format
 %% itself is `shikisha_proto`.
 
--export([modes/0, args/1, open/1, decode/2, user/2, allow/2, deny/3, interrupt/1, mode/2]).
+-export([
+    modes/0, args/1, stderr/0, open/1, decode/2, user/2, allow/2, deny/3, interrupt/1, mode/2
+]).
+-export([code_change/1]).
 
 -define(FLAGS, [
     "-p",
@@ -32,15 +35,19 @@ args(#{model := Model, args := Args} = Start) ->
 wanted(#{mode := undefined}) -> [];
 wanted(#{mode := Mode}) -> ["--permission-mode", binary_to_list(Mode)].
 
+%% A line of `claude` that is no JSON is shown as it is.
+-spec stderr() -> mixed.
+stderr() ->
+    mixed.
+
 %% Nothing to say first, and nothing to remember between lines.
 -spec open(shikisha_driver:start()) -> {iodata(), shikisha_driver:state()}.
 open(_Start) ->
     {[], none}.
 
--spec decode(binary(), shikisha_driver:state()) ->
-    {shikisha_proto:event(), iodata(), shikisha_driver:state()}.
+-spec decode(binary(), shikisha_driver:state()) -> shikisha_driver:step().
 decode(Line, State) ->
-    {shikisha_proto:decode(Line), [], State}.
+    {[shikisha_proto:decode(Line)], [], State}.
 
 -spec user(binary(), shikisha_driver:state()) -> {iodata(), shikisha_driver:state()}.
 user(Text, State) ->
@@ -56,13 +63,17 @@ allow(Request, State) ->
 deny(Request, Message, State) ->
     {shikisha_proto:deny(Request, Message), State}.
 
--spec interrupt(shikisha_driver:state()) -> {iodata(), shikisha_driver:state()}.
+-spec interrupt(shikisha_driver:state()) -> shikisha_driver:step().
 interrupt(State) ->
-    {shikisha_proto:interrupt(request_id()), State}.
+    {[], shikisha_proto:interrupt(request_id()), State}.
 
 -spec mode(binary(), shikisha_driver:state()) -> {iodata(), shikisha_driver:state()}.
 mode(Mode, State) ->
     {shikisha_proto:mode(request_id(), Mode), State}.
+
+-spec code_change(shikisha_driver:state()) -> shikisha_driver:state().
+code_change(State) ->
+    State.
 
 request_id() ->
     integer_to_binary(erlang:unique_integer([positive])).

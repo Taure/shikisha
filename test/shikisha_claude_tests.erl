@@ -52,11 +52,16 @@ wire_test() ->
         {shikisha_proto:deny(Request, ~"no"), State}, shikisha_claude:deny(Request, ~"no", State)
     ),
     Line = ~"{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\",\"model\":\"m\"}",
-    ?assertEqual({{init, ~"s", ~"m", ~""}, [], State}, shikisha_claude:decode(Line, State)),
-    ?assertEqual({{noise, ~"not json"}, [], State}, shikisha_claude:decode(~"not json", State)).
+    ?assertEqual({[{init, ~"s", ~"m", ~""}], [], State}, shikisha_claude:decode(Line, State)),
+    ?assertEqual({[{noise, ~"not json"}], [], State}, shikisha_claude:decode(~"not json", State)),
+    ?assertEqual(mixed, shikisha_claude:stderr()),
+    ?assertEqual(State, shikisha_claude:code_change(State)).
 
 control_test() ->
-    Sent = fun({Out, none}) -> json:decode(iolist_to_binary(Out)) end,
+    Sent = fun
+        ({Out, none}) -> json:decode(iolist_to_binary(Out));
+        ({[], Out, none}) -> json:decode(iolist_to_binary(Out))
+    end,
     ?assertMatch(
         #{
             ~"type" := ~"control_request",
@@ -69,7 +74,3 @@ control_test() ->
         #{~"request" := #{~"subtype" := ~"set_permission_mode", ~"mode" := ~"plan"}},
         Sent(shikisha_claude:mode(~"plan", none))
     ).
-
-driver_test() ->
-    ?assertEqual([claude], shikisha_driver:agents()),
-    ?assertEqual(shikisha_claude, shikisha_driver:module(claude)).

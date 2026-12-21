@@ -7,8 +7,13 @@
 %%
 %% Every callback that makes output answers the lines to write and its own
 %% state, which the session keeps and hands back.
+%%
+%% A driver may write without being asked: a handshake, the next prompt, a
+%% refusal of something the CLI wants. It never grants a request for
+%% permission by itself. That is written only in `allow/2`, which the session
+%% calls for the request an operator named.
 
--export([module/1, agents/0]).
+-export([module/1, modules/0, agents/0]).
 
 -type agent() :: claude.
 -type state() :: term().
@@ -20,7 +25,10 @@
     args := [string()]
 }.
 
--export_type([agent/0, state/0, start/0]).
+%% The events to act on in their order, the lines to write, the state.
+-type step() :: {[shikisha_proto:event()], iodata(), state()}.
+
+-export_type([agent/0, state/0, start/0, step/0]).
 
 %% The modes an operator may pick. A mode that skips every permission
 %% request has no place in this list.
@@ -28,14 +36,23 @@
 %% The arguments after the configured command. With a `session_id` they
 %% resume that session.
 -callback args(start()) -> [string()].
+%% Whether what the CLI writes to stderr is read with its output, as lines
+%% that are no events, or is left apart. Two writers on one pipe can cut a
+%% long line of each other in two.
+-callback stderr() -> mixed | apart.
 %% Called when the port is open, before any line is read.
 -callback open(start()) -> {iodata(), state()}.
--callback decode(binary(), state()) -> {shikisha_proto:event(), iodata(), state()}.
+%% One line of output. It can stand for no event or for several.
+-callback decode(binary(), state()) -> step().
 -callback user(binary(), state()) -> {iodata(), state()}.
 -callback allow(shikisha_proto:permission(), state()) -> {iodata(), state()}.
 -callback deny(shikisha_proto:permission(), binary(), state()) -> {iodata(), state()}.
--callback interrupt(state()) -> {iodata(), state()}.
+%% The events are for what the interrupt settles at once, such as a request
+%% that is no longer open.
+-callback interrupt(state()) -> step().
 -callback mode(binary(), state()) -> {iodata(), state()}.
+%% The state of a build before this one, in the shape of this one.
+-callback code_change(state()) -> state().
 
 %% The set is closed: a name from outside is matched here, never applied.
 -spec agents() -> [agent()].
@@ -44,3 +61,8 @@ agents() ->
 
 -spec module(agent()) -> module().
 module(claude) -> shikisha_claude.
+
+%% The module of every agent, each once.
+-spec modules() -> [module()].
+modules() ->
+    [shikisha_claude].

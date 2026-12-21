@@ -91,6 +91,15 @@ console is a client that attaches over a unix socket and can detach.
   process. The session never names a CLI's flags or JSON; that is the
   driver's. The agents are the closed set in `shikisha_driver:module/1`: a
   name from a peer is matched there, never applied.
+- A driver may write without being asked, but it never grants a request for
+  permission by itself: that is written only in its `allow/2`, for the
+  request an operator named. No driver has a mode in `modes/0` that answers
+  every request. Keep `never_grants_test_` and `modes_test_` of
+  `shikisha_driver_tests` passing; a new driver gets a clause there.
+- A session keeps the state of its driver. A change to its shape comes with
+  the driver's `code_change/1`, and `shikisha_reload` holds the sessions for
+  a new driver as it does for a new `shikisha_session`. Keep `driven`,
+  `driven_interrupt` and the driver step of `reload_carries` passing.
 - The permission modes an operator can set are `shikisha_proto:modes/0`.
   `bypassPermissions` and `dontAsk` stay out of it. The mode shown is the one
   the CLI reports, never the one that was asked for.

@@ -27,7 +27,9 @@
     missing_command/1,
     stop_kills/1,
     watch/1,
-    fleet_restart/1
+    fleet_restart/1,
+    driven/1,
+    driven_interrupt/1
 ]).
 
 all() ->
@@ -55,7 +57,9 @@ all() ->
         missing_command,
         stop_kills,
         watch,
-        fleet_restart
+        fleet_restart,
+        driven,
+        driven_interrupt
     ].
 
 init_per_suite(Config) ->
@@ -354,6 +358,43 @@ fleet_restart(_Config) ->
     #{state := idle} = info(Id),
     {ok, Next} = shikisha:start_session(#{}),
     ?assert(Next > Id).
+
+%% What a driver answers to a line is all used: its events in their order,
+%% the lines it wants written, and the state it is handed with the next line.
+driven(_Config) ->
+    {ok, Id} = shikisha:start_session(#{}),
+    Pid = counting(Id),
+    ok = shikisha:send(Id, ~"hi"),
+    until(fun() -> lists:member(~"echo: from the driver", log(Id)) end),
+    _ = state(Id, idle),
+    ?assertEqual(
+        [~"> hi", ~"echo: hi", ~"the driver read a result", ~"✓ done"],
+        lists:sublist(log(Id), 4)
+    ),
+    {_, #{dstate := Count}} = sys:get_state(Pid),
+    ?assert(Count > 101).
+
+%% An interrupt can settle a request by itself, and the session then no
+%% longer holds it for an answer.
+driven_interrupt(_Config) ->
+    {ok, Id} = shikisha:start_session(#{}),
+    _ = counting(Id),
+    ok = shikisha:send(Id, ~"two"),
+    #{pending := [#{id := ~"req-a"}, #{id := ~"req-b"}]} = state(Id, awaiting_permission),
+    ok = shikisha:interrupt(Id),
+    until(fun() -> not lists:member(~"req-a", [Request || #{id := Request} <- pending(Id)]) end),
+    ?assertEqual({error, another_request}, shikisha:allow(Id, ~"req-a")).
+
+%% Swaps the driver of a running session for the one of the tests.
+counting(Id) ->
+    {ok, Pid} = shikisha_fleet:pid(Id),
+    _ = sys:replace_state(Pid, fun({State, #{} = Data}) ->
+        {State, Data#{driver := shikisha_counting_driver, dstate := 0}}
+    end),
+    Pid.
+
+pending(Id) ->
+    maps:get(pending, info(Id)).
 
 %% Without specs these come back untyped, which is what a test wants: it
 %% matches on the one shape it expects, or passes a value the spec forbids.

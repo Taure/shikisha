@@ -928,6 +928,22 @@ reload_carries(Config) ->
     ?assertMatch(#{carried := true}, peer:call(Peer, sys, get_state, [shikisha_fleet])),
     ?assertMatch(#{state := working, os_pid := OsPid}, info(Console, Id)),
 
+    %% A new driver alone holds the sessions too, and they have it carry over
+    %% what it kept.
+    Driver = patched(
+        Config,
+        shikisha_claude,
+        ~"code_change(State) ->\n    State.",
+        ~"code_change(_State) ->\n    carried."
+    ),
+    Driven = build(Config, [{shikisha_claude, Driver}]),
+    ok = peer:call(Peer, application, set_env, [shikisha, escript, Driven]),
+    Claude = {ok, #{loaded => [shikisha_claude], detached => false}},
+    until(fun() -> reloaded(Shell) =:= Claude end, 500),
+    {ok, Session} = peer:call(Peer, shikisha_fleet, pid, [Id]),
+    ?assertMatch({working, #{dstate := carried}}, peer:call(Peer, sys, get_state, [Session])),
+    ?assertMatch(#{state := working, os_pid := OsPid}, info(Console, Id)),
+
     Mine = shikisha_conn:version(),
     Version = fun(Number) -> iolist_to_binary(io_lib:format("-define(VERSION, ~b).", [Number])) end,
     Conn = patched(Config, shikisha_conn, Version(Mine), Version(Mine + 1)),

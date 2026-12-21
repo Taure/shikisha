@@ -75,7 +75,7 @@ init(#{id := Id, cwd := Cwd, command := Command} = Opts) ->
         cwd => Cwd,
         command => Command,
         driver => shikisha_driver:module(claude),
-        dstate => undefined,
+        dstate => none,
         args => maps:get(args, Opts, []),
         model => maps:get(model, Opts, ~""),
         mode => maps:get(mode, Opts, ~""),
@@ -118,8 +118,7 @@ handle_event(info, {Port, {data, {eol, Chunk}}}, State, #{port := Port} = Data) 
     #{driver := Driver, dstate := DState} = Data,
     Line = iolist_to_binary([Buffer, Chunk]),
     notify(Data),
-    {Event, Out, Next} = Driver:decode(Line, DState),
-    event(Event, State, driven({Out, Next}, Data#{buffer := []}));
+    stepped(Driver:decode(Line, DState), State, Data#{buffer := []});
 handle_event(info, {Port, {exit_status, Status}}, _State, #{port := Port} = Data) ->
     exited(Status, Data);
 handle_event(info, _Other, _State, _Data) ->
@@ -179,7 +178,8 @@ handle_event({call, From}, {mode, Mode}, _State, #{driver := Driver, dstate := D
 handle_event({call, From}, interrupt, State, #{driver := Driver, dstate := DState} = Data) when
     State =/= idle
 ->
-    {keep_state, driven(Driver:interrupt(DState), Data), [{reply, From, ok}]};
+    {next_state, Next, Interrupted} = stepped(Driver:interrupt(DState), State, Data),
+    {next_state, Next, Interrupted, [{reply, From, ok}]};
 handle_event({call, From}, interrupt, idle, _Data) ->
     {keep_state_and_data, [{reply, From, {error, idle}}]};
 handle_event({call, From}, _Request, _State, _Data) ->
@@ -197,8 +197,8 @@ terminate(_Reason, _State, _Data) ->
 
 %% Called by `shikisha_reload` with the session held still. A build that
 %% changes what `Data` holds carries the old shape over here.
-code_change(_Vsn, State, #{driver := _} = Data, _Extra) ->
-    {ok, State, Data};
+code_change(_Vsn, State, #{driver := Driver, dstate := DState} = Data, _Extra) ->
+    {ok, State, Data#{dstate := Driver:code_change(DState)}};
 %% A session from before there were drivers runs `claude`, whose driver keeps
 %% nothing between lines.
 code_change(_Vsn, State, Data, _Extra) ->
@@ -209,6 +209,20 @@ kill(OsPid) when is_integer(OsPid) ->
     ok;
 kill(undefined) ->
     ok.
+
+%% What a driver made of a line: its lines are written, its state kept and
+%% its events acted on in their order.
+stepped({Events, Out, DState}, State, Data) ->
+    events(Events, State, driven({Out, DState}, Data)).
+
+events([], State, Data) ->
+    {next_state, State, Data};
+events([Event | Rest], State, Data) ->
+    case event(Event, State, Data) of
+        {next_state, Next, Changed} -> events(Rest, Next, Changed);
+        {keep_state, Changed} -> events(Rest, State, Changed);
+        keep_state_and_data -> events(Rest, State, Data)
+    end.
 
 event({init, Session, Model, Mode}, _State, Data) ->
     {keep_state, keep(moded(Mode, Data#{session_id := Session, model := Model}))};
@@ -290,14 +304,19 @@ exited(Status, #{id := Id} = Data) ->
 
 open(#{cwd := Cwd, command := [Executable | Fixed], driver := Driver} = Data) ->
     Start = start(Data),
+    Stderr =
+        case Driver:stderr() of
+            mixed -> [stderr_to_stdout];
+            apart -> []
+        end,
     Port = open_port({spawn_executable, Executable}, [
         {args, Fixed ++ Driver:args(Start)},
         {cd, Cwd},
         {line, ?LINE_BYTES},
         binary,
         exit_status,
-        stderr_to_stdout,
         hide
+        | Stderr
     ]),
     OsPid =
         case erlang:port_info(Port, os_pid) of
@@ -306,7 +325,6 @@ open(#{cwd := Cwd, command := [Executable | Fixed], driver := Driver} = Data) ->
         end,
     driven(Driver:open(Start), Data#{port := Port, os_pid := OsPid, buffer := []}).
 
-%% What a driver is told about the session it starts or resumes.
 start(#{cwd := Cwd, session_id := Session, model := Model, wanted := Wanted, args := Args}) ->
     #{cwd => Cwd, session_id => Session, model => Model, mode => Wanted, args => Args}.
 
@@ -320,7 +338,6 @@ prompt(Text, #{title := Title, driver := Driver, dstate := DState} = Data) ->
         end,
     add([[{[bold, cyan], ~"> "}, {[bold], Line}] || Line <- Lines], Titled).
 
-%% Writes what a driver wants sent and keeps what it wants kept.
 driven({Out, DState}, Data) ->
     write(Out, Data),
     Data#{dstate := DState}.
