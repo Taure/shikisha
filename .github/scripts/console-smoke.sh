@@ -92,12 +92,18 @@ sleep 0.3
 }
 
 # A long paste while the log is out comes in many reads and is dropped
-# whole: the console still answers keys after it.
+# whole: the console still answers keys after it. What of it comes after
+# the frame is back is a paste there, which the footer may say it ignored,
+# so the frame is known by its header.
 $tmux send-keys o
 shows "any key goes back"
 printf '%04000d' 0 > "$dir/paste"
 $tmux load-buffer "$dir/paste" \; paste-buffer -p
-shows "a allow"
+shows "waiting on you"
+"$bin" ls | grep -q "awaiting_permission" || {
+    echo "the paste while the log was out answered the request"
+    exit 1
+}
 
 # Esc that comes back from the scrollback is that key and nothing else:
 # the search it would clear stays.
