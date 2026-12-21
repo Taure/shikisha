@@ -124,11 +124,14 @@
 ).
 %% What shows nothing and would ride along in what is copied: every format
 %% character but ZWJ, fillers, and the variation selectors past the two that
-%% pick text or emoji. ZWJ and those two go too after plain ASCII other than
-%% a digit, `#` or `*`, which they turn into a keycap, and in runs of more
-%% than two. Each is left out.
--define(INVISIBLE,
-    ~B"(?!\x{200d})[\p{Cf}\x{2065}\x{34f}\x{115f}\x{1160}\x{17b4}\x{17b5}\x{180b}-\x{180f}\x{3164}\x{fe00}-\x{fe0d}\x{ffa0}\x{e0100}-\x{e01ef}]|(?<=[\x{0}-\x{22}\x{24}-\x{29}\x{2b}-\x{2f}\x{3a}-\x{7f}])[\x{200d}\x{fe0e}\x{fe0f}]+|(?<=[\x{200d}\x{fe0e}\x{fe0f}]{2})[\x{200d}\x{fe0e}\x{fe0f}]+"
+%% pick text or emoji. Each is left out.
+-define(SILENT,
+    ~B"(?!\x{200d})[\p{Cf}\x{2065}\x{34f}\x{115f}\x{1160}\x{17b4}\x{17b5}\x{180b}-\x{180f}\x{3164}\x{fe00}-\x{fe0d}\x{ffa0}\x{e0100}-\x{e01ef}]"
+).
+%% ZWJ and those two selectors where no emoji or keycap is built: after
+%% anything else, and past two in a row. Each is left out.
+-define(JOINERS,
+    ~B"(?<![\p{ExtPict}\x{20e3}\x{1f3fb}-\x{1f3ff}0-9#*\x{200d}\x{fe0e}\x{fe0f}])[\x{200d}\x{fe0e}\x{fe0f}]+|(?<=[\x{200d}\x{fe0e}\x{fe0f}]{2})[\x{200d}\x{fe0e}\x{fe0f}]+"
 ).
 %% What `safe/1` takes out: every control and format character, and the line
 %% and paragraph separators. A frame keeps the format characters that join an
@@ -1356,11 +1359,44 @@ fit(Line, Cols) ->
     end.
 
 clean(Line) ->
-    [{Style, plain(Text)} || {Style, Text} <- Line, Text =/= <<>>].
+    joined([{Style, plain(Text)} || {Style, Text} <- Line, Text =/= <<>>], <<>>).
 
 plain(Text) ->
     Blank = re:replace(Text, ?UNSAFE, ~" ", [global, unicode, {return, binary}]),
-    re:replace(Blank, ?INVISIBLE, ~"", [global, unicode, {return, binary}]).
+    re:replace(Blank, ?SILENT, ~"", [global, unicode, {return, binary}]).
+
+%% Joiners are judged by what is shown before them, in the span before too,
+%% once everything that is left out is gone.
+joined([{Style, Text} | Spans], Before) ->
+    case joiners(Text, Before) of
+        <<>> -> joined(Spans, Before);
+        Kept -> [{Style, Kept} | joined(Spans, last_two(<<Before/binary, Kept/binary>>))]
+    end;
+joined([], _Before) ->
+    [].
+
+joiners(Text, Before) ->
+    Size = byte_size(Before),
+    case
+        re:replace(<<Before/binary, Text/binary>>, ?JOINERS, ~"", [
+            global, unicode, {return, binary}
+        ])
+    of
+        <<Before:Size/binary, Kept/binary>> -> Kept;
+        _ -> re:replace(Text, ?JOINERS, ~"", [global, unicode, {return, binary}])
+    end.
+
+%% At least the last two characters of a text.
+last_two(Text) ->
+    Size = byte_size(Text),
+    Tail = lead(binary:part(Text, Size, -min(8, Size))),
+    case string:slice(Tail, most(0, string:length(Tail) - 2)) of
+        <<Two/binary>> -> Two;
+        _ -> <<>>
+    end.
+
+lead(<<2#10:2, _:6, Rest/binary>>) -> lead(Rest);
+lead(Text) -> Text.
 
 text(Line) ->
     iolist_to_binary([Text || {_, Text} <- Line]).

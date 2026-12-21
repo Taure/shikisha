@@ -84,6 +84,7 @@ shows "any key goes back"
 printf '%04000d' 0 > "$dir/paste"
 $tmux load-buffer "$dir/paste" \; paste-buffer -p
 shows "a allow"
+# Esc alone, with nothing after it, is still the key.
 $tmux send-keys '?'
 shows "any key closes this"
 $tmux send-keys Escape
