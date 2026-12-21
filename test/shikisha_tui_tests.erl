@@ -2,26 +2,51 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
+%% A paste past the cap is skipped to its end, never read as keys, however
+%% its end is cut across reads.
+read_overflow_test() ->
+    Big = <<"\e[200~", (binary:copy(~"x", 1 bsl 20))/binary>>,
+    {[], Skip} = shikisha_tui:read(<<>>, Big, 0),
+    ?assertMatch({skip, _, 0}, Skip),
+    {[], Still} = shikisha_tui:read(Skip, ~"a q x", 10),
+    ?assertMatch({skip, _, 10}, Still),
+    ?assertEqual({[{char, $q}], <<>>}, shikisha_tui:read(Still, ~"aa\e[201~q", 20)),
+    {[], Half} = shikisha_tui:read(Still, ~"aa\e[20", 20),
+    ?assertEqual({[{char, $q}], <<>>}, shikisha_tui:read(Half, ~"1~q", 30)).
+
+%% A skip that hears nothing for a while ends: the next key is a key.
+read_gap_test() ->
+    {[], Skip} = shikisha_tui:read(<<>>, <<"\e[200~", (binary:copy(~"x", 1 bsl 20))/binary>>, 0),
+    ?assertEqual({[{char, $q}], <<>>}, shikisha_tui:read(Skip, ~"q", 5000)).
+
+%% The start of a paste cut across two reads is still a paste.
+read_split_start_test() ->
+    {[{char, $x}], Rest} = shikisha_tui:read(<<>>, ~"x\e[20", 0),
+    ?assertEqual({[{paste, ~"ad"}], <<>>}, shikisha_tui:read(Rest, ~"0~ad\e[201~", 0)).
+
 %% A paste begun while the log is out and ended in a read that is dropped
 %% leaves nothing behind: the next key is a key.
 dropped_paste_test() ->
     Start = <<"\e[200~", (binary:copy(~"x", 1018))/binary>>,
-    Begun = shikisha_tui:dropped(<<>>, Start),
+    {[], Begun} = shikisha_tui:read(<<>>, Start, 0),
     ?assertEqual(Start, Begun),
-    Ended = shikisha_tui:dropped(Begun, <<(binary:copy(~"x", 500))/binary, "\e[201~">>),
+    {[{paste, _}], Ended} = shikisha_tui:read(
+        Begun, <<(binary:copy(~"x", 500))/binary, "\e[201~">>, 0
+    ),
     ?assertEqual(<<>>, Ended),
-    ?assertEqual({[{char, $q}], <<>>}, shikisha_screen:keys(<<Ended/binary, "q">>)).
+    ?assertEqual({[{char, $q}], <<>>}, shikisha_tui:read(Ended, ~"q", 0)).
 
-%% What a dropped paste holds is never read as keys, however it is cut.
-dropped_whole_test() ->
+%% What a paste holds is never read as keys, however it is cut after its
+%% escape.
+read_whole_test() ->
     Paste = <<"\e[200~a", 3, "q\e[201~">>,
     _ = [
-        ?assertEqual(
-            <<>>,
-            shikisha_tui:dropped(
-                shikisha_tui:dropped(<<>>, binary:part(Paste, 0, Cut)),
-                binary:part(Paste, Cut, byte_size(Paste) - Cut)
-            )
+        ?assertMatch(
+            {[{paste, ~"aq"}], <<>>},
+            begin
+                {[], Rest} = shikisha_tui:read(<<>>, binary:part(Paste, 0, Cut), 0),
+                shikisha_tui:read(Rest, binary:part(Paste, Cut, byte_size(Paste) - Cut), 0)
+            end
         )
-     || Cut <- lists:seq(0, byte_size(Paste))
+     || Cut <- lists:seq(2, byte_size(Paste) - 1)
     ].
