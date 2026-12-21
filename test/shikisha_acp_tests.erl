@@ -230,6 +230,45 @@ updates_test() ->
     Gave = Ended#{content => [#{type => content, content => text(~"out")}]},
     ?assertEqual({[], [], State}, feed(update(Gave), State)).
 
+%% What a call gave back is read whole, from an agent that sends all of it in
+%% each update, as ACP says, and from one that sends only what is new.
+streamed_test() ->
+    Call = #{
+        sessionUpdate => tool_call,
+        toolCallId => ~"t1",
+        title => ~"bash",
+        rawInput => #{command => ~"ls"}
+    },
+    {[{log, [_]}], [], Told} = feed(update(Call), busy()),
+    Out = fun(Text) ->
+        #{
+            sessionUpdate => tool_call_update,
+            toolCallId => ~"t1",
+            status => in_progress,
+            content => [#{type => content, content => text(Text)}]
+        }
+    end,
+    Done = #{sessionUpdate => tool_call_update, toolCallId => ~"t1", status => completed},
+    Whole = [
+        [{[dim], <<"  ⎿ a…"/utf8>>}],
+        {detail, [{[dim], ~"    a"}]},
+        {detail, [{[dim], ~"    b"}]},
+        {detail, [{[dim], ~"    c"}]}
+    ],
+    Fed = fun(Updates) ->
+        lists:foldl(
+            fun(Update, {_, _, State}) -> feed(update(Update), State) end, {[], [], Told}, Updates
+        )
+    end,
+    ?assertMatch({[{log, Whole}], [], _}, Fed([Out(~"a\n"), Out(~"b\n"), Out(~"c\n"), Done])),
+    ?assertMatch(
+        {[{log, Whole}], [], _}, Fed([Out(~"a\n"), Out(~"a\nb\n"), Out(~"a\nb\nc"), Done])
+    ),
+    %% What would take it past a megabyte is dropped.
+    Big = binary:copy(~"x", 1 bsl 20),
+    {[{log, [Line | _]}], [], _} = Fed([Out(~"a\n"), Out(Big), Done]),
+    ?assertEqual([{[dim], <<"  ⎿ a…"/utf8>>}], Line).
+
 %% What a call runs may come after the call was named. It is logged once,
 %% when that is known, and a null leaves what was said as it was.
 late_input_test() ->
