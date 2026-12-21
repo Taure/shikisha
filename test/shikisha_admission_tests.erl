@@ -50,22 +50,53 @@ pages_bounded_test() ->
     ?assertEqual(undefined, shikisha_admission:parse(<<"MemAvailable: ", Long/binary, " kB\n">>)).
 
 output_test() ->
-    ?assertEqual(~"\n", shikisha_admission:output("/bin/echo")),
-    ?assertEqual(undefined, shikisha_admission:output("/usr/bin/false")),
-    ?assertEqual(undefined, shikisha_admission:output("/no/such/program")),
-    ?assertEqual(undefined, shikisha_admission:output("echo")).
+    ?assertEqual(~"\n", shikisha_admission:output("/bin/echo", [])),
+    ?assertEqual(~"a b\n", shikisha_admission:output("/bin/echo", ["a", "b"])),
+    ?assertEqual(undefined, shikisha_admission:output("/usr/bin/false", [])),
+    ?assertEqual(undefined, shikisha_admission:output("/no/such/program", [])).
+
+%% A name that is not a full path would be looked for in the directory the
+%% daemon runs in, which is wherever its first console was started.
+output_full_path_test() ->
+    {ok, Here} = file:get_cwd(),
+    Planted = Here ++ "/shikisha-planted",
+    ok = file:write_file(Planted, ~"#!/bin/sh\necho planted\n"),
+    ok = file:change_mode(Planted, 8#700),
+    try
+        ?assertEqual(~"planted\n", shikisha_admission:output(Planted, [])),
+        ?assertEqual(undefined, shikisha_admission:output("shikisha-planted", [])),
+        ?assertEqual(undefined, shikisha_admission:output("./shikisha-planted", []))
+    after
+        file:delete(Planted)
+    end.
 
 %% A program that never stops printing is closed, and leaves nothing behind
-%% in the mailbox of the process that asked.
+%% in the mailbox of the process that asked, also when that one traps exits.
 output_bounded_test() ->
-    ?assertEqual(undefined, shikisha_admission:output("/usr/bin/yes")),
-    ?assertEqual(
-        none,
-        receive
-            Message -> Message
-        after 0 -> none
-        end
-    ).
+    Trapped = process_flag(trap_exit, true),
+    try
+        ?assertEqual(undefined, shikisha_admission:output("/usr/bin/yes", [])),
+        ?assertEqual(~"\n", shikisha_admission:output("/bin/echo", [])),
+        ?assertEqual(
+            none,
+            receive
+                Message -> Message
+            after 100 -> none
+            end
+        )
+    after
+        process_flag(trap_exit, Trapped)
+    end.
+
+%% A program that prints nothing and never ends is killed, not left behind.
+output_hung_test_() ->
+    {timeout, 20, fun() ->
+        Mark = "174" ++ integer_to_list(erlang:unique_integer([positive])),
+        Started = erlang:monotonic_time(millisecond),
+        ?assertEqual(undefined, shikisha_admission:output("/bin/sleep", [Mark])),
+        ?assert(erlang:monotonic_time(millisecond) - Started < 10000),
+        ?assertEqual([], os:cmd("pgrep -f 'sleep " ++ Mark ++ "$'"))
+    end}.
 
 %% Linux and macOS are the systems shikisha runs on, and on both it knows.
 free_mb_test() ->

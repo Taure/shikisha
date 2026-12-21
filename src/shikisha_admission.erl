@@ -1,6 +1,6 @@
 -module(shikisha_admission).
 
--export([check/1, free_mb/0, parse/1, pages/1, output/1]).
+-export([check/1, free_mb/0, parse/1, pages/1, output/2]).
 
 -define(VM_STAT, "/usr/bin/vm_stat").
 -define(OUTPUT_MAX, 8192).
@@ -32,7 +32,7 @@ check(#{}) ->
 free_mb() ->
     case os:type() of
         {unix, darwin} ->
-            case output(?VM_STAT) of
+            case output(?VM_STAT, []) of
                 undefined -> undefined;
                 Stat -> pages(Stat)
             end;
@@ -45,15 +45,23 @@ free_mb() ->
             undefined
     end.
 
-%% What a program prints. It is started by its full path and without a shell,
-%% so nothing found through PATH or in the daemon's directory runs in its
-%% place, and it is closed when it prints too much or takes too long.
--spec output(file:filename()) -> binary() | undefined.
-output(Program) ->
-    try open_port({spawn_executable, Program}, [binary, exit_status, in]) of
-        Port -> printed(Port, <<>>, erlang:monotonic_time(millisecond) + ?OUTPUT_MS)
-    catch
-        error:_ -> undefined
+%% What a program prints. It is named by its full path and started without
+%% a shell, so nothing found through PATH or in the daemon's directory runs
+%% in its place. One that prints too much or takes too long is killed.
+-spec output(file:filename(), [string()]) -> binary() | undefined.
+output(Program, Args) ->
+    case filename:pathtype(Program) of
+        absolute ->
+            try open_port({spawn_executable, Program}, [{args, Args}, binary, exit_status, in]) of
+                Port ->
+                    %% A caller that traps exits is not told that the port closed.
+                    true = unlink(Port),
+                    printed(Port, <<>>, erlang:monotonic_time(millisecond) + ?OUTPUT_MS)
+            catch
+                error:_ -> undefined
+            end;
+        _ ->
+            undefined
     end.
 
 printed(Port, Printed, _Deadline) when byte_size(Printed) > ?OUTPUT_MAX ->
@@ -66,14 +74,14 @@ printed(Port, Printed, Deadline) ->
     after left(Deadline) -> closed(Port)
     end.
 
--spec left(integer()) -> non_neg_integer().
-left(Deadline) ->
-    case Deadline - erlang:monotonic_time(millisecond) of
-        Ms when Ms > 0 -> Ms;
-        _ -> 0
-    end.
-
+%% Closing the port only closes the pipe: a program that waits on something
+%% else would stay.
 closed(Port) ->
+    _ =
+        case erlang:port_info(Port, os_pid) of
+            {os_pid, OsPid} when is_integer(OsPid) -> os:cmd("kill -9 " ++ integer_to_list(OsPid));
+            _ -> []
+        end,
     try
         port_close(Port)
     catch
@@ -85,6 +93,13 @@ flushed(Port) ->
     receive
         {Port, _} -> flushed(Port)
     after 0 -> undefined
+    end.
+
+-spec left(integer()) -> non_neg_integer().
+left(Deadline) ->
+    case Deadline - erlang:monotonic_time(millisecond) of
+        Ms when Ms > 0 -> Ms;
+        _ -> 0
     end.
 
 -spec parse(binary()) -> non_neg_integer() | undefined.

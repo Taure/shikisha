@@ -158,10 +158,15 @@ console is a client that attaches over a unix socket and can detach.
   job in CI runs `.github/scripts/console-smoke.sh` on both and the suites on
   macOS.
 - A program the daemon runs for itself is started with
-  `shikisha_admission:output/1`: by its full path and without a shell, never
+  `shikisha_admission:output/2`: by its full path and without a shell, never
   by its name with `os:cmd/1`, which would find it through PATH and the
-  daemon's directory. The `kill` of a session is the shell's own. Keep
-  `output_test` and `output_bounded_test` passing.
+  daemon's directory. The `kill` in `os:cmd/1` is the shell's own. Keep
+  `output_test`, `output_full_path_test`, `output_bounded_test` and
+  `output_hung_test_` passing.
+- The directory of the socket is closed to others and owned by the user the
+  daemon or console runs as: `shikisha_server:guarded/1` checks both, and a
+  new directory is made under another name and renamed, so that it is never
+  seen open. Keep `owned_test` and `never_open_test` passing.
 - On macOS the log is under the home directory whatever `XDG_CACHE_HOME`
   says. A test or script that starts a daemon sets `HOME` as well.
 

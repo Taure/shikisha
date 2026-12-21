@@ -4,7 +4,17 @@
 -include_lib("kernel/include/logger.hrl").
 -include_lib("kernel/include/file.hrl").
 
--export([start_link/1, attach/0, detach/0, shutdown/1, wait/0, wait/1, guarded/1, private/1]).
+-export([
+    start_link/1,
+    attach/0,
+    detach/0,
+    shutdown/1,
+    wait/0, wait/1,
+    guarded/1,
+    private/1,
+    owned/2,
+    me/0
+]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
 
 -define(IDLE_MS, 30000).
@@ -62,9 +72,48 @@ wait(Ms) ->
 -spec guarded(file:filename_all()) -> ok | {error, term()}.
 guarded(Dir) ->
     case file:read_link_info(Dir) of
-        {ok, #file_info{type = directory, mode = Mode}} when Mode band 8#077 =:= 0 -> ok;
-        {ok, _} -> {error, {shared_directory, Dir}};
-        {error, Reason} -> {error, Reason}
+        {ok, Info} ->
+            case owned(Info, me()) of
+                true -> ok;
+                false -> {error, {shared_directory, Dir}}
+            end;
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+%% A directory closed to others, and ours. The mode alone does not say so:
+%% another user can close a directory of theirs and let us in by other means,
+%% as an access list on macOS does, which the mode does not show.
+-spec owned(file:file_info(), non_neg_integer() | undefined) -> boolean().
+owned(#file_info{type = directory, mode = Mode, uid = Owner}, Me) when
+    is_integer(Mode), Mode band 8#077 =:= 0
+->
+    Me =:= undefined orelse Owner =:= Me;
+owned(#file_info{}, _Me) ->
+    false.
+
+%% The user this runs as, where there is a way to ask that needs no PATH.
+-spec me() -> non_neg_integer() | undefined.
+me() ->
+    case os:type() of
+        {unix, linux} ->
+            case file:read_file_info("/proc/self") of
+                {ok, #file_info{uid = Uid}} when is_integer(Uid) -> Uid;
+                _ -> undefined
+            end;
+        {unix, darwin} ->
+            case shikisha_admission:output("/usr/bin/id", ["-u"]) of
+                undefined -> undefined;
+                Printed -> uid(string:trim(Printed))
+            end;
+        _ ->
+            undefined
+    end.
+
+uid(Digits) ->
+    case re:run(Digits, ~B"^\d{1,10}$", [{capture, none}]) of
+        match -> binary_to_integer(Digits);
+        nomatch -> undefined
     end.
 
 init(Path) ->
@@ -183,9 +232,13 @@ made(Dir, Hidden) when is_binary(Hidden) ->
         ok ?= file:change_mode(Hidden, 8#700),
         ok ?= file:rename(Hidden, Dir)
     else
-        {error, _} ->
+        {error, Reason} ->
             _ = file:del_dir(Hidden),
-            guarded(Dir)
+            %% Another daemon may have made the directory meanwhile.
+            case guarded(Dir) of
+                {error, enoent} -> {error, Reason};
+                Known -> Known
+            end
     end;
 made(Dir, _Hidden) ->
     {error, {bad_path, Dir}}.

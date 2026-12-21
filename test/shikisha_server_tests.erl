@@ -14,6 +14,30 @@ private_test() ->
     ?assertEqual({error, {shared_directory, Dir}}, shikisha_server:private(Dir)),
     ok = file:del_dir_r(Root).
 
+%% Closed to others is not enough: the directory has to be ours.
+owned_test() ->
+    Root = temp(),
+    {ok, #file_info{uid = Uid} = Info} = file:read_link_info(Root),
+    true = is_integer(Uid),
+    ?assertEqual(Uid, shikisha_server:me()),
+    ?assert(shikisha_server:owned(Info, Uid)),
+    ?assert(shikisha_server:owned(Info, undefined)),
+    ?assertNot(shikisha_server:owned(Info, Uid + 1)),
+    ?assertNot(shikisha_server:owned(Info#file_info{mode = 8#40750}, Uid)),
+    ?assertNot(shikisha_server:owned(Info#file_info{type = symlink}, Uid)),
+    ok = file:del_dir_r(Root).
+
+%% What stopped the directory from being made is what is answered.
+private_cause_test() ->
+    Root = temp(),
+    ok = file:change_mode(Root, 8#500),
+    try
+        ?assertEqual({error, eacces}, shikisha_server:private(filename:join(Root, "run")))
+    after
+        file:change_mode(Root, 8#700),
+        file:del_dir_r(Root)
+    end.
+
 %% A console looks at the directory while the daemon makes it. It must never
 %% find it open to others, or it refuses a daemon that is only starting.
 never_open_test() ->
