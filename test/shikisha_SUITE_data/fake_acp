@@ -1,0 +1,266 @@
+#!/usr/bin/env escript
+%%! -noshell
+
+%% An agent that speaks the Agent Client Protocol: JSON-RPC 2.0, one message
+%% a line. The flags say what it can do: `--resume` and `--load` are the two
+%% ways to take a conversation up again, `--locked` refuses every new one.
+
+main(Args) ->
+    ok = io:setopts([binary, {encoding, unicode}]),
+    put(args, Args),
+    loop().
+
+loop() ->
+    case io:get_line("") of
+        Line when is_binary(Line) ->
+            handle(json:decode(Line)),
+            loop();
+        _ ->
+            halt(0)
+    end.
+
+can(Flag) ->
+    lists:member(Flag, get(args)).
+
+handle(#{
+    ~"jsonrpc" := ~"2.0",
+    ~"method" := ~"initialize",
+    ~"id" := Id,
+    ~"params" := #{~"protocolVersion" := 1, ~"clientCapabilities" := #{}}
+}) ->
+    reply(Id, #{
+        protocolVersion => 1,
+        agentCapabilities => #{
+            loadSession => can("--load"),
+            sessionCapabilities => maps:from_list([{resume, #{}} || can("--resume")])
+        },
+        agentInfo => #{name => ~"fake-acp", version => ~"1"},
+        authMethods => []
+    });
+handle(#{
+    ~"method" := ~"session/new", ~"id" := Id, ~"params" := #{~"cwd" := Cwd, ~"mcpServers" := []}
+}) when is_binary(Cwd) ->
+    case can("--locked") of
+        true -> refuse(Id, -32000, ~"Authentication required");
+        false -> reply(Id, #{sessionId => ~"acp-1", modes => modes(~"ask")})
+    end;
+handle(#{
+    ~"method" := ~"session/resume",
+    ~"id" := Id,
+    ~"params" := #{~"sessionId" := Session, ~"cwd" := _, ~"mcpServers" := []}
+}) ->
+    case {can("--resume"), Session} of
+        {true, ~"gone"} -> refuse(Id, -32002, ~"Resource not found");
+        {true, _} -> reply(Id, #{modes => modes(~"ask")});
+        {false, _} -> refuse(Id, -32601, ~"Method not found")
+    end;
+handle(#{
+    ~"method" := ~"session/load",
+    ~"id" := Id,
+    ~"params" := #{~"sessionId" := Session, ~"cwd" := _, ~"mcpServers" := []}
+}) ->
+    case can("--load") of
+        true ->
+            update(Session, #{sessionUpdate => user_message_chunk, content => text(~"old words")}),
+            update(Session, #{sessionUpdate => agent_message_chunk, content => text(~"old answer")}),
+            reply(Id, null);
+        false ->
+            refuse(Id, -32601, ~"Method not found")
+    end;
+handle(#{
+    ~"method" := ~"session/prompt",
+    ~"id" := Id,
+    ~"params" := #{
+        ~"sessionId" := Session, ~"prompt" := [#{~"type" := ~"text", ~"text" := Text}]
+    }
+}) ->
+    undefined = get(turn),
+    put(turn, Id),
+    put(session, Session),
+    prompt(Text);
+handle(#{~"method" := ~"session/cancel", ~"params" := #{~"sessionId" := _}} = Json) ->
+    false = is_map_key(~"id", Json),
+    put(cancelled, true),
+    settle();
+handle(#{~"id" := Id, ~"result" := #{~"outcome" := Outcome}}) ->
+    answered(Id, Outcome);
+handle(#{~"id" := 50, ~"error" := #{~"code" := -32601}}) ->
+    say(~"no files"),
+    done(end_turn).
+
+%% A cancelled turn ends once every request it made has its answer.
+settle() ->
+    case {get(cancelled), get(waiting)} of
+        {true, Waiting} when Waiting =:= undefined; Waiting =:= [] -> done(cancelled);
+        _ -> ok
+    end.
+
+answered(Id, Outcome) ->
+    put(waiting, lists:delete(Id, get(waiting))),
+    Said =
+        case Outcome of
+            #{~"outcome" := ~"selected", ~"optionId" := Option} -> Option;
+            #{~"outcome" := ~"cancelled"} -> ~"cancelled"
+        end,
+    say(iolist_to_binary([json:encode(Id), ~" ", Said, ~"\n\n"])),
+    case {get(cancelled), get(waiting), Said} of
+        {true, _, _} ->
+            settle();
+        {_, [], ~"once"} ->
+            update(#{sessionUpdate => tool_call_update, toolCallId => ~"t1", status => completed}),
+            done(end_turn);
+        {_, [], _} ->
+            done(end_turn);
+        _ ->
+            ok
+    end.
+
+prompt(~"perm") ->
+    Input = #{command => ~"touch x"},
+    call(~"t1", ~"bash", Input),
+    ask(~"p-1", #{toolCallId => ~"t1"}, options());
+prompt(~"two") ->
+    _ = [
+        ask(
+            Id,
+            #{toolCallId => Tool, title => ~"bash", rawInput => #{command => Command}},
+            options()
+        )
+     || {Id, Tool, Command} <- [{7, ~"t7", ~"ls"}, {8, ~"t8", ~"rm -rf x"}]
+    ],
+    ok;
+prompt(~"always") ->
+    Options = [
+        #{optionId => ~"always", name => ~"Always", kind => allow_always},
+        #{optionId => ~"no", name => ~"Reject", kind => reject_once}
+    ],
+    ask(9, #{toolCallId => ~"t9", title => ~"bash", rawInput => #{command => ~"ls"}}, Options);
+prompt(~"bare") ->
+    ask(10, #{toolCallId => ~"t10"}, options());
+prompt(~"read") ->
+    emit(#{
+        jsonrpc => ~"2.0",
+        id => 50,
+        method => ~"fs/read_text_file",
+        params => #{sessionId => get(session), path => ~"/etc/passwd"}
+    });
+prompt(~"fail") ->
+    call(~"t2", ~"bash", #{command => ~"false"}),
+    update(#{
+        sessionUpdate => tool_call_update,
+        toolCallId => ~"t2",
+        status => failed,
+        content => [#{type => content, content => text(~"exit 1\nmore")}]
+    }),
+    done(end_turn);
+prompt(~"plan") ->
+    update(#{sessionUpdate => current_mode_update, currentModeId => ~"plan"}),
+    say(~"planning"),
+    done(end_turn);
+prompt(~"slow") ->
+    say(~"thinking");
+prompt(~"crash") ->
+    halt(7);
+prompt(~"noise") ->
+    io:put_chars(~"warning: not json\n"),
+    say(~"after noise"),
+    done(end_turn);
+prompt(~"big") ->
+    say(binary:copy(~"x", 200000)),
+    done(end_turn);
+prompt(~"refuse") ->
+    done(refusal);
+prompt(~"broken") ->
+    refuse(turn(), -32603, ~"Internal error");
+prompt(Text) ->
+    update(#{sessionUpdate => agent_thought_chunk, content => text(~"hm")}),
+    say(~"echo: "),
+    say(Text),
+    update(#{
+        sessionUpdate => usage_update,
+        used => 100,
+        size => 1000,
+        cost => #{amount => 0.01 * turns(), currency => ~"USD"}
+    }),
+    done(end_turn).
+
+turns() ->
+    Turns = get_or(turns, 0) + 1,
+    put(turns, Turns),
+    Turns.
+
+get_or(Key, Default) ->
+    case get(Key) of
+        undefined -> Default;
+        Value -> Value
+    end.
+
+options() ->
+    [
+        #{optionId => ~"always", name => ~"Always", kind => allow_always},
+        #{optionId => ~"once", name => ~"Allow", kind => allow_once},
+        #{optionId => ~"no", name => ~"Reject", kind => reject_once}
+    ].
+
+modes(Current) ->
+    #{
+        currentModeId => Current,
+        availableModes => [
+            #{id => ~"ask", name => ~"Ask"},
+            #{id => ~"plan", name => ~"Plan"},
+            #{id => ~"auto-approve", name => ~"Auto approve"}
+        ]
+    }.
+
+call(Id, Title, Input) ->
+    update(#{
+        sessionUpdate => tool_call,
+        toolCallId => Id,
+        title => Title,
+        kind => execute,
+        status => pending,
+        rawInput => Input
+    }).
+
+ask(Id, ToolCall, Options) ->
+    put(waiting, get_or(waiting, []) ++ [Id]),
+    emit(#{
+        jsonrpc => ~"2.0",
+        id => Id,
+        method => ~"session/request_permission",
+        params => #{sessionId => get(session), toolCall => ToolCall, options => Options}
+    }).
+
+say(Text) ->
+    update(#{sessionUpdate => agent_message_chunk, content => text(Text)}).
+
+text(Text) ->
+    #{type => text, text => Text}.
+
+update(Update) ->
+    update(get(session), Update).
+
+update(Session, Update) ->
+    emit(#{
+        jsonrpc => ~"2.0",
+        method => ~"session/update",
+        params => #{sessionId => Session, update => Update}
+    }).
+
+turn() ->
+    Id = erase(turn),
+    erase(cancelled),
+    erase(waiting),
+    Id.
+
+done(Reason) ->
+    reply(turn(), #{stopReason => Reason}).
+
+reply(Id, Result) ->
+    emit(#{jsonrpc => ~"2.0", id => Id, result => Result}).
+
+refuse(Id, Code, Message) ->
+    emit(#{jsonrpc => ~"2.0", id => Id, error => #{code => Code, message => Message}}).
+
+emit(Json) ->
+    io:put_chars([json:encode(Json), $\n]).

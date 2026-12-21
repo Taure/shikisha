@@ -12,6 +12,7 @@
     id := id(),
     cwd := binary(),
     command := [string()],
+    agent => shikisha_driver:agent(),
     prompt => binary(),
     model => binary(),
     mode => binary(),
@@ -23,6 +24,7 @@
 }.
 -type info() :: #{
     id := id(),
+    agent := shikisha_driver:agent(),
     state := state(),
     since := integer(),
     cwd := binary(),
@@ -78,11 +80,13 @@ init(#{id := Id, cwd := Cwd, command := Command} = Opts) ->
     process_flag(trap_exit, true),
     ok = pg:join(shikisha, sessions, self()),
     Cost = maps:get(cost, Opts, 0),
+    Agent = maps:get(agent, Opts, claude),
     Data = open(#{
         id => Id,
         cwd => Cwd,
         command => Command,
-        driver => shikisha_driver:module(claude),
+        agent => Agent,
+        driver => shikisha_driver:module(Agent),
         dstate => none,
         args => maps:get(args, Opts, []),
         model => maps:get(model, Opts, ~""),
@@ -130,6 +134,11 @@ handle_event(info, {Port, {data, {eol, Chunk}}}, State, #{port := Port} = Data) 
     stepped(Driver:decode(Line, DState), State, Data#{buffer := []});
 handle_event(info, {Port, {exit_status, Status}}, _State, #{port := Port} = Data) ->
     exited(Status, Data);
+%% A port that closed without a status, as it does when the CLI no longer
+%% reads what is written to it. The CLI may still run, and is of no use.
+handle_event(info, {'EXIT', Port, _Reason}, _State, #{port := Port, os_pid := OsPid} = Data) ->
+    ok = kill(OsPid),
+    exited(closed, Data);
 handle_event(info, _Other, _State, _Data) ->
     keep_state_and_data;
 handle_event({call, From}, info, State, Data) ->
@@ -211,12 +220,15 @@ terminate(_Reason, _State, _Data) ->
 code_change(_Vsn, State, Data, _Extra) ->
     {ok, State, numbered(driven(Data))}.
 
-driven(#{driver := Driver, dstate := DState} = Data) ->
+driven(#{agent := _, driver := Driver, dstate := DState} = Data) ->
     Data#{dstate := Driver:code_change(DState)};
-%% A session from before there were drivers runs `claude`, whose driver keeps
-%% nothing between lines.
+%% A session from before there were other agents runs `claude`.
+driven(#{driver := _} = Data) ->
+    driven(Data#{agent => claude});
+%% And one from before there were drivers, whose driver keeps nothing
+%% between lines.
 driven(Data) ->
-    Data#{driver => shikisha_driver:module(claude), dstate => none}.
+    driven(Data#{driver => shikisha_driver:module(claude), dstate => none}).
 
 %% A session from before lines had numbers counts from the oldest it keeps.
 numbered(#{first := _} = Data) -> Data;
@@ -322,16 +334,21 @@ exited(Status, #{session_id := Session, restarts := Restarts, id := Id} = Data) 
     Status =/= 0, is_binary(Session), Restarts < ?MAX_RESTARTS
 ->
     ?LOG_WARNING(#{msg => session_resumed, id => Id, status => Status, restarts => Restarts + 1}),
-    Line = iolist_to_binary(io_lib:format("! claude exited with status ~b, resumed", [Status])),
+    Line = <<"! ", (left(Status, Data))/binary, ", resumed">>,
     #{cost := Cost} = Data,
     Resumed = open(Data#{restarts := Restarts + 1, pending := [], spent := Cost}),
     {next_state, idle, note([{[yellow], Line}], Resumed)};
 exited(Status, #{id := Id} = Data) ->
     ?LOG_NOTICE(#{msg => session_exited, id => Id, status => Status}),
     ok = shikisha_fleet:forget(Id),
-    Line = iolist_to_binary(io_lib:format("! claude exited with status ~b", [Status])),
+    Line = <<"! ", (left(Status, Data))/binary>>,
     Closed = Data#{port := undefined, os_pid := undefined, pending := []},
     {next_state, exited, note([{[red], Line}], Closed)}.
+
+left(closed, #{agent := Agent}) ->
+    <<(atom_to_binary(Agent))/binary, " closed its input">>;
+left(Status, #{agent := Agent}) ->
+    iolist_to_binary(io_lib:format("~s exited with status ~b", [Agent, Status])).
 
 open(#{cwd := Cwd, command := [Executable | Fixed], driver := Driver} = Data) ->
     Start = start(Data),
@@ -409,9 +426,10 @@ keep(Data) ->
     Data.
 
 entry(#{id := Id, cwd := Cwd, session_id := Session, model := Model} = Data) ->
-    #{wanted := Wanted, title := Title, turns := Turns, cost := Cost} = Data,
+    #{agent := Agent, wanted := Wanted, title := Title, turns := Turns, cost := Cost} = Data,
     #{
         id => Id,
+        agent => Agent,
         cwd => Cwd,
         session_id => Session,
         model => Model,
@@ -428,6 +446,7 @@ info(State, Data) ->
     Shown = maps:with(
         [
             id,
+            agent,
             since,
             cwd,
             model,

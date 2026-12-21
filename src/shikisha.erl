@@ -109,7 +109,7 @@ main([]) ->
 main(["daemon"]) ->
     ok = log_to_file(),
     ok = application:load(shikisha),
-    ok = command(os:getenv("SHIKISHA_CLAUDE")),
+    ok = commands(),
     ok = application:set_env(shikisha, socket, socket()),
     ok = script(),
     case application:ensure_all_started(shikisha, permanent) of
@@ -441,10 +441,21 @@ fail({no_daemon, Reason}) ->
     ),
     halt(1).
 
-command(false) ->
-    ok;
-command(Command) ->
-    application:set_env(shikisha, claude_cmd, string:lexemes(Command, " ")).
+%% What starts each agent, where the environment says so.
+commands() ->
+    Given = [
+        {Setting, os:getenv(Name)}
+     || {Setting, Name} <- [
+            {claude_cmd, "SHIKISHA_CLAUDE"},
+            {opencode_cmd, "SHIKISHA_OPENCODE"},
+            {vibe_cmd, "SHIKISHA_VIBE"}
+        ]
+    ],
+    _ = [
+        application:set_env(shikisha, Setting, string:lexemes(Command, " "))
+     || {Setting, Command} <- Given, is_list(Command)
+    ],
+    ok.
 
 request(Id, Request) ->
     case shikisha_fleet:pid(Id) of

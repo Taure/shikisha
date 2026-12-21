@@ -7,6 +7,7 @@
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, code_change/3]).
 
 -type opts() :: #{
+    agent => shikisha_driver:agent(),
     cwd => binary(),
     prompt => binary(),
     model => binary(),
@@ -18,7 +19,8 @@
     | {not_a_directory, binary()}
     | {not_found, string()}
     | invalid_text
-    | invalid_mode.
+    | invalid_mode
+    | invalid_agent.
 
 -export_type([opts/0, refusal/0]).
 
@@ -120,7 +122,7 @@ next(Highest) when is_integer(Highest) ->
     Highest + 1.
 
 handle_call({start, Opts}, _From, #{next := Id, sessions := Sessions} = State) when is_map(Opts) ->
-    Asked = maps:with([cwd, prompt, model, mode, args], Opts),
+    Asked = maps:with([agent, cwd, prompt, model, mode, args], Opts),
     case admit(Asked#{id => Id}, maps:values(Sessions)) of
         {ok, Pid} ->
             _ = monitor(process, Pid),
@@ -259,12 +261,21 @@ unsaved(Reason, State) ->
 
 admit(Opts, Pids) ->
     maybe
+        {ok, Agent} ?= agent(Opts),
         ok ?= texts(Opts),
-        ok ?= mode(Opts),
+        ok ?= mode(Agent, Opts),
         {ok, Cwd} ?= directory(Opts),
-        {ok, Command} ?= command(),
+        {ok, Command} ?= command(Agent),
         ok ?= shikisha_admission:check(load(Pids)),
-        shikisha_session_sup:start(Opts#{cwd => Cwd, command => Command})
+        shikisha_session_sup:start(Opts#{agent => Agent, cwd => Cwd, command => Command})
+    end.
+
+%% The agent is a name from a peer or from the sessions file until it is
+%% matched here.
+agent(Opts) ->
+    case shikisha_driver:agent(maps:get(agent, Opts, claude)) of
+        {ok, Agent} -> {ok, Agent};
+        error -> {error, invalid_agent}
     end.
 
 texts(Opts) ->
@@ -275,12 +286,12 @@ texts(Opts) ->
         false -> {error, invalid_text}
     end.
 
-mode(#{mode := Mode}) ->
-    case lists:member(Mode, shikisha_proto:modes()) of
+mode(Agent, #{mode := Mode}) ->
+    case lists:member(Mode, shikisha_driver:modes(Agent)) of
         true -> ok;
         false -> {error, invalid_mode}
     end;
-mode(#{}) ->
+mode(_Agent, #{}) ->
     ok.
 
 directory(Opts) ->
@@ -302,11 +313,15 @@ here() ->
         _ -> {error, {not_a_directory, Here}}
     end.
 
-command() ->
-    case application:get_env(shikisha, claude_cmd, ["claude"]) of
+command(Agent) ->
+    case application:get_env(shikisha, setting(Agent), shikisha_driver:command(Agent)) of
         [Name | Fixed] when is_list(Name) ->
             found([Char || Char <- Name, is_integer(Char)], Fixed)
     end.
+
+setting(claude) -> claude_cmd;
+setting(opencode) -> opencode_cmd;
+setting(vibe) -> vibe_cmd.
 
 found(Name, Fixed) ->
     case os:find_executable(Name) of

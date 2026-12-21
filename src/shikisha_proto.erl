@@ -1,6 +1,7 @@
 -module(shikisha_proto).
 
 -export([decode/1, valid/1, modes/0, user/1, allow/1, deny/2, interrupt/1, mode/2, full/1]).
+-export([asked/3, called/2, noise/1, brief/1]).
 
 -type permission() :: #{
     id := binary(),
@@ -123,12 +124,7 @@ event(#{
     ~"request_id" := Id,
     ~"request" := #{~"subtype" := ~"can_use_tool", ~"tool_name" := Tool} = Request
 }) ->
-    Input = maps:get(~"input", Request, #{}),
-    Detail = detail(Input),
-    Permission = #{
-        id => Id, tool => Tool, input => Input, summary => summary(Input), lines => length(Detail)
-    },
-    {permission, Permission, Detail};
+    asked(Id, Tool, maps:get(~"input", Request, #{}));
 event(#{~"type" := ~"control_cancel_request", ~"request_id" := Id}) ->
     {cancel, Id};
 event(#{~"type" := ~"result"} = Json) ->
@@ -144,6 +140,22 @@ event(#{~"type" := ~"rate_limit_event", ~"rate_limit_info" := Info}) ->
 event(#{}) ->
     ignore.
 
+%% A request for permission, whatever the wire it came over: its id, the tool
+%% and what the tool is given.
+-spec asked(binary(), binary(), map()) -> event().
+asked(Id, Tool, Input) ->
+    Detail = detail(Input),
+    Permission = #{
+        id => Id, tool => Tool, input => Input, summary => summary(Input), lines => length(Detail)
+    },
+    {permission, Permission, Detail}.
+
+%% The line of the log for a tool that is called.
+-spec called(binary(), map()) -> shikisha_screen:line().
+called(Tool, Input) ->
+    Summary = summary(Input),
+    [{[green], ~"⏺ "}, {[bold], Tool}, {[], <<" ", Summary/binary>>}].
+
 usage(#{~"rateLimitType" := Window, ~"unifiedWindows" := Windows}) ->
     case Windows of
         #{Window := #{~"utilization" := Used}} when is_number(Used) -> {usage, Used};
@@ -152,10 +164,12 @@ usage(#{~"rateLimitType" := Window, ~"unifiedWindows" := Windows}) ->
 usage(_) ->
     ignore.
 
+%% A line that is no JSON, as text that can be shown.
+-spec noise(binary()) -> binary().
 noise(Line) ->
     case unicode:characters_to_binary(Line) of
         Utf8 when is_binary(Utf8) -> Utf8;
-        _ -> unicode:characters_to_binary(Line, latin1)
+        _ -> <<<<Byte/utf8>> || <<Byte>> <= Line>>
     end.
 
 number(Value) when is_number(Value) -> Value;
@@ -167,15 +181,14 @@ indent(_) -> [{[dim], ~"  │ "}].
 block(#{~"type" := ~"text", ~"text" := Text}) ->
     shikisha_markdown:render(Text);
 block(#{~"type" := ~"tool_use", ~"name" := Name} = Block) ->
-    Summary = summary(maps:get(~"input", Block, #{})),
-    [[{[green], ~"⏺ "}, {[bold], Name}, {[], <<" ", Summary/binary>>}]];
+    [called(Name, maps:get(~"input", Block, #{}))];
 block(#{~"type" := ~"tool_result"} = Block) ->
     {Style, Mark} =
         case maps:get(~"is_error", Block, false) of
             true -> {[red], ~"  ⎿ error: "};
             _ -> {[dim], ~"  ⎿ "}
         end,
-    [[{Style, iolist_to_binary([Mark, first(text(maps:get(~"content", Block, ~"")))])}]];
+    [[{Style, iolist_to_binary([Mark, brief(text(maps:get(~"content", Block, ~"")))])}]];
 block(_) ->
     [].
 
@@ -186,7 +199,9 @@ text(Parts) when is_list(Parts) ->
 text(_) ->
     ~"".
 
-first(Text) ->
+%% The first line of a text, cut where it gets long.
+-spec brief(binary()) -> binary().
+brief(Text) ->
     case binary:split(Text, ~"\n") of
         [Only] -> short(Only);
         [First, _More] -> iolist_to_binary([string:slice(First, 0, ?SUMMARY_MAX), ~"…"])
@@ -204,7 +219,7 @@ summary(Input) ->
 
 summarise(Input) when is_map(Input) ->
     case [{Key, Value} || Key <- ?SUMMARY_KEYS, #{Key := Value} <- [Input], is_binary(Value)] of
-        [{Key, Value} | _] -> unseen(first(Value), Value, maps:remove(Key, Input), Input);
+        [{Key, Value} | _] -> unseen(brief(Value), Value, maps:remove(Key, Input), Input);
         [] -> unseen(short(encoded(Input)), encoded(Input), #{}, Input)
     end;
 summarise(_) ->

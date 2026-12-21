@@ -55,7 +55,7 @@ _build/default/bin/shikisha
 
 | Key | Action |
 | --- | --- |
-| `n` | new session: directory, then an optional first prompt |
+| `n` | new session: directory, then an optional first prompt; `tab` at the directory picks the agent |
 | `i` or `enter` | send a message to the selected session |
 | `a` / `d` | allow or deny the oldest permission request |
 | `D` | deny and tell the session why |
@@ -148,6 +148,37 @@ to switch. The list shows what the CLI reports, so it also follows a change
 the session makes itself, such as leaving plan mode. shikisha never sets
 `bypassPermissions` or `dontAsk`, from the console or over the socket.
 
+## Other agents
+
+A session runs `claude` unless you pick another agent. Press `tab` where a
+new session asks for its directory:
+
+| Agent | Starts | For |
+| --- | --- | --- |
+| `claude` | `claude -p` | Claude Code |
+| `opencode` | `opencode acp` | [OpenCode](https://opencode.ai/docs/acp/), which is what Berget Code runs on |
+| `vibe` | `vibe-acp` | [Mistral Vibe](https://github.com/mistralai/mistral-vibe) |
+
+The last two speak the [Agent Client Protocol](https://agentclientprotocol.com),
+and so far they have only been run against a stand-in that speaks it as its
+documentation describes. Install the agent and sign in to it yourself;
+shikisha starts what is on the PATH and tells you what the agent answers when
+it opens no session.
+
+What is different for such an agent:
+
+- Its modes are its own, and one of them may approve everything by itself.
+  The list shows the mode the agent reports. shikisha sets none: `m` does
+  nothing for these sessions and a new one takes no mode.
+- A permission request is allowed for the one call it names. The agent's own
+  "always allow" is never picked, and a request that offers nothing else is
+  refused for you, with a line in the log.
+- A denial carries no reason: the protocol has no place for one.
+- The agent may ask to read your files or run a terminal through shikisha.
+  It is told no; it has its own tools for that.
+- What the agent writes to stderr is not shown.
+- The cost is what the agent reports, when it reports one in dollars.
+
 ## From the shell
 
 `ls`, `show`, `send`, `allow` and `deny` talk to a daemon that is already
@@ -155,8 +186,8 @@ running and never start one.
 
 ```sh
 $ shikisha ls
-1	awaiting_permission	default	3	0.12	/home/me/app	toolu_01ab	Bash rebar3 ct	fix the flaky test
-2	idle	plan	1	0.02	/home/me/lib	-	-	plan the release
+1	awaiting_permission	default	3	0.12	/home/me/app	toolu_01ab	Bash rebar3 ct	fix the flaky test	claude
+2	idle	plan	1	0.02	/home/me/lib	-	-	plan the release	claude
 $ shikisha show 1
 toolu_01ab	Bash
 command: rebar3 ct
@@ -167,8 +198,8 @@ $ shikisha send 2 go ahead with the plan
 
 A line of `ls` is the id, the state, the permission mode, the turns, the cost
 in dollars, the directory, the id of the request the session waits on, what
-that request asks and the title, with a tab between them and `-` for a field
-that is empty.
+that request asks, the title and the agent, with a tab between them and `-`
+for a field that is empty.
 
 - What `ls` prints of a request is a summary for a person: the tool and the
   first line of its command or path, cut at 200 characters. It is not the
@@ -279,7 +310,9 @@ shikisha: loaded shikisha_fleet shikisha_session from /home/me/shikisha/_build/d
   trailing `…` means there is more that is not shown.
 - If `claude` dies with a non-zero status the session starts it again with
   `--resume`, up to three times in a row, and keeps its log and its
-  permission mode. After a fourth failure, or when `claude` exits by itself,
+  permission mode. Another agent is started again the same way and asked to
+  take its session up; one that cannot starts a new conversation, and the
+  log says so. After a fourth failure, or when `claude` exits by itself,
   the session is `exited` and is not resumed again.
 - Closing a session closes the port and sends SIGTERM, so `claude` stops the
   commands it started.
@@ -294,12 +327,15 @@ machine.
 ```erlang
 {shikisha, [
     {claude_cmd, ["claude"]},
+    {opencode_cmd, ["opencode", "acp"]},
+    {vibe_cmd, ["vibe-acp"]},
     {max_sessions, 4},
     {min_free_mb, 1500}
 ]}
 ```
 
-`SHIKISHA_CLAUDE` overrides `claude_cmd` for the daemon.
+`SHIKISHA_CLAUDE`, `SHIKISHA_OPENCODE` and `SHIKISHA_VIBE` override the three
+commands for the daemon.
 
 ## Privacy
 

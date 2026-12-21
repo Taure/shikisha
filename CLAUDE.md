@@ -14,6 +14,10 @@ console is a client that attaches over a unix socket and can detach.
   what to write to it. Also the closed set of agents and their modules.
 - `shikisha_claude`: the driver for `claude -p`. The wire format itself is
   `shikisha_proto`.
+- `shikisha_acp`: the driver for an agent that speaks the Agent Client
+  Protocol, JSON-RPC over stdio: `opencode acp` and `vibe-acp`. Keeps the
+  handshake, the prompts that wait for the agent, the text it streams and
+  the requests it has open.
 - `shikisha_session`: the state machine. Owns the port, the log and the
   pending permission requests, and reaches the CLI only through its driver.
   Restarts the CLI with the driver's resume arguments when it dies.
@@ -60,7 +64,8 @@ console is a client that attaches over a unix socket and can detach.
 - No runtime dependencies. The console ships as one escript.
 - Never commit captured output of the real CLI. It carries session ids, local
   paths and account rate-limit data. Tests use
-  `test/shikisha_SUITE_data/fake_claude`.
+  `test/shikisha_SUITE_data/fake_claude`, and `fake_acp` beside it for an
+  agent of `shikisha_acp`.
 - Text from a session reaches the terminal only through
   `shikisha_screen:frame/3`, through `shikisha_screen:transcript/3` for the
   log written into the scrollback by `o`, or through `shikisha_screen:safe/1`
@@ -102,9 +107,24 @@ console is a client that attaches over a unix socket and can detach.
   the driver's `code_change/1`, and `shikisha_reload` holds the sessions for
   a new driver as it does for a new `shikisha_session`. Keep `driven`,
   `driven_interrupt` and the driver step of `reload_carries` passing.
-- The permission modes an operator can set are `shikisha_proto:modes/0`.
-  `bypassPermissions` and `dontAsk` stay out of it. The mode shown is the one
-  the CLI reports, never the one that was asked for.
+- The permission modes an operator can set are the `modes/0` of the driver
+  of the session's agent, asked through `shikisha_driver:modes/1` by the
+  fleet, the store, the session and the console alike. For `claude` that is
+  `shikisha_proto:modes/0`, and `bypassPermissions` and `dontAsk` stay out
+  of it. The mode shown is the one the CLI reports, never the one that was
+  asked for.
+- The modes of an agent of `shikisha_acp` are the agent's own, and any of
+  them may approve everything. Its `modes/0` is empty: such a session shows
+  the mode the agent reports and is never switched from here. A request is
+  allowed with the agent's `allow_once` option only. Its `allow_always` is
+  never written, and a request without `allow_once` is refused in `decode/2`.
+  Keep `unanswerable_test_`, `permission_test` and `acp_refusals` passing.
+- A request of an agent that is not a permission request is answered with
+  an error: the driver declares no client capabilities, so it reads no file
+  and runs no terminal for an agent. Keep `other_requests_test` passing.
+- The agent of a session is a name until `shikisha_driver:agent/1` matches
+  it, in the fleet for a new session and in the store for a saved one. No
+  name from a peer or a file is made into an atom or a module.
 - A paste is text, never keys. `shikisha_screen:keys/1` turns a bracketed
   paste into one `{paste, Text}` key and the reducer ignores it outside an
   input line. Keep `paste_test` passing.
@@ -132,9 +152,10 @@ console is a client that attaches over a unix socket and can detach.
   reports go through `shikisha_log:terse/2`, and `quiet_crash` checks it.
 - The sessions file holds ids, directories, modes, counters and the title,
   never log lines. `shikisha_store:decode/1` trusts nothing in it: a session
-  id or model that could read as a flag of `claude` is refused, and a mode
-  outside `shikisha_proto:modes/0` is dropped. Keep `no_flags_test_` and
-  `modes_test_` passing.
+  id or model that could read as a flag of `claude` is refused, a mode
+  outside the modes of the agent's driver is dropped, and an entry whose
+  agent is no agent is no session. Keep `no_flags_test_`, `modes_test_` and
+  `agents_test_` passing.
   `shikisha_store:load/1` opens only a regular file of at most 1 MB and
   takes at most 64 entries, with counters and cost inside a real range. A
   file it cannot read is moved to `.bad` by the fleet, never written over.

@@ -3,12 +3,32 @@
 -include_lib("eunit/include/eunit.hrl").
 
 agents_test() ->
-    ?assertEqual([claude], shikisha_driver:agents()),
+    ?assertEqual([claude, opencode, vibe], shikisha_driver:agents()),
     ?assertEqual(shikisha_claude, shikisha_driver:module(claude)),
+    ?assertEqual(shikisha_acp, shikisha_driver:module(opencode)),
+    ?assertEqual(shikisha_acp, shikisha_driver:module(vibe)),
     ?assertEqual(
         lists:usort([shikisha_driver:module(Agent) || Agent <- shikisha_driver:agents()]),
         lists:sort(shikisha_driver:modules())
     ).
+
+%% A name from a peer is an atom, one from the sessions file a binary. Any
+%% other is no agent, and none is ever made into an atom.
+agent_test_() ->
+    [
+        ?_assertEqual({ok, vibe}, shikisha_driver:agent(vibe)),
+        ?_assertEqual({ok, opencode}, shikisha_driver:agent(~"opencode")),
+        ?_assertEqual(error, shikisha_driver:agent(~"shikisha_claude")),
+        ?_assertEqual(error, shikisha_driver:agent(shikisha_acp)),
+        ?_assertEqual(error, shikisha_driver:agent("claude")),
+        ?_assertEqual(error, shikisha_driver:agent(#{})),
+        ?_assertEqual(shikisha_proto:modes(), shikisha_driver:modes(claude)),
+        ?_assertEqual([], shikisha_driver:modes(opencode)),
+        ?_assertEqual([], shikisha_driver:modes(~"nobody")),
+        ?_assertEqual(["opencode", "acp"], shikisha_driver:command(opencode)),
+        ?_assertEqual(["vibe-acp"], shikisha_driver:command(vibe)),
+        ?_assertEqual(["claude"], shikisha_driver:command(claude))
+    ].
 
 %% No driver lets an operator pick a mode that answers every request.
 modes_test_() ->
@@ -40,7 +60,28 @@ asking(shikisha_claude) ->
         request_id => ~"r",
         request => #{subtype => can_use_tool, tool_name => ~"Bash", input => #{command => ~"ls"}}
     }),
-    {iolist_to_binary(Line), State}.
+    {iolist_to_binary(Line), State};
+asking(shikisha_acp) ->
+    {_, Opened} = shikisha_acp:open(start()),
+    Feed = fun(Json, State) ->
+        {_, _, Next} = shikisha_acp:decode(iolist_to_binary(json:encode(Json)), State),
+        Next
+    end,
+    Initialized = Feed(#{id => 1, result => #{protocolVersion => 1}}, Opened),
+    Ready = Feed(#{id => 2, result => #{sessionId => ~"s"}}, Initialized),
+    Line = json:encode(#{
+        jsonrpc => ~"2.0",
+        id => ~"r",
+        method => ~"session/request_permission",
+        params => #{
+            toolCall => #{toolCallId => ~"t", rawInput => #{command => ~"ls"}},
+            options => [
+                #{optionId => ~"always", kind => allow_always},
+                #{optionId => ~"once", kind => allow_once}
+            ]
+        }
+    }),
+    {iolist_to_binary(Line), Ready}.
 
 start() ->
     #{cwd => ~"/work", session_id => undefined, model => ~"", mode => undefined, args => []}.

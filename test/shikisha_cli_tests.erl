@@ -125,11 +125,20 @@ ls_test() ->
     },
     ?assertEqual(
         [
-            ~"7\tawaiting_permission\tacceptEdits\t3\t0.13\t/work/app\tr\tBash make test\tfix the build",
-            ~"8\tidle\t-\t3\t0.00\t/work/app\t-\t-\t-",
+            ~"7\tawaiting_permission\tacceptEdits\t3\t0.13\t/work/app\tr\tBash make test\tfix the build\tclaude",
+            ~"8\tidle\t-\t3\t0.00\t/work/app\t-\t-\t-\tvibe",
+            ~"9\tidle\t-\t3\t0.00\t/work/app\t-\t-\t-\t-",
             ~""
         ],
-        binary:split(printed(shikisha_cli:reply(ls, [session(), Quiet])), ~"\n", [global])
+        binary:split(
+            printed(
+                shikisha_cli:reply(ls, [
+                    session(), Quiet#{agent => vibe}, Quiet#{id := 9, agent => ~"e\tvil"}
+                ])
+            ),
+            ~"\n",
+            [global]
+        )
     ),
     ?assertEqual({ok, []}, shikisha_cli:reply(ls, [])).
 
@@ -141,11 +150,11 @@ ls_unsafe_test() ->
         pending := [request(~"r\t9", ~"Bash\t", #{}, <<"ls\r\n9", 16#2029/utf8, "8">>)]
     },
     ?assertEqual(
-        ~"7\tawaiting_permission\tacceptEdits\t3\t0.13\t/w x\tr 9\tBash  ls  9 8\ta b c [2Jd e f\n",
+        ~"7\tawaiting_permission\tacceptEdits\t3\t0.13\t/w x\tr 9\tBash  ls  9 8\ta b c [2Jd e f\tclaude\n",
         printed(shikisha_cli:reply(ls, [Crafted]))
     ),
     ?assertEqual(
-        ~"7\tawaiting_permission\tacceptEdits\t3\t0.13\t/work/app\tr\tBash make test\t?\n",
+        ~"7\tawaiting_permission\tacceptEdits\t3\t0.13\t/work/app\tr\tBash make test\t?\tclaude\n",
         printed(shikisha_cli:reply(ls, [(session())#{title := <<"a", 255>>}]))
     ).
 
