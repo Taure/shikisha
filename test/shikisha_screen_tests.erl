@@ -1314,3 +1314,170 @@ transcript_unsafe_test() ->
     ?assertEqual(
         nomatch, re:run(Text, ~B"[\x00-\x1f\x7f\x{80}-\x{9f}\x{202a}-\x{202e}]", [unicode])
     ).
+
+%% What tools gave back is hidden until `t`, and showing or hiding it keeps
+%% the line that is read where it is.
+details_test() ->
+    Entry = fun
+        (prompt, N) -> {prompt, [{[], format("> ask ~b", [N])}]};
+        (detail, N) -> {detail, [{[], format("    out ~b", [N])}]};
+        (text, N) -> [{[], format("say ~b", [N])}]
+    end,
+    Log = [
+        Entry(Kind, N)
+     || N <- lists:seq(1, 6), Kind <- [prompt, text, detail, detail, detail, text]
+    ],
+    Sessions = [session(1)],
+    Size = {30, 12},
+    Seek = fun(Ui) -> shikisha_screen:seek(Ui, view(Sessions, Log), Size) end,
+    Shown = fun(Ui) ->
+        [text(Line) || Line <- body(shikisha_screen:frame(Ui, view(Sessions, Log), Size))]
+    end,
+    Ui = Seek((ui())#{selected := 1}),
+    ?assertMatch(#{height := 7, details := false}, Ui),
+    ?assertEqual(
+        [~"say 5", ~"> ask 6", ~"say 6", ~"say 6"],
+        lists:nthtail(3, Shown(Ui))
+    ),
+    ?assertEqual([], [
+        Text
+     || Text <- Shown(Ui), is_binary(Text), binary:match(Text, ~"out") =/= nomatch
+    ]),
+    %% Read with line 13, the first answer of the third turn, at the bottom,
+    %% then show the details.
+    Read = Seek(Ui#{scroll := {at, 13, 0}}),
+    ?assertMatch(#{scroll := {at, 13, 0}}, Read),
+    ?assertEqual(~"say 3", lists:last(Shown(Read))),
+    {Detailed, []} = shikisha_screen:key({char, $t}, Read, Sessions),
+    ?assertMatch(#{details := true, scroll := {at, 13, 0}}, Seek(Detailed)),
+    ?assertEqual(~"say 3", lists:last(Shown(Detailed))),
+    ?assertEqual(
+        [~"say 2", ~"    out 2", ~"    out 2", ~"    out 2", ~"say 2", ~"> ask 3", ~"say 3"],
+        Shown(Detailed)
+    ),
+    ?assertMatch(
+        [{[dim], <<"── 1 · /work · details · ↓ "/utf8, _/binary>>}],
+        lists:nth(3, shikisha_screen:frame(Detailed, view(Sessions, Log), {60, 12}))
+    ),
+    %% A place on a line that is then hidden is read at the line shown before,
+    %% and kept until a key moves it: shown again, it is where it was.
+    OnDetail = Seek(Detailed#{scroll := {at, 15, 0}}),
+    ?assertMatch(#{scroll := {at, 15, 0}}, OnDetail),
+    ?assertEqual(~"    out 3", lists:last(Shown(OnDetail))),
+    Hidden = Seek(type([{char, $t}], OnDetail)),
+    ?assertMatch(#{details := false, scroll := {at, 15, 0}}, Hidden),
+    ?assertEqual(~"say 3", lists:last(Shown(Hidden))),
+    Again = Seek(type([{char, $t}], Hidden)),
+    ?assertMatch(#{details := true, scroll := {at, 15, 0}}, Again),
+    ?assertEqual(Shown(OnDetail), Shown(Again)),
+    ?assertMatch(#{scroll := {at, 12, 0}}, Seek(type([line_up], Hidden))).
+
+%% A place on the details that end the log is not taken for the end when they
+%% are hidden: what arrives after does not move it.
+details_at_end_test() ->
+    Log =
+        [[{[], format("old ~b", [N])}] || N <- lists:seq(0, 9)] ++
+            [
+                {prompt, [{[], ~"> ask"}]},
+                [{[], ~"say"}],
+                {detail, [{[], ~"    out 1"}]},
+                {detail, [{[], ~"    out 2"}]},
+                {detail, [{[], ~"    out 3"}]}
+            ],
+    Seek = fun(Ui, Lines) -> shikisha_screen:seek(Ui, view([session(1)], Lines), {30, 12}) end,
+    Read = Seek((ui())#{selected := 1, details := true, scroll := {at, 13, 0}}, Log),
+    ?assertMatch(#{scroll := {at, 13, 0}}, Read),
+    Hidden = Seek(type([{char, $t}], Read), Log),
+    ?assertMatch(#{scroll := {at, 13, 0}}, Hidden),
+    %% A key toward the end from there is at the end, and follows it.
+    ?assertMatch(#{scroll := follow}, Seek(type([line_down], Hidden), Log)),
+    ?assertMatch(#{scroll := follow}, Seek(type([{char, $}}], Hidden), Log)),
+    ?assertMatch(#{scroll := follow}, Seek(type([{char, ${}, {char, $G}], Hidden), Log)),
+    More = Log ++ [[{[], format("new ~b", [N])}] || N <- lists:seq(1, 20)],
+    ?assertMatch(#{scroll := {at, 13, 0}}, Seek(type([{char, $t}], Seek(Hidden, More)), More)).
+
+%% `{` and `}` put the prompt before or after the one at the top of the body
+%% at the top.
+prompt_hop_test() ->
+    Log = lists:append([
+        [
+            {prompt, [{[], format("> ask ~b", [N])}]}
+            | [[{[], format("say ~b", [N])}] || _ <- lists:seq(1, 4)]
+        ]
+     || N <- lists:seq(1, 5)
+    ]),
+    Sessions = [session(1)],
+    Size = {30, 12},
+    Seek = fun(Ui) -> shikisha_screen:seek(Ui, view(Sessions, Log), Size) end,
+    Top = fun(Ui) -> text(hd(body(shikisha_screen:frame(Ui, view(Sessions, Log), Size)))) end,
+    Ui = Seek((ui())#{selected := 1}),
+    Back = Seek(type([{char, ${}], Ui)),
+    ?assertEqual(~"> ask 4", Top(Back)),
+    Again = Seek(type([{char, ${}], Back)),
+    ?assertEqual(~"> ask 3", Top(Again)),
+    ?assertEqual(~"> ask 4", Top(Seek(type([{char, $}}], Again)))),
+    %% Hops typed at once add up. Before the first prompt is the top, after
+    %% the last the end.
+    ?assertEqual(~"> ask 1", Top(Seek(type([{char, ${}, {char, ${}], Again)))),
+    First = Seek(type(lists:duplicate(4, {char, ${}), Again)),
+    ?assertEqual(~"> ask 1", Top(First)),
+    ?assertEqual(~"> ask 1", Top(Seek(type([{char, ${}], First)))),
+    ?assertMatch(#{scroll := follow}, Seek(type(lists:duplicate(3, {char, $}}), Again))).
+
+%% A hop not made yet is dropped by g, G and a session chosen.
+hop_dropped_test() ->
+    Ui = (ui())#{selected := 1},
+    {Top, []} = shikisha_screen:key({char, $g}, type([{char, ${}], Ui), []),
+    ?assertMatch(#{hop := 0, scroll := top}, Top),
+    {End, []} = shikisha_screen:key({char, $G}, type([{char, $}}], Ui), []),
+    ?assertMatch(#{hop := 0, scroll := follow}, End),
+    ?assertMatch(#{hop := 0, selected := 2}, shikisha_screen:select(2, type([{char, ${}], Ui))).
+
+%% A prompt whose first rows are above the body is the one `{` goes to.
+prompt_hop_cut_test() ->
+    Log = [
+        {prompt, [{[], ~"> ask 1"}]},
+        [{[], ~"say 1"}],
+        {prompt, [{[], <<"> ", (binary:copy(~"p", 68))/binary>>}]}
+        | [[{[], format("say ~b", [N])}] || N <- lists:seq(2, 6)]
+    ],
+    Sessions = [session(1)],
+    Size = {30, 12},
+    Seek = fun(Ui) -> shikisha_screen:seek(Ui, view(Sessions, Log), Size) end,
+    Body = fun(Ui) ->
+        [text(Line) || Line <- body(shikisha_screen:frame(Ui, view(Sessions, Log), Size))]
+    end,
+    Ui = Seek((ui())#{selected := 1}),
+    ?assertEqual(binary:copy(~"p", 30), hd(Body(Ui))),
+    ?assertEqual(<<"> ", (binary:copy(~"p", 28))/binary>>, hd(Body(Seek(type([{char, ${}], Ui))))).
+
+%% A search looks in the details that are hidden too, and shows them to jump
+%% to a match there.
+search_details_test() ->
+    Log = [
+        {prompt, [{[], ~"> run it"}]},
+        [{[], ~"  ⎿ ok…"}],
+        {detail, [{[], ~"    error: boom"}]},
+        [{[], ~"done"}]
+    ],
+    Sessions = [session(7)],
+    Size = {30, 14},
+    Found = shikisha_screen:seek(
+        search(~"boom", (ui())#{selected := 7}), view(Sessions, Log), Size
+    ),
+    ?assertMatch(#{details := true, find := #{count := 1, line := 1, old := 2}}, Found),
+    %% With the details hidden again the match is counted and not marked.
+    {Hidden, []} = shikisha_screen:key({char, $t}, Found, Sessions),
+    ?assertMatch(
+        #{details := false, find := #{count := 1, line := undefined}},
+        shikisha_screen:seek(Hidden, view(Sessions, Log), Size)
+    ).
+
+%% The scrollback gets every line, what the tools gave back as well.
+transcript_details_test() ->
+    Entries = [{prompt, [{[], ~"> hi"}]}, [{[], ~"  ⎿ ok…"}], {detail, [{[], ~"    more"}]}],
+    Out = iolist_to_binary(shikisha_screen:transcript(1, 0, Entries)),
+    ?assertMatch(
+        [_, ~"> hi\e[0m", <<"  ⎿ ok…"/utf8, _/binary>>, ~"    more\e[0m", _],
+        binary:split(Out, ~"\r\n", [global])
+    ).

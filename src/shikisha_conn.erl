@@ -24,7 +24,7 @@
 
 -export_type([request/0]).
 
--define(VERSION, 7).
+-define(VERSION, 8).
 -define(TURN_MS, 5000).
 
 -spec start_link(gen_tcp:socket()) -> pid().

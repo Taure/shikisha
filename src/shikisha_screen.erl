@@ -44,6 +44,8 @@
     mode := mode(),
     scroll := scroll(),
     move := integer(),
+    hop := integer(),
+    details := boolean(),
     height := pos_integer(),
     places := #{id() => scroll()},
     note := binary(),
@@ -85,7 +87,7 @@
 %% `log` holds the lines from `first` on, the oldest first.
 -type view() :: #{
     sessions := [shikisha_session:info()],
-    log := [line()],
+    log := [entry()],
     first => non_neg_integer(),
     free_mb := non_neg_integer() | undefined,
     now := integer()
@@ -105,12 +107,15 @@
     | cyan.
 -type span() :: {[sgr()], binary()}.
 -type line() :: [span()].
+%% A line of a log. A prompt starts a turn; a detail is what a tool gave back,
+%% shown when details are.
+-type entry() :: line() | {prompt | detail, line()}.
 
 %% The log of one session as a console keeps it: the number of its oldest
 %% line, and the lines from there on.
--type kept() :: {id(), non_neg_integer(), [line()]} | none.
+-type kept() :: {id(), non_neg_integer(), [entry()]} | none.
 
--export_type([ui/0, scroll/0, kept/0, key/0, action/0, view/0, sgr/0, span/0, line/0]).
+-export_type([ui/0, scroll/0, kept/0, entry/0, key/0, action/0, view/0, sgr/0, span/0, line/0]).
 
 %% Control characters, the line separators, and the bidi controls that can
 %% reorder what is shown. Each is written as a blank.
@@ -154,10 +159,10 @@
     {~"c", ~"interrupt the running turn"},
     {~"x", ~"close the session and stop its claude"},
     {~"o", ~"the whole log in the terminal's own scrollback, to search and copy"},
-    {~"pgup pgdn", ~"scroll the log a page, ctrl+u ctrl+d half a page"},
-    {~"shift+up down", ~"scroll the log a row"},
-    {~"g home", ~"the oldest line of the log"},
-    {~"G end", ~"the newest line, and follow what arrives"},
+    {~"pgup pgdn", ~"scroll a page; ctrl+u ctrl+d half of one, shift+up down a row"},
+    {~"g G", ~"the oldest line, the newest; G and end follow what arrives"},
+    {~"{  }", ~"the prompt before, the one after"},
+    {~"t", ~"show or hide what the tools gave back"},
     {~"/", ~"search the log; [ older match, ] newer, esc clears"},
     {~"b", ~"bell on or off"},
     {~"q", ~"detach; the sessions keep running"},
@@ -171,6 +176,8 @@ new(Cwd, Home) ->
         mode => normal,
         scroll => follow,
         move => 0,
+        hop => 0,
+        details => false,
         height => 20,
         places => #{},
         note => ~"",
@@ -317,6 +324,7 @@ chosen(Id, #{selected := Selected, scroll := Scroll, places := Places, find := F
         selected := Id,
         scroll := maps:get(Id, Left, follow),
         move := 0,
+        hop := 0,
         places := Left,
         find := again(Find)
     }.
@@ -337,49 +345,111 @@ seek(#{mode := {view, Request, Scroll}} = Ui, #{sessions := Sessions}, {Cols, Ro
     Paged#{mode := {view, Request, least(Scroll, most(0, length(page(Paged)) - Body))}};
 seek(Ui, #{sessions := Sessions} = View, {Cols, Rows}) ->
     {_Room, Body} = layout(Sessions, Rows),
-    Log = log(View, most(2, Cols)),
-    placed(found(Ui#{height := most(1, Body)}, Log), Log, Body).
+    Found = found(Ui#{height := most(1, Body)}, View, most(2, Cols)),
+    Log = log(Found, View, most(2, Cols)),
+    placed(lined(Found, Log), Log, Body).
 
-%% The log as `seek/3` reads it: every line by its number, and the rows a line
-%% takes are counted only for the lines that are looked at.
-log(#{log := Lines} = View, Cols) ->
+%% The log as it is read: the lines that are shown, by their place among them
+%% from 0, and the number each has in the log. A place is kept as a number, so
+%% that lines shown or hidden do not move it. The rows a line takes are counted
+%% only for the lines that are looked at.
+log(#{details := Details}, #{log := Entries} = View, Cols) ->
     First = maps:get(first, View, 0),
+    Shown = visible(Entries, First, Details),
     #{
-        first => First,
-        last => First + length(Lines) - 1,
-        lines => list_to_tuple(Lines),
+        first => 0,
+        oldest => First,
+        ends => First + length(Entries),
+        last => length(Shown) - 1,
+        lines => list_to_tuple([Line || {_, _, Line} <- Shown]),
+        numbers => list_to_tuple([Number || {Number, _, _} <- Shown]),
+        prompts => [At || {At, {_, prompt, _}} <- lists:enumerate(0, Shown)],
         cols => Cols
     }.
 
-line(#{first := First, lines := Lines}, Number) ->
-    element(Number - First + 1, Lines).
+-spec visible([entry()], non_neg_integer(), boolean()) ->
+    [{non_neg_integer(), text | prompt | detail, line()}].
+visible([Entry | Entries], Number, Details) ->
+    case kind(Entry) of
+        {detail, _} when not Details -> visible(Entries, Number + 1, Details);
+        {Kind, Line} -> [{Number, Kind, Line} | visible(Entries, Number + 1, Details)]
+    end;
+visible([], _Number, _Details) ->
+    [].
 
-height(#{cols := Cols} = Log, Number) ->
-    length(wrap(shown(line(Log, Number)), Cols)).
+-spec kind(entry()) -> {text | prompt | detail, line()}.
+kind({prompt, Line}) -> {prompt, Line};
+kind({detail, Line}) -> {detail, Line};
+kind(Line) -> {text, Line}.
 
-found(#{find := #{text := Text, at := At, jump := Jump} = Find} = Ui, Log) ->
-    #{lines := Lines, last := Last} = Log,
+line(#{lines := Lines}, At) ->
+    element(At + 1, Lines).
+
+height(#{cols := Cols} = Log, At) ->
+    length(wrap(shown(line(Log, At)), Cols)).
+
+number(#{numbers := Numbers}, At) ->
+    element(At + 1, Numbers).
+
+%% The place of the last line shown whose number is at most `Number`: a line
+%% that is hidden is read at the one shown before it.
+at(Number, #{numbers := Numbers}) ->
+    most(0, at(Number, Numbers, 1, tuple_size(Numbers)) - 1).
+
+at(Number, Numbers, Low, High) when Low =< High ->
+    Middle = (Low + High) div 2,
+    case element(Middle, Numbers) of
+        Here when Here =< Number -> most(Middle, at(Number, Numbers, Middle + 1, High));
+        _ -> at(Number, Numbers, Low, Middle - 1)
+    end;
+at(_Number, _Numbers, _Low, _High) ->
+    0.
+
+%% A search looks at every line, the details that are hidden too. A match
+%% that is jumped to in a detail shows the details.
+found(#{find := #{text := Text, at := At, jump := Jump} = Find} = Ui, View, Cols) ->
+    #{lines := Lines, last := Last} = Every = log(Ui#{details := true}, View, Cols),
     case hits(lists:reverse(tuple_to_list(Lines)), pattern(Text), 0) of
         [] ->
-            Ui#{find := Find#{at := 1, count := 0, line := undefined, jump := false}};
+            Ui#{
+                find := maps:remove(old, Find#{
+                    at := 1, count := 0, line := undefined, jump := false
+                })
+            };
         Hits ->
-            Now = most(1, least(length(Hits), stood(Jump, At, Find, Hits, Last))),
-            Line = nth(Now, Hits),
+            Numbered = [number(Every, Last - Hit) || Hit <- Hits],
+            Now = most(1, least(length(Hits), stood(Jump, At, Find, Numbered))),
+            Number = number(Every, Last - nth(Now, Hits)),
             Found = Ui#{
-                find := Find#{
-                    at := Now,
-                    count := length(Hits),
-                    line := Line,
-                    jump := false,
-                    old => Last - Line
-                }
+                find := Find#{at := Now, count := length(Hits), jump := false, old => Number}
             },
             case Jump of
-                true -> jumped(Found, Last - Line);
+                true -> jumped(Found#{details := shows(Number, Ui, View)}, Number);
                 false -> Found
             end
     end;
-found(Ui, _Log) ->
+found(Ui, _View, _Cols) ->
+    Ui.
+
+shows(_Number, #{details := true}, _View) ->
+    true;
+shows(Number, _Ui, #{log := Entries} = View) ->
+    case lists:nthtail(Number - maps:get(first, View, 0), Entries) of
+        [{detail, _} | _] -> true;
+        _ -> false
+    end.
+
+%% The match that is marked, by its place from the bottom among the lines
+%% shown, when it is shown.
+lined(#{find := #{old := Number} = Find} = Ui, #{last := Last} = Log) when Last >= 0 ->
+    At = at(Number, Log),
+    case number(Log, At) of
+        Number -> Ui#{find := Find#{line := Last - At}};
+        _ -> Ui#{find := Find#{line := undefined}}
+    end;
+lined(#{find := #{} = Find} = Ui, _Log) ->
+    Ui#{find := Find#{line := undefined}};
+lined(Ui, _Log) ->
     Ui.
 
 %% A match that is jumped to is shown in the middle of the body.
@@ -389,68 +459,122 @@ jumped(#{height := Body} = Ui, Number) ->
 %% Settles where the log is read: a move the keys asked for is made in rows,
 %% never past the oldest row or the newest, and reading the newest row is
 %% following it.
-placed(#{scroll := Scroll, move := Move} = Ui, #{first := First, last := Last} = Log, Body) ->
-    case Last < First of
+placed(#{scroll := Scroll, move := Move, hop := Hop} = Ui, #{last := Last} = Log, Body) ->
+    case Last < 0 of
         true ->
-            Ui#{scroll := follow, move := 0};
+            Ui#{scroll := follow, move := 0, hop := 0};
         false ->
             Start =
                 case Scroll of
-                    {at, Number, Skip} when Number >= First, Number =< Last ->
-                        {Number, least(Skip, height(Log, Number) - 1)};
-                    {at, Number, _} when Number < First -> {First, 0};
+                    {at, Number, Skip} when Number =< element(Last + 1, map_get(numbers, Log)) ->
+                        held(at(Number, Log), Number, Skip, Log);
                     top ->
                         topmost(Log, Body);
                     _ ->
                         {Last, 0}
                 end,
-            Ui#{scroll := anchor(roof(moved(Start, Move, Log), Log, Body), Log), move := 0}
+            Hopped = hopped(Hop, Start, Log, Body),
+            Place = roof(moved(Hopped, Move, Log), Log, Body),
+            Still = Move =:= 0 andalso Hop =:= 0 andalso Start =:= Place,
+            Ui#{scroll := stays(Scroll, Still, Place, Log), move := 0, hop := 0}
+    end.
+
+%% A place on a line that is hidden stays on that line until a key moves it,
+%% so that details hidden and shown again come back to where they were read.
+stays({at, Number, _} = Scroll, true, {At, _} = Place, #{oldest := Oldest, ends := Ends} = Log) when
+    Number >= Oldest, Number < Ends
+->
+    case number(Log, At) of
+        Number -> anchor(Place, Log);
+        _ -> Scroll
+    end;
+stays(_Scroll, _Still, Place, Log) ->
+    anchor(Place, Log).
+
+%% A place keeps its rows only on the line it was on, and no more of them than
+%% the line has at this width.
+held(At, Number, Skip, Log) ->
+    case number(Log, At) of
+        Number -> {At, least(Skip, height(Log, At) - 1)};
+        _ -> {At, 0}
     end.
 
 anchor({Last, 0}, #{last := Last}) -> follow;
-anchor({Number, Skip}, _Log) -> {at, Number, Skip}.
+anchor({At, Skip}, Log) -> {at, number(Log, At), Skip}.
 
-%% Up is positive: `Skip` rows of line `Number` are below the body.
-moved({Number, Skip}, Move, #{first := First} = Log) when Move > 0 ->
-    Rows = height(Log, Number),
-    case Skip + Move of
-        Over when Over >= Rows, Number > First -> moved({Number - 1, 0}, Over - Rows, Log);
-        Over -> {Number, least(Over, Rows - 1)}
+%% `{` and `}`: the prompt before or after the one at the top of the body, at
+%% the top. Past the last prompt is the end.
+%% A prompt whose first rows are above the body is before it.
+hopped(0, Place, _Log, _Body) ->
+    Place;
+hopped(Hop, Place, #{prompts := Prompts, last := Last} = Log, Body) ->
+    {Top, Cut} = top(Place, Log, Body),
+    Before = [At || At <- Prompts, At < Top orelse (Cut andalso At =:= Top)],
+    case {Hop < 0, Before, [At || At <- Prompts, At > Top]} of
+        {true, [_ | _], _} -> hopped(Hop + 1, from(lists:last(Before), Log, Body), Log, Body);
+        {true, [], _} -> topmost(Log, Body);
+        {false, _, [After | _]} -> hopped(Hop - 1, from(After, Log, Body), Log, Body);
+        {false, _, []} -> {Last, 0}
+    end.
+
+%% The line at the top row of the body, and whether rows of it are above.
+top({At, Skip}, Log, Body) ->
+    top(At, Log, Body + Skip, 0).
+
+top(At, Log, Need, Rows) when At > 0 ->
+    case Rows + height(Log, At) of
+        Enough when Enough >= Need -> {At, Enough > Need};
+        Short -> top(At - 1, Log, Need, Short)
     end;
-moved({Number, Skip}, Move, #{last := Last} = Log) when Move < 0 ->
+top(_At, Log, Need, Rows) ->
+    {0, Rows + height(Log, 0) > Need}.
+
+%% Up is positive: `Skip` rows of the line at `At` are below the body.
+moved({At, Skip}, Move, Log) when Move > 0 ->
+    Rows = height(Log, At),
     case Skip + Move of
-        Under when Under < 0, Number < Last ->
-            moved({Number + 1, height(Log, Number + 1) - 1}, Under + 1, Log);
+        Over when Over >= Rows, At > 0 -> moved({At - 1, 0}, Over - Rows, Log);
+        Over -> {At, least(Over, Rows - 1)}
+    end;
+moved({At, Skip}, Move, #{last := Last} = Log) when Move < 0 ->
+    case Skip + Move of
+        Under when Under < 0, At < Last ->
+            moved({At + 1, height(Log, At + 1) - 1}, Under + 1, Log);
         Under ->
-            {Number, most(0, Under)}
+            {At, most(0, Under)}
     end;
 %% A wider frame wraps a line into fewer rows than it was scrolled through.
-moved({Number, Skip}, _Move, Log) ->
-    {Number, least(Skip, height(Log, Number) - 1)}.
+moved({At, Skip}, _Move, Log) ->
+    {At, least(Skip, height(Log, At) - 1)}.
 
 %% The body is never scrolled so far up that rows above the oldest one would
 %% show.
-roof({Number, Skip} = Place, Log, Body) ->
-    case above(Number, Log, Body + Skip, 0) >= Body + Skip of
+roof({At, Skip} = Place, Log, Body) ->
+    case above(At, Log, Body + Skip, 0) >= Body + Skip of
         true -> Place;
         false -> topmost(Log, Body)
     end.
 
-above(Number, #{first := First} = Log, Need, Rows) when Number >= First, Rows < Need ->
-    above(Number - 1, Log, Need, Rows + height(Log, Number));
-above(_Number, _Log, _Need, Rows) ->
+above(At, Log, Need, Rows) when At >= 0, Rows < Need ->
+    above(At - 1, Log, Need, Rows + height(Log, At));
+above(_At, _Log, _Need, Rows) ->
     Rows.
 
 %% The place that shows the oldest row at the top of the body.
-topmost(#{first := First} = Log, Body) ->
-    topmost(First, Log, Body, 0).
+topmost(Log, Body) ->
+    from(0, Log, Body).
 
-topmost(Number, #{last := Last} = Log, Body, Rows) when Number =< Last ->
-    case Rows + height(Log, Number) of
-        Enough when Enough >= Body -> {Number, Enough - Body};
-        Short -> topmost(Number + 1, Log, Body, Short)
+%% The place that shows the line at `At` at the top of the body, or the end
+%% when what follows it does not fill the body.
+from(At, Log, Body) ->
+    from(At, Log, Body, 0).
+
+from(At, #{last := Last} = Log, Body, Rows) when At =< Last ->
+    case Rows + height(Log, At) of
+        Enough when Enough >= Body -> {At, Enough - Body};
+        Short -> from(At + 1, Log, Body, Short)
     end;
-topmost(_Number, #{last := Last}, _Body, _Rows) ->
+from(_At, #{last := Last}, _Body, _Rows) ->
     {Last, 0}.
 
 %% The number of the first line a console does not have of a session's log.
@@ -480,12 +604,12 @@ dropped(Id, Start, Lines, _First) ->
 %% Where the search stands among the matches. A line that arrives moves every
 %% match one further from the newest, so between two steps of the operator the
 %% match is found again by its number in the log.
-stood(false, At, #{old := Old}, Hits, Last) ->
-    case [Rank || {Rank, Hit} <- lists:enumerate(Hits), Last - Hit =:= Old] of
+stood(false, At, #{old := Old}, Numbered) ->
+    case [Rank || {Rank, Number} <- lists:enumerate(Numbered), Number =:= Old] of
         [Rank] -> Rank;
         _ -> At
     end;
-stood(_Jump, At, _Find, _Hits, _Last) ->
+stood(_Jump, At, _Find, _Numbered) ->
     At.
 
 %% lists:nth/2 is typed for any term; this keeps an index an integer.
@@ -554,10 +678,16 @@ normal(Key, Ui, _Sessions) when
     Key =:= line_down
 ->
     {scrolled(Key, Ui), []};
+normal({char, $t}, #{details := Details} = Ui, _Sessions) ->
+    {Ui#{details := not Details}, []};
+normal({char, ${}, #{hop := Hop} = Ui, _Sessions) ->
+    {Ui#{hop := Hop - 1, move := 0}, []};
+normal({char, $}}, #{hop := Hop} = Ui, _Sessions) ->
+    {Ui#{hop := Hop + 1, move := 0}, []};
 normal(Key, Ui, _Sessions) when Key =:= top; Key =:= {char, $g} ->
-    {Ui#{scroll := top, move := 0}, []};
+    {Ui#{scroll := top, move := 0, hop := 0}, []};
 normal(Key, Ui, _Sessions) when Key =:= bottom; Key =:= {char, $G} ->
-    {Ui#{scroll := follow, move := 0}, []};
+    {Ui#{scroll := follow, move := 0, hop := 0}, []};
 normal({char, $n}, Ui, _Sessions) ->
     {Ui#{mode := {input, directory, ~""}, agent := claude}, []};
 normal({char, $q}, Ui, _Sessions) ->
@@ -937,28 +1067,44 @@ body(#{mode := help}, _View, _Cols, Body) ->
 body(#{mode := {view, _, Scroll}} = Ui, _View, _Cols, Body) ->
     Rows = page(Ui),
     filled(lists:sublist(lists:nthtail(least(Scroll, length(Rows)), Rows), Body), Body);
-body(Ui, #{log := Log} = View, Cols, Body) ->
-    {Below, Skip} = bottom(Ui, View),
-    Older = lists:nthtail(Below, lists:reverse(Log)),
+body(Ui, View, Cols, Body) ->
+    #{lines := Lines} = Log = log(Ui, View, most(2, Cols)),
+    {Below, Skip} = bottom(Ui, Log),
+    Older = lists:nthtail(Below, lists:reverse(tuple_to_list(Lines))),
     Rows = rows(Older, most(2, Cols), Body + Skip, marker(Ui), Below, []),
     Kept = lists:sublist(Rows, most(0, length(Rows) - Skip)),
     filled(lists:nthtail(most(0, length(Kept) - Body), Kept), Body).
 
-%% How many lines are below the one at the bottom of the body, and how many
-%% rows of that one are hidden below it.
-bottom(#{scroll := {at, Number, Skip}}, #{log := Log} = View) ->
-    case maps:get(first, View, 0) + length(Log) - 1 - Number of
-        Below when Below >= 0, Below < length(Log) -> {Below, Skip};
-        _ -> {0, 0}
+%% How many lines shown are below the one at the bottom of the body, and how
+%% many rows of that one are hidden below it.
+bottom(#{scroll := {at, Number, Skip}}, #{last := Last} = Log) when Last >= 0 ->
+    case element(Last + 1, map_get(numbers, Log)) >= Number of
+        true ->
+            At = at(Number, Log),
+            {At, Kept} = held(At, Number, Skip, Log),
+            {Last - At, Kept};
+        false ->
+            {0, 0}
     end;
-bottom(_Ui, _View) ->
+bottom(_Ui, _Log) ->
     {0, 0}.
 
-%% What the rule says when the log is not followed.
-behind(#{mode := normal, scroll := {at, _, _}} = Ui, View) ->
-    case bottom(Ui, View) of
-        {0, _} -> ~" · ↓ more below, G follows";
-        {Below, _} -> format(" · ↓ ~b newer lines, G follows", [Below])
+%% What the rule says when the log is not followed, and when it shows what
+%% tools gave back.
+behind(#{mode := normal} = Ui, View) ->
+    Below =
+        case Ui of
+            #{scroll := {at, _, _}} ->
+                case bottom(Ui, log(Ui, View, 80)) of
+                    {0, _} -> ~" · ↓ more below, G follows";
+                    {Count, _} -> format(" · ↓ ~b newer lines, G follows", [Count])
+                end;
+            #{} ->
+                ~""
+        end,
+    case Ui of
+        #{details := true} -> <<" · details"/utf8, Below/binary>>;
+        #{} -> Below
     end;
 behind(_Ui, _View) ->
     ~"".
@@ -1135,8 +1281,9 @@ spans(Line) ->
 %% outside the alternate screen, where the terminal scrolls, searches and
 %% copies it. Each line is cleaned as in a frame and left for the terminal to
 %% wrap, so a copied line is one line.
--spec transcript(id(), non_neg_integer(), [line()]) -> iodata().
-transcript(Id, First, Lines) ->
+-spec transcript(id(), non_neg_integer(), [entry()]) -> iodata().
+transcript(Id, First, Entries) ->
+    Lines = [Line || Entry <- Entries, {_Kind, Line} <- [kind(Entry)]],
     Head =
         case length(Lines) of
             0 ->

@@ -1,7 +1,7 @@
 -module(shikisha_proto).
 
 -export([decode/1, valid/1, modes/0, user/1, allow/1, deny/2, interrupt/1, mode/2, full/1]).
--export([asked/3, called/2, says/1, summary/1, noise/1, brief/1, cost/1]).
+-export([asked/3, called/2, says/1, gave/2, gave/3, summary/1, noise/1, brief/1, cost/1, cut/2]).
 
 -type permission() :: #{
     id := binary(),
@@ -20,7 +20,7 @@
 -type event() ::
     {init, binary(), binary(), binary()}
     | {mode, binary()}
-    | {log, [shikisha_screen:line()]}
+    | {log, [shikisha_screen:entry()]}
     | {permission, permission(), [shikisha_screen:line()]}
     | {cancel, binary()}
     | {result, result()}
@@ -46,6 +46,10 @@
 -define(SUMMARY_MAX, 200).
 -define(DETAIL_MAX, 200).
 -define(DETAIL_WIDTH, 1000).
+%% What one tool call gave back is kept to this many lines of this many bytes.
+-define(GAVE_LINES, 200).
+-define(GAVE_BYTES, 2000).
+-define(GAVE_MAX, (1 bsl 20)).
 
 -spec decode(binary()) -> event().
 decode(Line) ->
@@ -120,7 +124,7 @@ event(#{~"type" := Type, ~"message" := #{~"content" := Blocks}} = Json) when
     is_list(Blocks), Type =:= ~"assistant" orelse Type =:= ~"user"
 ->
     Indent = indent(maps:get(~"parent_tool_use_id", Json, null)),
-    {log, [Indent ++ Line || Block <- Blocks, Line <- block(Block)]};
+    {log, [indented(Indent, Entry) || Block <- Blocks, Entry <- block(Block)]};
 event(#{
     ~"type" := ~"control_request",
     ~"request_id" := Id,
@@ -156,7 +160,7 @@ asked(Id, Tool, Input) ->
 -spec called(binary(), map()) -> shikisha_screen:line().
 called(Tool, Input) ->
     Summary = summary(Input),
-    [{[green], ~"⏺ "}, {[bold], Tool}, {[], <<" ", Summary/binary>>}].
+    [{[green], ~"⏺ "}, {[bold], binary:copy(Tool)}, {[], <<" ", Summary/binary>>}].
 
 usage(#{~"rateLimitType" := Window, ~"unifiedWindows" := Windows}) ->
     case Windows of
@@ -186,6 +190,9 @@ cost(_) -> 0.
 indent(null) -> [];
 indent(_) -> [{[dim], ~"  │ "}].
 
+indented(Indent, {detail, Line}) -> {detail, Indent ++ Line};
+indented(Indent, Line) -> Indent ++ Line.
+
 block(#{~"type" := ~"text", ~"text" := Text}) ->
     shikisha_markdown:render(Text);
 block(#{~"type" := ~"tool_use", ~"name" := Name} = Block) ->
@@ -196,7 +203,8 @@ block(#{~"type" := ~"tool_result"} = Block) ->
             true -> {[red], ~"  ⎿ error: "};
             _ -> {[dim], ~"  ⎿ "}
         end,
-    [[{Style, iolist_to_binary([Mark, brief(text(maps:get(~"content", Block, ~"")))])}]];
+    Text = text(maps:get(~"content", Block, ~"")),
+    [[{Style, iolist_to_binary([Mark, brief(Text)])}] | gave(Text, Style)];
 block(_) ->
     [].
 
@@ -206,6 +214,69 @@ text(Parts) when is_list(Parts) ->
     iolist_to_binary([Text || #{~"type" := ~"text", ~"text" := Text} <- Parts]);
 text(_) ->
     ~"".
+
+%% What a tool call gave back, whole, as the lines a console shows when
+%% details are: nothing when its first line already says all of it. At most
+%% ?GAVE_LINES lines of ?GAVE_BYTES each, from its first ?GAVE_MAX bytes.
+-spec gave(binary(), [shikisha_screen:sgr()]) -> [shikisha_screen:entry()].
+gave(Text, Style) when byte_size(Text) > ?GAVE_MAX ->
+    gave(cut(Text, ?GAVE_MAX), Style, true);
+gave(Text, Style) ->
+    gave(Text, Style, false).
+
+%% The same, of a text that was cut, and says so when it was.
+-spec gave(binary(), [shikisha_screen:sgr()], boolean()) -> [shikisha_screen:entry()].
+gave(Text, Style, Cut) ->
+    Lines =
+        case trimmed(Text) of
+            Only when byte_size(Only) =< ?SUMMARY_MAX ->
+                case binary:match(Only, ~"\n") of
+                    nomatch -> [];
+                    _ -> walked(Only, Style, ?GAVE_LINES, [])
+                end;
+            Trimmed ->
+                walked(Trimmed, Style, ?GAVE_LINES, [])
+        end,
+    Lines ++ [{detail, [{[dim], <<"    … the rest past 1 MB was not kept"/utf8>>}]} || Cut].
+
+%% A line at a time, so that what is past the last line kept is only counted.
+walked(Text, _Style, 0, Shown) ->
+    Note =
+        case count(Text, 0, 1) of
+            1 -> ~"    … 1 more line";
+            More -> iolist_to_binary([~"    … ", integer_to_binary(More), ~" more lines"])
+        end,
+    lists:reverse(Shown, [{detail, [{[dim], Note}]}]);
+walked(Text, Style, Left, Shown) ->
+    case binary:split(Text, ~"\n") of
+        [Last] -> lists:reverse(Shown, [detail(Last, Style)]);
+        [Line, Rest] -> walked(Rest, Style, Left - 1, [detail(Line, Style) | Shown])
+    end.
+
+%% The lines from `From` on, counted without taking them apart.
+count(Text, From, Lines) ->
+    case binary:match(Text, ~"\n", [{scope, {From, byte_size(Text) - From}}]) of
+        {At, 1} -> count(Text, At + 1, Lines + 1);
+        nomatch -> Lines
+    end.
+
+detail(Line, Style) ->
+    {detail, [{Style, <<"    ", (bytes(Line, ?GAVE_BYTES))/binary>>}]}.
+
+%% Without the line ends it ends with.
+trimmed(<<>>) ->
+    <<>>;
+trimmed(Text) ->
+    case binary:last(Text) of
+        End when End =:= $\n; End =:= $\r -> trimmed(binary:part(Text, 0, byte_size(Text) - 1));
+        _ -> Text
+    end.
+
+%% At most `Max` bytes of a line, copied out of the text it came from.
+bytes(Text, Max) when byte_size(Text) =< Max ->
+    binary:copy(Text);
+bytes(Text, Max) ->
+    <<(cut(Text, Max))/binary, "…"/utf8>>.
 
 %% The first line of a text, cut where it gets long. A line end that ends
 %% the text is no more to come.
@@ -286,10 +357,9 @@ detail(Input) ->
     Ordered = lists:sort([{order(Key), Key, Value} || Key := Value <- Unseen]),
     Fields = [Line || {_, Key, Value} <- Ordered, Line <- field(Key, Value)],
     {Head, Tail} = lists:split(min(?DETAIL_MAX, length(Fields)), Fields),
-    Pieces = [{Style, Piece} || {Style, Line} <- Head, Piece <- pieces(Line)],
-    {Shown, Over} = lists:split(min(?DETAIL_MAX, length(Pieces)), Pieces),
-    Lines = [[{[dim], ~"  │ "}, Piece] || Piece <- Shown],
-    case length(Over) + length(Tail) of
+    {Shown, Over} = pieced(Head, ?DETAIL_MAX, [], 0),
+    Lines = [[{[dim], ~"  │ "}, {Style, binary:copy(Piece)}] || {Style, Piece} <- Shown],
+    case Over + length(Tail) of
         0 -> Lines;
         Hidden -> Lines ++ [[{[bold, red], hidden(Hidden)}]]
     end.
@@ -318,10 +388,26 @@ change(~"new_string") -> [green];
 change(~"content") -> [green];
 change(_Key) -> [].
 
-pieces(Line) ->
+%% The first `Left` pieces of the lines, and how many more there are. A line
+%% past those is counted, not cut up.
+pieced([{Style, Line} | Lines], Left, Shown, Over) when Left > 0 ->
+    {Pieces, More} = pieces(Line, Left),
+    Taken = lists:reverse([{Style, Piece} || Piece <- Pieces], Shown),
+    pieced(Lines, Left - length(Pieces), Taken, Over + More);
+pieced(Lines, _Left, Shown, Over) ->
+    {lists:reverse(Shown), Over + lists:sum([counted(Line) || {_Style, Line} <- Lines])}.
+
+pieces(Line, 0) ->
+    {[], counted(Line)};
+pieces(Line, Left) ->
     case string:slice(Line, 0, ?DETAIL_WIDTH) of
         Line ->
-            [Line];
+            {[Line], 0};
         <<Head/binary>> ->
-            [Head | pieces(binary:part(Line, byte_size(Head), byte_size(Line) - byte_size(Head)))]
+            Rest = binary:part(Line, byte_size(Head), byte_size(Line) - byte_size(Head)),
+            {Pieces, More} = pieces(Rest, Left - 1),
+            {[Head | Pieces], More}
     end.
+
+counted(Line) ->
+    max(1, (string:length(Line) + ?DETAIL_WIDTH - 1) div ?DETAIL_WIDTH).

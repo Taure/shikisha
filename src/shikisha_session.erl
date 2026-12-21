@@ -54,13 +54,18 @@
 %% line the session still keeps. A line keeps its number for good: the first
 %% line a session writes is line 0.
 -type tail() :: #{
-    first := non_neg_integer(), from := non_neg_integer(), lines := [shikisha_screen:line()]
+    first := non_neg_integer(), from := non_neg_integer(), lines := [shikisha_screen:entry()]
 }.
 
 -export_type([id/0, state/0, opts/0, info/0, request/0, tail/0]).
 
 -define(MAX_RESTARTS, 3).
+%% A log keeps at most this many lines as they show with the details hidden,
+%% this many entries in all, and this many bytes of text. It is cut back to
+%% them when it holds twice as much.
 -define(LOG_KEEP, 10000).
+-define(LOG_ENTRIES, 30000).
+-define(LOG_BYTES, (4 bsl 20)).
 -define(LINE_BYTES, 65536).
 -define(BUFFER_BYTES, (16 bsl 20)).
 
@@ -101,6 +106,8 @@ init(#{id := Id, cwd := Cwd, command := Command} = Opts) ->
         pending => [],
         log => [],
         lines => 0,
+        shown => 0,
+        bytes => 0,
         first => 0,
         turns => maps:get(turns, Opts, 0),
         cost => Cost,
@@ -150,8 +157,11 @@ handle_event(info, _Other, _State, _Data) ->
     keep_state_and_data;
 handle_event({call, From}, info, State, Data) ->
     {keep_state_and_data, [{reply, From, info(State, Data)}]};
+%% The lines as a console shows them at first: a prompt as any line, and
+%% without what the tools gave back.
 handle_event({call, From}, log, _State, #{log := Log}) ->
-    {keep_state_and_data, [{reply, From, lists:reverse(Log)}]};
+    Lines = [Line || Entry <- lists:reverse(Log), Line <- plain(Entry)],
+    {keep_state_and_data, [{reply, From, Lines}]};
 handle_event({call, From}, {log, Since}, _State, Data) ->
     {keep_state_and_data, [{reply, From, tail(Since, Data)}]};
 handle_event({call, From}, entry, exited, _Data) ->
@@ -226,7 +236,7 @@ terminate(_Reason, _State, _Data) ->
 %% Called by `shikisha_reload` with the session held still. A build that
 %% changes what `Data` holds carries the old shape over here.
 code_change(_Vsn, State, Data, _Extra) ->
-    {ok, State, numbered(driven(Data))}.
+    {ok, State, measured(numbered(driven(Data)))}.
 
 driven(#{agent := _, driver := Driver, dstate := DState} = Data) ->
     Data#{dstate := Driver:code_change(DState)};
@@ -241,6 +251,15 @@ driven(Data) ->
 %% A session from before lines had numbers counts from the oldest it keeps.
 numbered(#{first := _} = Data) -> Data;
 numbered(Data) -> Data#{first => 0}.
+
+%% And one from before the log was weighed is weighed now, and its lines that
+%% show with the details hidden counted.
+measured(#{log := Log} = Data) when not is_map_key(bytes, Data) ->
+    measured(Data#{bytes => lists:sum([bytes(Line) || Line <- Log])});
+measured(#{log := Log} = Data) when not is_map_key(shown, Data) ->
+    Data#{shown => shown(Log)};
+measured(Data) ->
+    Data.
 
 %% A console that has the lines up to `Since` is sent the rest. One that asks
 %% for lines the session no longer keeps, or for more than it wrote, gets all.
@@ -296,7 +315,11 @@ event({log, Lines}, _State, Data) ->
     {keep_state, add(Lines, Data)};
 event({permission, #{tool := Tool, summary := Summary} = Request, Detail}, _State, Data) ->
     #{pending := Pending} = Data,
-    Line = [{[bold, yellow], ~"? permission: "}, {[bold], Tool}, {[], <<" ", Summary/binary>>}],
+    Line = [
+        {[bold, yellow], ~"? permission: "},
+        {[bold], binary:copy(Tool)},
+        {[], <<" ", Summary/binary>>}
+    ],
     Noted = add([Line], Data#{pending := Pending ++ [Request]}),
     {next_state, awaiting_permission, add(Detail, Noted)};
 event({cancel, Id}, State, #{pending := Pending} = Data) ->
@@ -420,7 +443,12 @@ prompt(Text, #{title := Title, driver := Driver, dstate := DState} = Data) ->
             ~"" -> Sent#{title := First};
             _ -> Sent
         end,
-    add([[{[bold, cyan], ~"> "}, {[bold], Line}] || Line <- Lines], Titled).
+    [Head | Tail] = [[{[bold, cyan], ~"> "}, {[bold], Line}] || Line <- Lines],
+    add([{prompt, Head} | Tail], Titled).
+
+plain({prompt, Line}) -> [Line];
+plain({detail, _Line}) -> [];
+plain(Line) -> [Line].
 
 driven({Out, DState}, Data) ->
     write(Out, Data),
@@ -437,16 +465,60 @@ write(Json, #{port := Port}) ->
 note(Spans, Data) ->
     add([[Span] || Span <- Spans], Data).
 
-add(Lines, #{log := Log, lines := Count, first := First} = Data) ->
+add(Lines, #{log := Log, lines := Count, shown := Shown, bytes := Bytes, first := First} = Data) ->
     notify(Data),
-    Added = lists:reverse(Lines, Log),
-    case Count + length(Lines) of
-        Total when Total > 2 * ?LOG_KEEP ->
-            Kept = Data#{log := lists:sublist(Added, ?LOG_KEEP), lines := ?LOG_KEEP},
-            Kept#{first := First + Total - ?LOG_KEEP};
-        Total ->
-            Data#{log := Added, lines := Total}
+    Capped = [capped(Line) || Line <- Lines],
+    Added = lists:reverse(Capped, Log),
+    Total = Count + length(Capped),
+    Seen = Shown + shown(Capped),
+    Weight = Bytes + lists:sum([bytes(Line) || Line <- Capped]),
+    case Seen > 2 * ?LOG_KEEP orelse Total > 2 * ?LOG_ENTRIES orelse Weight > 2 * ?LOG_BYTES of
+        true ->
+            {Kept, {Left, Visible, Held}} = newest(Added, {0, 0, 0}, []),
+            Data#{
+                log := Kept,
+                lines := Left,
+                shown := Visible,
+                bytes := Held,
+                first := First + Total - Left
+            };
+        false ->
+            Data#{log := Added, lines := Total, shown := Seen, bytes := Weight}
     end.
+
+%% The newest entries that fit in ?LOG_KEEP lines shown, ?LOG_ENTRIES entries
+%% and ?LOG_BYTES, and at least one.
+newest([Line | Older], {Count, Visible, Bytes} = Sums, Kept) ->
+    Next = {Count + 1, Visible + shown([Line]), Bytes + bytes(Line)},
+    case Count =:= 0 orelse fits(Next) of
+        true -> newest(Older, Next, [Line | Kept]);
+        false -> {lists:reverse(Kept), Sums}
+    end;
+newest([], Sums, Kept) ->
+    {lists:reverse(Kept), Sums}.
+
+fits({Count, Visible, Bytes}) ->
+    Count =< ?LOG_ENTRIES andalso Visible =< ?LOG_KEEP andalso Bytes =< ?LOG_BYTES.
+
+%% A line of the log is at most ?LINE_BYTES of text, copied out of whatever
+%% it was cut from, whichever driver made it.
+capped({Kind, Line}) -> {Kind, capped(Line)};
+capped(Line) -> [{Style, capped_text(Text)} || {Style, Text} <- Line].
+
+capped_text(Text) when byte_size(Text) > ?LINE_BYTES ->
+    <<(shikisha_proto:cut(Text, ?LINE_BYTES))/binary, "…"/utf8>>;
+capped_text(Text) ->
+    binary:copy(Text).
+
+shown(Lines) ->
+    length([Line || Line <- Lines, not detail(Line)]).
+
+detail({detail, _Line}) -> true;
+detail(_Entry) -> false.
+
+-spec bytes(shikisha_screen:entry()) -> non_neg_integer().
+bytes({_Kind, Line}) -> bytes(Line);
+bytes(Line) -> lists:sum([byte_size(Text) || {_Style, Text} <- Line]).
 
 notify(#{id := Id}) ->
     _ = [Watcher ! {shikisha, Id, changed} || Watcher <- pg:get_members(shikisha, watchers)],

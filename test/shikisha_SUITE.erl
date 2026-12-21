@@ -304,8 +304,9 @@ gives_up(_Config) ->
 big_line(_Config) ->
     {ok, Id} = shikisha:start_session(#{prompt => ~"big"}),
     _ = state(Id, idle),
+    %% Read whole across the port's line limit, and kept to its first 64 KB.
     [~"> big", Big, ~"✓ done"] = log(Id),
-    ?assertEqual(200000, byte_size(Big)).
+    ?assertEqual(<<(binary:copy(~"x", 65536))/binary, "…"/utf8>>, Big).
 
 noise(_Config) ->
     {ok, Id} = shikisha:start_session(#{prompt => ~"noise"}),

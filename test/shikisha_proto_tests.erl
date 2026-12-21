@@ -110,9 +110,39 @@ tool_result_test() ->
       {"type":"tool_result","content":"ok\nmore"},
       {"type":"tool_result","is_error":true,"content":[{"type":"text","text":"boom"}]}]}}
     """,
+    %% The first line, and what does not fit in it as detail.
     ?assertEqual(
-        {log, [[{[dim], ~"  ⎿ ok…"}], [{[red], ~"  ⎿ error: boom"}]]}, shikisha_proto:decode(Line)
+        {log, [
+            [{[dim], ~"  ⎿ ok…"}],
+            {detail, [{[dim], ~"    ok"}]},
+            {detail, [{[dim], ~"    more"}]},
+            [{[red], ~"  ⎿ error: boom"}]
+        ]},
+        shikisha_proto:decode(Line)
     ).
+
+%% What a tool gave back is kept to a number of lines and of bytes, and a
+%% character is never cut in two.
+gave_test() ->
+    ?assertEqual([], shikisha_proto:gave(~"ok\n", [dim])),
+    Many = iolist_to_binary([[integer_to_binary(N), ~"\n"] || N <- lists:seq(1, 250)]),
+    Gave = shikisha_proto:gave(Many, [dim]),
+    ?assertEqual(201, length(Gave)),
+    ?assertEqual({detail, [{[dim], ~"    … 50 more lines"}]}, lists:last(Gave)),
+    ?assertEqual(
+        {detail, [{[dim], ~"    … 1 more line"}]},
+        lists:last(
+            shikisha_proto:gave(
+                iolist_to_binary([[integer_to_binary(N), ~"\n"] || N <- lists:seq(1, 201)]), [dim]
+            )
+        )
+    ),
+    Wide = binary:copy(~"é", 3000),
+    [{detail, [{[], <<"    ", Cut/binary>>}]}] = shikisha_proto:gave(Wide, []),
+    ?assertEqual(<<(binary:copy(~"é", 1000))/binary, "…"/utf8>>, Cut),
+    Odd = <<(binary:copy(~"x", 1999))/binary, (binary:copy(~"é", 10))/binary>>,
+    [{detail, [{[], <<"    ", Half/binary>>}]}] = shikisha_proto:gave(Odd, []),
+    ?assertEqual(<<(binary:copy(~"x", 1999))/binary, "…"/utf8>>, Half).
 
 replayed_user_test() ->
     Line =
@@ -282,6 +312,37 @@ full_test() ->
     ?assertEqual(507, length(Lines)),
     ?assertEqual([], shikisha_proto:full(#{})),
     ?assertEqual([[{[], ~"n: 1"}]], shikisha_proto:full(#{~"n" => 1, n => 2})).
+
+%% A field of one long line shows its first pieces, copied out of it, and
+%% counts the rest without cutting it up.
+detail_long_line_test() ->
+    Line = iolist_to_binary(
+        json:encode(#{
+            type => control_request,
+            request_id => ~"r1",
+            request => #{
+                subtype => can_use_tool,
+                tool_name => ~"Write",
+                input => #{file_path => ~"/tmp/a", content => binary:copy(~"x", 1000 * 1000)}
+            }
+        })
+    ),
+    {permission, _, Detail} = shikisha_proto:decode(Line),
+    ?assertEqual(201, length(Detail)),
+    ?assertEqual([{[bold, red], ~"  │ … 801 more lines not shown"}], lists:last(Detail)),
+    Texts = [Text || Spans <- Detail, {_, Text} <- Spans],
+    ?assert(lists:max([binary:referenced_byte_size(Text) || Text <- Texts]) < 4096).
+
+%% Past a megabyte, what a tool gave back is cut and says so, and the lines
+%% past the ones kept are counted.
+gave_big_test() ->
+    Big = iolist_to_binary([[binary:copy(~"y", 99), ~"\n"] || _ <- lists:seq(1, 20000)]),
+    Gave = shikisha_proto:gave(Big, [dim]),
+    ?assertEqual(202, length(Gave)),
+    ?assertEqual(
+        {detail, [{[dim], <<"    … the rest past 1 MB was not kept"/utf8>>}]}, lists:last(Gave)
+    ),
+    ?assertEqual({detail, [{[dim], ~"    … 10286 more lines"}]}, lists:nth(201, Gave)).
 
 detail_cap_test() ->
     <<"\n", Content/binary>> = iolist_to_binary([

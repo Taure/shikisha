@@ -205,11 +205,23 @@ updates_test() ->
         status => failed,
         content => [#{type => content, content => text(~"exit 1\nmore")}]
     },
+    %% The error in its first line, and all of it as detail.
     ?assertMatch(
-        {[{log, [[{[red], <<"  ⎿ error: exit 1…"/utf8>>}]]}], [], _}, feed(update(Failed), State)
+        {
+            [
+                {log, [
+                    [{[red], <<"  ⎿ error: exit 1…"/utf8>>}],
+                    {detail, [{[red], ~"    exit 1"}]},
+                    {detail, [{[red], ~"    more"}]}
+                ]}
+            ],
+            [],
+            _
+        },
+        feed(update(Failed), State)
     ),
     %% A call that fails before it was logged is named with its error.
-    {[{log, [Named, [{[red], _}]]}], [], _} = feed(update(Failed#{title => ~"bash"}), State),
+    {[{log, [Named, [{[red], _}] | _]}], [], _} = feed(update(Failed#{title => ~"bash"}), State),
     ?assertEqual(shikisha_proto:called(~"bash", #{}), Named),
     %% Of one that ends and was never told of, there is nothing to say, not
     %% even what it gave back.
@@ -217,6 +229,76 @@ updates_test() ->
     ?assertEqual({[], [], State}, feed(update(Ended), State)),
     Gave = Ended#{content => [#{type => content, content => text(~"out")}]},
     ?assertEqual({[], [], State}, feed(update(Gave), State)).
+
+%% What a call gave back is read whole, from an agent that sends all of it in
+%% each update, as ACP says, and from one that sends only what is new.
+streamed_test() ->
+    Call = #{
+        sessionUpdate => tool_call,
+        toolCallId => ~"t1",
+        title => ~"bash",
+        rawInput => #{command => ~"ls"}
+    },
+    {[{log, [_]}], [], Told} = feed(update(Call), busy()),
+    Out = fun(Text) ->
+        #{
+            sessionUpdate => tool_call_update,
+            toolCallId => ~"t1",
+            status => in_progress,
+            content => [#{type => content, content => text(Text)}]
+        }
+    end,
+    Done = #{sessionUpdate => tool_call_update, toolCallId => ~"t1", status => completed},
+    Whole = [
+        [{[dim], <<"  ⎿ a…"/utf8>>}],
+        {detail, [{[dim], ~"    a"}]},
+        {detail, [{[dim], ~"    b"}]},
+        {detail, [{[dim], ~"    c"}]}
+    ],
+    Fed = fun(Updates) -> fed(Updates, {[], [], Told}) end,
+    ?assertMatch({[{log, Whole}], [], _}, Fed([Out(~"a\n"), Out(~"b\n"), Out(~"c\n"), Done])),
+    %% The last piece, sent with the end, does not stand for the whole.
+    Last = Done#{content => [#{type => content, content => text(~"c")}]},
+    ?assertMatch({[{log, Whole}], [], _}, Fed([Out(~"a\n"), Out(~"b\n"), Last])),
+    ?assertMatch(
+        {[{log, Whole}], [], _}, Fed([Out(~"a\n"), Out(~"a\nb\n"), Out(~"a\nb\nc"), Done])
+    ),
+    %% The first megabyte is kept, and the log says the rest was not.
+    Big = binary:copy(~"x", 1 bsl 20),
+    {[{log, [Line | Rest]}], [], _} = Fed([Out(~"a\n"), Out(Big), Done]),
+    ?assertEqual([{[dim], <<"  ⎿ a…"/utf8>>}], Line),
+    ?assertEqual({detail, [{[dim], ~"    a"}]}, hd(Rest)),
+    ?assertEqual(
+        {detail, [{[dim], <<"    … the rest past 1 MB was not kept"/utf8>>}]}, lists:last(Rest)
+    ),
+    %% A replacement past a megabyte is cut too, not dropped.
+    {[{log, [_ | Again]}], [], _} = Fed([Out(Big), Out(<<Big/binary, "y">>), Done]),
+    ?assertEqual(
+        {detail, [{[dim], <<"    … the rest past 1 MB was not kept"/utf8>>}]}, lists:last(Again)
+    ).
+
+%% A full table of calls makes room only for a new one: an update to a call
+%% already known keeps what was known of it.
+full_tools_test() ->
+    Call = fun(Id) ->
+        #{
+            sessionUpdate => tool_call,
+            toolCallId => Id,
+            title => ~"bash",
+            rawInput => #{command => ~"ls"}
+        }
+    end,
+    Ids = [integer_to_binary(N) || N <- lists:seq(1, 256)],
+    {_, [], Full} = fed([Call(Id) || Id <- Ids], {[], [], busy()}),
+    Going = #{sessionUpdate => tool_call_update, toolCallId => ~"1", status => in_progress},
+    {[], [], Still} = feed(update(Going), Full),
+    Done = #{
+        sessionUpdate => tool_call_update,
+        toolCallId => ~"2",
+        status => completed,
+        content => [#{type => content, content => text(~"ok")}]
+    },
+    ?assertMatch({[{log, [[{[dim], <<"  ⎿ ok"/utf8>>}]]}], [], _}, feed(update(Done), Still)).
 
 %% A pending call named with only where it runs waits for what it runs.
 named_late_test() ->
@@ -260,11 +342,18 @@ late_input_test() ->
     ?assertEqual({[], [], Done}, feed(update(#{sessionUpdate => tool_call_update}), Done)),
     %% What it gave back is logged in its first line, a changed file by its path.
     Gave = fun(Content) ->
-        {[{log, [Back]}], [], _} = feed(
+        {[{log, [Back | _]}], [], _} = feed(
             update(Patch#{status := completed, content => Content}), Same
         ),
         Back
     end,
+    {[{log, [_ | Whole]}], [], _} = feed(
+        update(Patch#{
+            status := completed, content => [#{type => content, content => text(~"built\nin 2 s")}]
+        }),
+        Same
+    ),
+    ?assertEqual([{detail, [{[dim], ~"    built"}]}, {detail, [{[dim], ~"    in 2 s"}]}], Whole),
     ?assertEqual(
         [{[dim], <<"  ⎿ built…"/utf8>>}],
         Gave([#{type => content, content => text(~"built\nin 2 s")}])
@@ -781,3 +870,8 @@ options() ->
 
 option(Id, Kind) ->
     #{optionId => Id, name => Id, kind => Kind}.
+
+fed([Update | Updates], {_, _, State}) ->
+    fed(Updates, feed(update(Update), State));
+fed([], Step) ->
+    Step.
