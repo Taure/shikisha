@@ -15,7 +15,8 @@
     paint/1,
     transcript/3,
     reason/1,
-    safe/1
+    safe/1,
+    style/1
 ]).
 
 -type id() :: shikisha_session:id().
@@ -1299,6 +1300,22 @@ transcript(Id, First, Entries) ->
         [[spans(blanks(clean(Line))), ~"\r\n"] || Line <- Lines],
         spans([{[dim], Foot}])
     ].
+
+%% A style read from somewhere else, as one `paint/1` knows.
+-spec style(term()) -> {ok, sgr()} | error.
+style(bold = Style) -> {ok, Style};
+style(dim = Style) -> {ok, Style};
+style(italic = Style) -> {ok, Style};
+style(underline = Style) -> {ok, Style};
+style(strike = Style) -> {ok, Style};
+style(reverse = Style) -> {ok, Style};
+style(red = Style) -> {ok, Style};
+style(green = Style) -> {ok, Style};
+style(yellow = Style) -> {ok, Style};
+style(blue = Style) -> {ok, Style};
+style(magenta = Style) -> {ok, Style};
+style(cyan = Style) -> {ok, Style};
+style(_) -> error.
 
 code(bold) -> ~"\e[1m";
 code(dim) -> ~"\e[2m";

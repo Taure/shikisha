@@ -3,7 +3,7 @@
 
 -include_lib("kernel/include/logger.hrl").
 
--export([start_link/0, start/1, stop/1, stop_all/1, pid/1, pids/0, keep/1, forget/1]).
+-export([start_link/0, start/1, stop/1, stop_all/1, pid/1, pids/0, keep/1, forget/1, history/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, code_change/3]).
 
 -type opts() :: #{
@@ -78,9 +78,29 @@ forget(Id) ->
 %% Only a daemon saves its sessions. Without a socket nothing is kept.
 -spec file() -> binary() | undefined.
 file() ->
+    case socket() of
+        undefined -> undefined;
+        Socket -> shikisha_store:beside(Socket)
+    end.
+
+%% Where a session keeps its log, beside its entry in the sessions file.
+-spec history(shikisha_session:id()) -> binary() | undefined.
+history(Id) ->
+    case socket() of
+        undefined -> undefined;
+        Socket -> shikisha_history:path(Socket, Id)
+    end.
+
+socket() ->
     case application:get_env(shikisha, socket) of
-        {ok, Socket} when is_binary(Socket) -> shikisha_store:beside(Socket);
-        {ok, Socket} when is_list(Socket) -> shikisha_store:beside(chars(Socket));
+        {ok, Socket} when is_binary(Socket) -> Socket;
+        {ok, Socket} when is_list(Socket) -> unicode_chars(Socket);
+        _ -> undefined
+    end.
+
+unicode_chars(Path) ->
+    case unicode:characters_to_binary(chars(Path)) of
+        Socket when is_binary(Socket) -> Socket;
         _ -> undefined
     end.
 
@@ -96,27 +116,55 @@ init([]) ->
     Known = [adopt(Pid) || Pid <- shikisha_session_sup:pids()],
     Sessions = #{Id => Pid || {Id, Pid, _} <- Known},
     Running = #{Id => Entry || {Id, _, #{} = Entry} <- Known},
-    Saved = [Entry || #{id := Id} = Entry <- saved(File), not is_map_key(Id, Sessions)],
+    {Loaded, Entries} = saved(File),
+    Saved = [Entry || #{id := Id} = Entry <- Entries, not is_map_key(Id, Sessions)],
     Ids = maps:keys(Sessions) ++ [Id || #{id := Id} <- Saved],
+    ok = tidy(Loaded, Ids),
     State = #{
         next => next(lists:max([0 | Ids])), sessions => Sessions, saved => Running, file => File
     },
     {ok, persist(restore(Saved, State))}.
 
 saved(undefined) ->
-    [];
+    {false, []};
 saved(File) ->
     case shikisha_store:load(File) of
-        {ok, Entries} -> Entries;
-        {error, Reason} -> aside(File, Reason)
+        {ok, Entries} -> {true, Entries};
+        {error, Reason} -> {false, aside(File, Reason)}
     end.
 
+%% The logs of sessions that are neither saved nor running are of none that
+%% will come back. When the sessions file could not be read, nothing is known
+%% about them and they stay.
+tidy(true, Ids) ->
+    case socket() of
+        undefined -> ok;
+        Socket -> shikisha_history:keep_only(Socket, Ids)
+    end;
+tidy(false, _Ids) ->
+    ok.
+
 %% A file this build cannot read is not this build's to overwrite: a newer
-%% build may have written it. It is moved out of the way and kept.
+%% build may have written it. It is moved out of the way and kept, and the
+%% logs of its sessions with it: the ids start again from 1, and a new
+%% session would write over the log of an old one.
 aside(File, Reason) ->
     Moved = file:rename(File, <<File/binary, ".bad">>),
-    ?LOG_WARNING(#{msg => sessions_file_unreadable, reason => kind(Reason), moved => Moved}),
+    Logs = logs_aside(),
+    ?LOG_WARNING(#{
+        msg => sessions_file_unreadable, reason => kind(Reason), moved => Moved, logs => Logs
+    }),
     [].
+
+logs_aside() ->
+    case socket() of
+        undefined ->
+            ok;
+        Socket ->
+            Dir = shikisha_history:beside(Socket),
+            ok = shikisha_history:empty(<<Dir/binary, ".bad">>),
+            file:rename(Dir, <<Dir/binary, ".bad">>)
+    end.
 
 next(Highest) when is_integer(Highest) ->
     Highest + 1.
@@ -135,6 +183,7 @@ handle_call({stop, Id}, _From, #{sessions := Sessions, saved := Saved} = State) 
     case Sessions of
         #{Id := Pid} ->
             ok = close(Id, Pid),
+            ok = unkept(Id),
             Left = State#{sessions := maps:remove(Id, Sessions), saved := maps:remove(Id, Saved)},
             {reply, ok, persist(Left)};
         #{} ->
@@ -153,6 +202,7 @@ handle_call({stop_all, How}, _From, #{sessions := Sessions, saved := Saved} = St
                 #{}
         end,
     _ = [close(Id, Pid) || Id := Pid <- Sessions],
+    ok = forgotten(How),
     {reply, maps:size(Kept), persist(State#{sessions := #{}, saved := Kept})};
 handle_call({pid, Id}, _From, #{sessions := Sessions} = State) ->
     {reply, maps:find(Id, Sessions), State};
@@ -185,6 +235,7 @@ handle_info({'DOWN', _Ref, process, Pid, _Reason}, #{sessions := Sessions} = Sta
         [Id] ->
             #{saved := Saved} = State,
             ok = gone(Id),
+            ok = unkept(Id),
             Left = State#{sessions := maps:remove(Id, Sessions), saved := maps:remove(Id, Saved)},
             {noreply, persist(Left)};
         [] ->
@@ -196,6 +247,21 @@ handle_info(_Info, State) ->
 close(Id, Pid) ->
     ok = shikisha_session_sup:stop(Pid),
     gone(Id).
+
+%% A session leaves its log on disk where it leaves the sessions file.
+unkept(Id) ->
+    case history(Id) of
+        undefined -> ok;
+        File -> shikisha_history:delete(File)
+    end.
+
+forgotten(forget) ->
+    case socket() of
+        undefined -> ok;
+        Socket -> shikisha_history:forget(Socket)
+    end;
+forgotten(keep) ->
+    ok.
 
 gone(Id) ->
     _ = [Watcher ! {shikisha, Id, gone} || Watcher <- pg:get_members(shikisha, watchers)],
@@ -225,13 +291,14 @@ restore([], State) ->
 %% again, unless its directory is gone: `claude` resumes a session only from
 %% the directory it ran in.
 revive(#{id := Id} = Entry, #{sessions := Sessions, saved := Saved} = State) ->
-    case admit(resumed(Entry), maps:values(Sessions)) of
+    case admit((resumed(Entry))#{restored => true}, maps:values(Sessions)) of
         {ok, Pid} ->
             _ = monitor(process, Pid),
             ?LOG_INFO(#{msg => session_restored, id => Id}),
             State#{sessions := Sessions#{Id => Pid}, saved := Saved#{Id => Entry}};
         {error, {not_a_directory, _}} ->
             ?LOG_WARNING(#{msg => session_dropped, id => Id, reason => not_a_directory}),
+            ok = unkept(Id),
             State;
         {error, Reason} ->
             ?LOG_WARNING(#{msg => session_not_restored, id => Id, reason => kind(Reason)}),

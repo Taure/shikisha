@@ -29,6 +29,10 @@ console is a client that attaches over a unix socket and can detach.
   decodes and validates entries; the fleet is the only one that writes it and
   resumes what it holds when the daemon starts. `shikisha stop --forget`
   deletes it when no daemon runs.
+- `shikisha_history`: the log of a session on disk, one file per session in
+  a directory beside the socket, so that a resumed session shows what it
+  wrote before the daemon restarted. The session writes its own a second
+  after new lines and when it stops; the fleet deletes it with the session.
 - `shikisha_markdown`: pure. Turns the markdown of one assistant text block
   into styled lines. Tables are left as written.
 - `shikisha_highlight`: pure. Styles one line of a fenced code block by
@@ -195,11 +199,22 @@ console is a client that attaches over a unix socket and can detach.
   takes at most 64 entries, with counters and cost inside a real range. A
   file it cannot read is moved to `.bad` by the fleet, never written over.
   Keep `unreadable_test`, `numbers_test_` and `damaged_file` passing.
+- The log of a session on disk is read back trusting nothing:
+  `shikisha_history:load/1` opens only a regular file of at most 32 MB,
+  decodes each frame with `binary_to_term(_, [safe])` and keeps an entry only
+  if it is spans of styles `shikisha_screen:style/1` knows and binary text.
+  It stops at the first frame that is not one. Its directory is 0700 and its
+  files 0600. A session keeps one only when the daemon would resume it: not
+  without a socket and not with `args`. Keep the `shikisha_history_tests`
+  and the log checks of `restart`, `stop_keeps` and `forgotten` passing.
 - A session leaves the sessions file only when the operator closes it, its
   `claude` exits for good, its process dies, or its directory is gone when
-  the daemon starts. Stopping the daemon keeps it. A session started with
-  `args` is never in the file: they are not saved, and a session resumed
-  without them would not be the same one.
+  the daemon starts, and its log on disk goes with it. A log no saved or
+  running session owns is deleted when the daemon starts. A sessions file
+  that cannot be read is moved to `.bad` with the logs beside it, so that a
+  new session does not write over the log of an old one with the same id. Stopping the daemon keeps it. A session
+  started with `args` is never in the file: they are not saved, and a
+  session resumed without them would not be the same one.
 - The bare `shutdown` request closes every session, as the console that
   sends it says. Only `{shutdown, keep}` keeps them.
 - Text from a caller is checked with `shikisha_proto:valid/1` before it is

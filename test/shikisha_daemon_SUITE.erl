@@ -25,6 +25,8 @@
     fleet_restart/1,
     not_restored/1,
     damaged_file/1,
+    orphans/1,
+    gone_directory/1,
     newer_file/1,
     old_stop/1,
     keep_from_stranger/1,
@@ -72,6 +74,8 @@ all() ->
         fleet_restart,
         not_restored,
         damaged_file,
+        orphans,
+        gone_directory,
         newer_file,
         old_stop,
         keep_from_stranger,
@@ -165,7 +169,15 @@ numbered(Config) ->
         #{first => 15001, from => 25001, lines => [[{[green], ~"✓ done"}]]},
         call(Client, {log, Id, 25001})
     ),
-    ok = call(Client, {close, Id}).
+    %% A restart keeps the numbers: the next daemon reads on from the same line.
+    until(fun() ->
+        element(1, shikisha_history:load(shikisha_history:path(path(Config), Id))) =:= 15001
+    end),
+    ok = restart(),
+    {ok, Again} = shikisha_client:attach(path(Config)),
+    #{first := 15001, from := 25001, lines := [[{[green], ~"✓ done"}], [{[yellow], _}]]} =
+        call(Again, {log, Id, 25001}),
+    ok = call(Again, {close, Id}).
 
 %% What tools gave back does not count against the lines a log keeps: they
 %% are counted as they show with the details hidden.
@@ -334,9 +346,17 @@ stop_keeps(Config) ->
     ?assertNot(exists(path(Config))),
     ?assertEqual({error, stopping}, shikisha_server:attach()),
     ?assertMatch([#{id := Id, session_id := ~"fake-1", title := ~"slow"}], saved(Config)),
+    %% A log that is not what the daemon wrote is no log, and is written
+    %% anew.
+    Log = shikisha_history:path(path(Config), Id),
+    ?assertMatch({0, [_ | _]}, shikisha_history:load(Log)),
+    ok = file:write_file(Log, ~"damaged"),
     ok = restart(),
     {ok, Again} = shikisha_client:attach(path(Config)),
-    ?assertMatch([#{id := Id, state := idle, title := ~"slow"}], call(Again, sessions)).
+    ?assertMatch([#{id := Id, state := idle, title := ~"slow"}], call(Again, sessions)),
+    Resumed = [[{[yellow], ~"! resumed after the daemon restarted"}]],
+    ?assertEqual(Resumed, call(Again, {log, Id})),
+    until(fun() -> shikisha_history:load(Log) =:= {0, Resumed} end).
 
 %% The agent of a session is asked for over the socket, saved with it, and
 %% the next daemon takes the session up with the same agent.
@@ -371,6 +391,7 @@ stop_forgets(Config) ->
     ?assertEqual([], shikisha:sessions()),
     ?assertNot(exists(path(Config))),
     ?assertEqual([], saved(Config)),
+    ?assertNot(filelib:is_dir(shikisha_history:beside(path(Config)))),
     ok = restart(),
     {ok, Again} = shikisha_client:attach(path(Config)),
     ?assertEqual([], call(Again, sessions)).
@@ -401,10 +422,31 @@ restart(Config) ->
         #{id := Unused, state := idle, title := ~"", turns := 0, session_id := undefined}
     ] = call(Again, sessions),
     ?assertNotEqual(OsPid, Resumed),
+    %% The lines from before the restart are back, under the numbers they had,
+    %% and the log of the closed session is gone with it.
     ?assertEqual(
-        [[{[yellow], ~"! resumed after the daemon restarted"}]], call(Again, {log, Id})
+        [
+            [{[bold, cyan], ~"> "}, {[bold], ~"hi"}],
+            [{[], ~"echo: hi"}],
+            [{[green], ~"✓ done"}],
+            [{[yellow], ~"! resumed after the daemon restarted"}]
+        ],
+        call(Again, {log, Id})
+    ),
+    ?assertMatch(
+        #{first := 0, from := 3, lines := [[{[yellow], <<"! resumed", _/binary>>}]]},
+        call(Again, {log, Id, 3})
     ),
     ?assertEqual([], call(Again, {log, Unused})),
+    Logs = shikisha_history:beside(path(Config)),
+    ?assertEqual(8#700, access(Logs)),
+    ?assertEqual(8#600, access(shikisha_history:path(path(Config), Id))),
+    {ok, Names} = file:list_dir(Logs),
+    ?assertNot(lists:member(integer_to_list(Closed), Names)),
+    _ = [
+        ?assertEqual(nomatch, binary:match(Kept, ~"kumiba"))
+     || Name <- Names, {ok, Kept} <- [file:read_file(filename:join(Logs, Name))]
+    ],
     ok = call(Again, {send, Id, ~"back"}),
     until(fun() -> maps:get(turns, info(Again, Id)) =:= 2 end),
     #{model := ~"fake-resumed", mode := ~"plan", cost := More} = state(Again, Id, idle),
@@ -433,9 +475,12 @@ forgotten(Config) ->
     ok = call(Client, {send, Exits, ~"crash"}),
     _ = state(Client, Exits, exited),
     until(fun() -> [Kept || #{id := Kept} <- saved(Config)] =:= [Dies] end),
+    ?assertNot(filelib:is_file(shikisha_history:path(path(Config), Exits))),
+    until(fun() -> filelib:is_file(shikisha_history:path(path(Config), Dies)) end),
     {ok, Pid} = shikisha_fleet:pid(Dies),
     exit(Pid, kill),
     until(fun() -> saved(Config) =:= [] end),
+    ?assertNot(filelib:is_file(shikisha_history:path(path(Config), Dies))),
     ok = restart(),
     {ok, Again} = shikisha_client:attach(path(Config)),
     ?assertEqual([], call(Again, sessions)).
@@ -484,14 +529,52 @@ damaged_file(Config) ->
     {ok, Id} = call(Client, {start, #{cwd => dir(Config), prompt => ~"hi"}}),
     _ = state(Client, Id, idle),
     ok = application:stop(shikisha),
+    {0, Before} = shikisha_history:load(shikisha_history:path(path(Config), Id)),
     File = shikisha_store:beside(path(Config)),
     Damaged = ~"{\"sessions\": [{\"id\"",
     ok = file:write_file(File, Damaged),
     {ok, _} = application:ensure_all_started(shikisha),
     ?assertEqual([], shikisha:sessions()),
     ?assertEqual({ok, Damaged}, file:read_file(<<File/binary, ".bad">>)),
-    {ok, New} = shikisha:start_session(#{cwd => dir(Config), prompt => ~"hi"}),
-    until(fun() -> [Kept || #{id := Kept, turns := 1} <- saved(Config)] =:= [New] end).
+    {ok, New} = shikisha:start_session(#{cwd => dir(Config), prompt => ~"other"}),
+    until(fun() -> [Kept || #{id := Kept, turns := 1} <- saved(Config)] =:= [New] end),
+    %% The logs of its sessions are moved aside with it, and a new session
+    %% with the same id does not write over one.
+    Aside = <<(shikisha_history:beside(path(Config)))/binary, ".bad">>,
+    ?assertEqual(
+        {0, Before}, shikisha_history:load(<<Aside/binary, "/", (integer_to_binary(Id))/binary>>)
+    ).
+
+%% The log of a closed session is gone at once, and a log no session owns is
+%% gone when the daemon starts.
+orphans(Config) ->
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    {ok, Id} = call(Client, {start, #{cwd => dir(Config), prompt => ~"hi"}}),
+    _ = state(Client, Id, idle),
+    Log = shikisha_history:path(path(Config), Id),
+    until(fun() -> filelib:is_file(Log) end),
+    ok = call(Client, {close, Id}),
+    ?assertNot(filelib:is_file(Log)),
+    Orphan = shikisha_history:path(path(Config), 99),
+    {ok, _} = shikisha_history:save(Orphan, 0, [[{[], ~"stale"}]]),
+    ok = restart(),
+    ?assertNot(filelib:is_file(Orphan)).
+
+%% A saved session whose directory is gone is dropped, and its log with it.
+gone_directory(Config) ->
+    Cwd = filename:join(dir(Config), "gone"),
+    ok = file:make_dir(Cwd),
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    {ok, Id} = call(Client, {start, #{cwd => unicode:characters_to_binary(Cwd), prompt => ~"hi"}}),
+    _ = state(Client, Id, idle),
+    Log = shikisha_history:path(path(Config), Id),
+    until(fun() -> filelib:is_file(Log) andalso length(saved(Config)) =:= 1 end),
+    ok = application:stop(shikisha),
+    ?assert(filelib:is_file(Log)),
+    ok = file:del_dir_r(Cwd),
+    {ok, _} = application:ensure_all_started(shikisha),
+    ?assertEqual([], shikisha:sessions()),
+    ?assertNot(filelib:is_file(Log)).
 
 newer_file(Config) ->
     ok = application:stop(shikisha),
