@@ -1,6 +1,6 @@
 -module(shikisha_admission).
 
--export([check/1, free_mb/0, parse/1, pages/1, output/2]).
+-export([check/1, setting/2, free_mb/0, parse/1, pages/1, output/2]).
 
 -define(VM_STAT, "/usr/bin/vm_stat").
 -define(OUTPUT_MAX, 8192).
@@ -23,6 +23,17 @@ check(#{free_mb := Free, min_free_mb := Min}) when is_integer(Free), Free < Min 
     {error, {low_memory, Free}};
 check(#{}) ->
     ok.
+
+%% A limit as the environment gives it: a whole number of at least `Least`,
+%% spaces around it allowed.
+-spec setting(string() | false, non_neg_integer()) -> {ok, non_neg_integer()} | unset | invalid.
+setting(false, _Least) ->
+    unset;
+setting(Text, Least) ->
+    case string:to_integer(string:trim(Text)) of
+        {Value, []} when is_integer(Value), Value >= Least -> {ok, Value};
+        _ -> invalid
+    end.
 
 %% The memory a new process could have: what Linux calls available, and on
 %% macOS the pages that are free, purgeable or backed by a file. An inactive

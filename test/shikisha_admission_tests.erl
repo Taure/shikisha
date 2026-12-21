@@ -105,3 +105,20 @@ free_mb_test() ->
         {{unix, linux}, true} -> ?assert(is_integer(shikisha_admission:free_mb()));
         _ -> ?assertEqual(undefined, shikisha_admission:free_mb())
     end.
+
+setting_test_() ->
+    [
+        ?_assertEqual(Expected, shikisha_admission:setting(Text, Least))
+     || {Text, Least, Expected} <- [
+            {false, 1, unset},
+            {"6", 1, {ok, 6}},
+            {" 6\n", 1, {ok, 6}},
+            {"0", 0, {ok, 0}},
+            {"0", 1, invalid},
+            {"-1", 0, invalid},
+            {"6x", 1, invalid},
+            {"6.5", 1, invalid},
+            {"", 1, invalid},
+            {"six", 1, invalid}
+        ]
+    ].

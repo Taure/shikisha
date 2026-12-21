@@ -45,6 +45,7 @@
     not_a_socket/1,
     shared_directory/1,
     daemon/1,
+    limits/1,
     reload/1,
     reload_daemon/1,
     reload_slow/1,
@@ -95,6 +96,7 @@ all() ->
         not_a_socket,
         shared_directory,
         daemon,
+        limits,
         reload,
         reload_daemon,
         reload_slow,
@@ -816,6 +818,36 @@ answers(Config) ->
     #{pending := []} = state(Client, Id, idle),
     ?assertEqual({error, nothing_pending}, call(Client, {allow, Id, Second})),
     ?assertEqual({error, not_found}, call(Client, {allow, Id + 1, Second})).
+
+%% The environment sets the admission limits of a daemon.
+limits(Config) ->
+    ok = application:stop(shikisha),
+    Dir = config(dir, Config),
+    Path = Dir ++ "/limits.sock",
+    {ok, Peer, _} = peer:start(#{
+        connection => standard_io,
+        env => [
+            {"SHIKISHA_SOCKET", Path},
+            {"SHIKISHA_CLAUDE", "escript " ++ config(fake, Config)},
+            {"SHIKISHA_MAX_SESSIONS", "1"},
+            {"SHIKISHA_MIN_FREE_MB", "0"},
+            {"XDG_CACHE_HOME", Dir},
+            {"HOME", Dir}
+        ],
+        args => ["-pa", ebin()]
+    }),
+    Down = monitor(process, Peer),
+    ok = peer:cast(Peer, shikisha, main, [["daemon"]]),
+    until(fun() -> exists(Path) end),
+    {ok, Client} = shikisha_client:attach(Path),
+    {ok, _} = call(Client, {start, #{cwd => dir(Config)}}),
+    ?assertEqual({error, {at_capacity, 1}}, call(Client, {start, #{cwd => dir(Config)}})),
+    {ok, Stopper} = shikisha_client:connect(Path),
+    _ = call(Stopper, {shutdown, forget}),
+    receive
+        {'DOWN', Down, process, _, _} -> ok
+    after 10000 -> ct:fail(daemon_stayed)
+    end.
 
 %% What a command asks the daemon and what it prints for the answer.
 commands(Config) ->
