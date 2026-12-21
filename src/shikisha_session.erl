@@ -64,7 +64,7 @@
 %% this many entries in all, and this many bytes of text. It is cut back to
 %% them when it holds twice as much.
 -define(LOG_KEEP, 10000).
--define(LOG_ENTRIES, 100000).
+-define(LOG_ENTRIES, 30000).
 -define(LOG_BYTES, (4 bsl 20)).
 -define(LINE_BYTES, 65536).
 -define(BUFFER_BYTES, (16 bsl 20)).
@@ -467,10 +467,11 @@ note(Spans, Data) ->
 
 add(Lines, #{log := Log, lines := Count, shown := Shown, bytes := Bytes, first := First} = Data) ->
     notify(Data),
-    Added = lists:reverse(Lines, Log),
-    Total = Count + length(Lines),
-    Seen = Shown + shown(Lines),
-    Weight = Bytes + lists:sum([bytes(Line) || Line <- Lines]),
+    Capped = [capped(Line) || Line <- Lines],
+    Added = lists:reverse(Capped, Log),
+    Total = Count + length(Capped),
+    Seen = Shown + shown(Capped),
+    Weight = Bytes + lists:sum([bytes(Line) || Line <- Capped]),
     case Seen > 2 * ?LOG_KEEP orelse Total > 2 * ?LOG_ENTRIES orelse Weight > 2 * ?LOG_BYTES of
         true ->
             {Kept, {Left, Visible, Held}} = newest(Added, {0, 0, 0}, []),
@@ -498,6 +499,16 @@ newest([], Sums, Kept) ->
 
 fits({Count, Visible, Bytes}) ->
     Count =< ?LOG_ENTRIES andalso Visible =< ?LOG_KEEP andalso Bytes =< ?LOG_BYTES.
+
+%% A line of the log is at most ?LINE_BYTES of text, copied out of whatever
+%% it was cut from, whichever driver made it.
+capped({Kind, Line}) -> {Kind, capped(Line)};
+capped(Line) -> [{Style, capped_text(Text)} || {Style, Text} <- Line].
+
+capped_text(Text) when byte_size(Text) > ?LINE_BYTES ->
+    <<(shikisha_proto:cut(Text, ?LINE_BYTES))/binary, "…"/utf8>>;
+capped_text(Text) ->
+    binary:copy(Text).
 
 shown(Lines) ->
     length([Line || Line <- Lines, not detail(Line)]).

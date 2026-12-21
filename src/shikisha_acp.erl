@@ -608,7 +608,6 @@ said(Update, Out) ->
     case {whole(Update), printed(Update)} of
         {_, ~""} -> shikisha_proto:brief(Out);
         {Out, What} -> What;
-        {_, What} when Out =:= <<>> -> What;
         {_, _} -> shikisha_proto:brief(Out)
     end.
 

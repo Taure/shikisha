@@ -320,6 +320,7 @@ chosen(Id, #{selected := Selected, scroll := Scroll, places := Places, find := F
         selected := Id,
         scroll := maps:get(Id, Left, follow),
         move := 0,
+        hop := 0,
         places := Left,
         find := again(Find)
     }.
@@ -470,19 +471,20 @@ placed(#{scroll := Scroll, move := Move, hop := Hop} = Ui, #{last := Last} = Log
                 end,
             Hopped = hopped(Hop, Start, Log, Body),
             Place = roof(moved(Hopped, Move, Log), Log, Body),
-            Ui#{scroll := stays(Scroll, Start, Place, Log), move := 0, hop := 0}
+            Still = Move =:= 0 andalso Hop =:= 0 andalso Start =:= Place,
+            Ui#{scroll := stays(Scroll, Still, Place, Log), move := 0, hop := 0}
     end.
 
 %% A place on a line that is hidden stays on that line until a key moves it,
 %% so that details hidden and shown again come back to where they were read.
-stays({at, Number, _} = Scroll, Place, Place, #{oldest := Oldest, ends := Ends} = Log) when
+stays({at, Number, _} = Scroll, true, {At, _} = Place, #{oldest := Oldest, ends := Ends} = Log) when
     Number >= Oldest, Number < Ends
 ->
-    case Place of
-        {At, _} when Number =/= element(At + 1, map_get(numbers, Log)) -> Scroll;
-        _ -> anchor(Place, Log)
+    case number(Log, At) of
+        Number -> anchor(Place, Log);
+        _ -> Scroll
     end;
-stays(_Scroll, _Start, Place, Log) ->
+stays(_Scroll, _Still, Place, Log) ->
     anchor(Place, Log).
 
 %% A place keeps its rows only on the line it was on, and no more of them than
@@ -679,9 +681,9 @@ normal({char, ${}, #{hop := Hop} = Ui, _Sessions) ->
 normal({char, $}}, #{hop := Hop} = Ui, _Sessions) ->
     {Ui#{hop := Hop + 1, move := 0}, []};
 normal(Key, Ui, _Sessions) when Key =:= top; Key =:= {char, $g} ->
-    {Ui#{scroll := top, move := 0}, []};
+    {Ui#{scroll := top, move := 0, hop := 0}, []};
 normal(Key, Ui, _Sessions) when Key =:= bottom; Key =:= {char, $G} ->
-    {Ui#{scroll := follow, move := 0}, []};
+    {Ui#{scroll := follow, move := 0, hop := 0}, []};
 normal({char, $n}, Ui, _Sessions) ->
     {Ui#{mode := {input, directory, ~""}, agent := claude}, []};
 normal({char, $q}, Ui, _Sessions) ->

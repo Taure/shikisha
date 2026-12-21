@@ -1325,6 +1325,10 @@ details_at_end_test() ->
     ?assertMatch(#{scroll := {at, 13, 0}}, Read),
     Hidden = Seek(type([{char, $t}], Read), Log),
     ?assertMatch(#{scroll := {at, 13, 0}}, Hidden),
+    %% A key toward the end from there is at the end, and follows it.
+    ?assertMatch(#{scroll := follow}, Seek(type([line_down], Hidden), Log)),
+    ?assertMatch(#{scroll := follow}, Seek(type([{char, $}}], Hidden), Log)),
+    ?assertMatch(#{scroll := follow}, Seek(type([{char, ${}, {char, $G}], Hidden), Log)),
     More = Log ++ [[{[], format("new ~b", [N])}] || N <- lists:seq(1, 20)],
     ?assertMatch(#{scroll := {at, 13, 0}}, Seek(type([{char, $t}], Seek(Hidden, More)), More)).
 
