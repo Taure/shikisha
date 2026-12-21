@@ -376,10 +376,13 @@ placed(#{scroll := Scroll, move := Move} = Ui, #{first := First, last := Last} =
         false ->
             Start =
                 case Scroll of
-                    {at, Number, Skip} when Number >= First, Number =< Last -> {Number, Skip};
+                    {at, Number, Skip} when Number >= First, Number =< Last ->
+                        {Number, least(Skip, height(Log, Number) - 1)};
                     {at, Number, _} when Number < First -> {First, 0};
-                    top -> topmost(Log, Body);
-                    _ -> {Last, 0}
+                    top ->
+                        topmost(Log, Body);
+                    _ ->
+                        {Last, 0}
                 end,
             Ui#{scroll := anchor(roof(moved(Start, Move, Log), Log, Body), Log), move := 0}
     end.

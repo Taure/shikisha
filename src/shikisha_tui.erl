@@ -5,7 +5,7 @@
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
 -define(ENTER, ~"\e[?1049h\e[?25l\e[?7l\e[?2004h\e[2J").
--define(LEAVE, ~"\e[?2004l\e[?7h\e[?25h\e[?1049l").
+-define(LEAVE, ~"\e[?2026l\e[?2004l\e[?7h\e[?25h\e[?1049l").
 %% Out of the alternate screen with wrapping on, so that what is written goes
 %% to the terminal's own scrollback.
 -define(OUT, ~"\e[?7h\e[?1049l\r\n").
