@@ -24,6 +24,10 @@
 -type unread() ::
     binary() | {skip, binary(), integer()} | {esc, integer(), binary(), boolean()}.
 -define(SETTLE_MS, 40).
+%% What may follow an Esc on the way to the start of a paste.
+-define(STARTING(Part),
+    (Part =:= ~"[" orelse Part =:= ~"[2" orelse Part =:= ~"[20" orelse Part =:= ~"[200")
+).
 -define(TICK_MS, 1000).
 
 -spec run(pid()) -> ok.
@@ -82,7 +86,7 @@ handle_info({input, Typed, At}, #{unread := Unread} = State) ->
 %% started no paste are keys too.
 handle_info({held, Ref}, #{held := Ref, unread := Unread} = State) ->
     {Keys, Rest} = fired(Unread, erlang:monotonic_time(millisecond)),
-    typed(Keys, State#{unread := Rest, held := none});
+    typed(Keys, held(State#{unread := Rest, held := none}));
 handle_info({shikisha, _Id, _Event}, #{due := false} = State) ->
     _ = erlang:send_after(?SETTLE_MS, self(), render),
     {noreply, State#{due := true}};
@@ -144,12 +148,17 @@ dropped({esc, Pressed, <<_, _/binary>> = Part, _Keys}) -> {esc, Pressed, Part, f
 dropped(Unread) -> Unread.
 
 %% An Esc left at the end of a read waits a moment for the rest of what it
-%% may start, such as a paste. What came after an Esc that acted waits for
-%% the rest of the gap.
+%% may start, such as a paste, and so does the start of a paste cut off by
+%% the end of a read. What came after an Esc that acted waits for the rest
+%% of the gap, and so does a paste whose end has not come.
 -spec held(#{unread := unread(), held := reference() | none, atom() => term()}) ->
     #{unread := unread(), held := reference() | none, atom() => term()}.
 held(#{unread := ~"\e"} = State) ->
     timer(?ESC_MS, State);
+held(#{unread := <<"\e", Part/binary>>} = State) when ?STARTING(Part) ->
+    timer(?ESC_MS, State);
+held(#{unread := <<"\e[200~", _/binary>>} = State) ->
+    timer(?SKIP_GAP_MS, State);
 held(#{unread := {esc, _Pressed, <<_, _/binary>>, true}} = State) ->
     timer(?SKIP_GAP_MS, State);
 held(State) ->
@@ -165,6 +174,14 @@ timer(Ms, State) ->
 -spec fired(unread(), integer()) -> {[shikisha_screen:key()], unread()}.
 fired(~"\e", Now) ->
     {[esc], {esc, Now, <<>>, true}};
+%% A paste start that stopped short is an Esc and what came after it, as
+%% after Alt+[, and the rest of the paste start is still a paste in the gap.
+fired(<<"\e", Part/binary>>, Now) when ?STARTING(Part) ->
+    {[esc], {esc, Now, binary:copy(Part), true}};
+%% A paste whose end did not come is dropped, and what still comes of it is
+%% skipped up to its end or the next gap, never read as keys.
+fired(<<"\e[200~", _/binary>> = Unread, Now) ->
+    {[], {skip, ending(Unread), Now}};
 fired({esc, _Pressed, Part, true}, _Now) ->
     {Keys, _Rest} = shikisha_screen:keys(Part),
     {Keys, <<>>};

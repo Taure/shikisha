@@ -124,6 +124,15 @@ shows "any key closes this"
 $tmux send-keys Escape
 shows "a allow"
 
+# Alt+[ is an Esc and a [ once its wait runs out, and the key after it is
+# a key, not the end of a sequence: it opens the help.
+$tmux send-keys -l "$(printf '\033[')"
+sleep 0.3
+$tmux send-keys '?'
+shows "any key closes this"
+$tmux send-keys Escape
+shows "a allow"
+
 $tmux send-keys a
 shows "your turn"
 
