@@ -17,7 +17,9 @@ code_change_test() ->
     ?assertEqual({ok, idle, New}, shikisha_session:code_change(undefined, idle, New, reload)),
     %% A session from before lines had numbers counts from the oldest it keeps.
     Unnumbered = maps:remove(first, New),
-    ?assertEqual({ok, idle, New}, shikisha_session:code_change(undefined, idle, Unnumbered, reload)),
+    ?assertEqual(
+        {ok, idle, New}, shikisha_session:code_change(undefined, idle, Unnumbered, reload)
+    ),
     Numbered = New#{first => 12},
     ?assertEqual(
         {ok, idle, Numbered}, shikisha_session:code_change(undefined, idle, Numbered, reload)
