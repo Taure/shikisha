@@ -308,6 +308,26 @@ full_tools_test() ->
     },
     ?assertMatch({[{log, [[{[dim], <<"  ⎿ ok"/utf8>>}]]}], [], _}, feed(update(Done), Still)).
 
+%% A pending call named with only where it runs waits for what it runs.
+named_late_test() ->
+    Call = #{
+        sessionUpdate => tool_call,
+        toolCallId => ~"t1",
+        title => ~"bash",
+        kind => execute,
+        status => pending,
+        rawInput => #{cwd => ~"/work"}
+    },
+    {[], [], Named} = feed(update(Call), busy()),
+    Running = Call#{
+        sessionUpdate => tool_call_update,
+        title => ~"echo hi",
+        status => in_progress,
+        rawInput => #{command => ~"echo hi", cwd => ~"/work"}
+    },
+    {[{log, [Line]}], [], _} = feed(update(Running), Named),
+    ?assertMatch([_, _, {[], <<" echo hi", _/binary>>} | _], Line).
+
 %% What a call runs may come after the call was named. It is logged once,
 %% when that is known, and a null leaves what was said as it was.
 late_input_test() ->

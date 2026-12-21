@@ -447,8 +447,10 @@ update(
             {Said, [], Longer}
     end;
 %% A call is logged once, when the agent says what it runs: with the call
-%% itself, or in an update when it first named the call alone. One that
-%% starts or ends unsaid is logged then, if anything is known of it. What a
+%% itself, or in an update when it first named the call alone. While it is
+%% pending, that is a field its summary is made of: OpenCode names a call
+%% with only its directory and sends the command after. One that starts or
+%% ends unsaid is logged then, if anything is known of it. What a
 %% call gave back is logged when it ends, in its first line, under the call.
 update(Kind, #{~"toolCallId" := Tool} = Update, State) when
     is_binary(Tool), (Kind =:= ~"tool_call" orelse Kind =:= ~"tool_call_update")
@@ -457,7 +459,7 @@ update(Kind, #{~"toolCallId" := Tool} = Update, State) when
     Status = status(Update),
     Tell =
         not is_map_key(told, Known) andalso
-            (map_size(input(Known)) > 0 orelse
+            (says(Status, input(Known)) orelse
                 (Status =/= ~"pending" andalso map_size(maps:without([out, cut], Known)) > 0)),
     Call = [shikisha_proto:called(tool(Known), input(Known)) || Tell],
     Outcome = outcome(Status, Tell orelse is_map_key(told, Known), Update, Known),
@@ -570,6 +572,9 @@ titled(#{}) -> ~"tool".
 
 input(#{~"rawInput" := #{} = Input}) -> Input;
 input(#{}) -> #{}.
+
+says(~"pending", Input) -> shikisha_proto:says(Input);
+says(_Status, Input) -> map_size(Input) > 0.
 
 %% What an update holds is read only when the call has ended: an agent sends
 %% many of them for one call.
