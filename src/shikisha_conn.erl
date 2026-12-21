@@ -59,6 +59,7 @@ serve(Socket) ->
         ok ->
             receive
                 {tcp, Socket, Frame} -> push(Socket, {reply, handle(decode(Frame))});
+                {shikisha, Id, changed} -> push(Socket, {event, Id, settled(Id)});
                 {shikisha, Id, Event} -> push(Socket, {event, Id, Event});
                 {tcp_closed, Socket} -> ok;
                 {tcp_error, Socket, _Reason} -> ok
@@ -66,6 +67,15 @@ serve(Socket) ->
             end;
         {error, _} ->
             ok
+    end.
+
+%% A session says it changed for every line its CLI writes, and a console
+%% only needs to know that it did since it last asked. What is already
+%% waiting for the same session goes out as one event.
+settled(Id) ->
+    receive
+        {shikisha, Id, changed} -> settled(Id)
+    after 0 -> changed
     end.
 
 push(Socket, Term) ->
