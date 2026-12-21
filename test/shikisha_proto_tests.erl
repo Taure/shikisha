@@ -135,6 +135,22 @@ long_summary_test() ->
     ?assertEqual(string:length(~" ") + 201, string:length(Shown)),
     ?assertEqual(~"…", string:slice(Shown, string:length(Shown) - 1)).
 
+%% One cluster of many marks is one character, and still cut by its bytes.
+marked_summary_test() ->
+    Command = <<"a", (binary:copy(<<16#301/utf8>>, 5000))/binary>>,
+    Line = iolist_to_binary(
+        json:encode(#{
+            type => assistant,
+            message => #{
+                content => [#{type => tool_use, name => ~"Bash", input => #{command => Command}}]
+            }
+        })
+    ),
+    {log, [[_, _, {[], Shown}]]} = shikisha_proto:decode(Line),
+    ?assert(byte_size(Shown) =< 1 + 800 + 3),
+    ?assertMatch(<<_/binary>>, unicode:characters_to_binary(Shown)),
+    ?assertEqual(~"…", string:slice(Shown, string:length(Shown) - 1)).
+
 more_lines_test() ->
     Line = iolist_to_binary(
         json:encode(#{
