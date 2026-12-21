@@ -1259,6 +1259,47 @@ transcript_hidden_test() ->
         <<"abcdefg h", 16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8, 16#2764/utf8, 16#FE0F/utf8,
             "\e[0m">>,
         Line
+    ),
+    %% A sequence split between two spans keeps its joiners, also when the
+    %% span before ends in one.
+    Split = fun(Spans) ->
+        [_, Two, _] = binary:split(
+            iolist_to_binary(shikisha_screen:transcript(1, 0, [Spans])), ~"\r\n", [global]
+        ),
+        re:replace(Two, ~B"\e\[[0-9;]*m", ~"", [global, {return, binary}])
+    end,
+    ?assertEqual(
+        <<16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8, 16#200D/utf8, 16#1F467/utf8>>,
+        Split([
+            {[], <<16#1F468/utf8, 16#200D/utf8, 16#1F469/utf8>>},
+            {[bold], <<16#200D/utf8, 16#1F467/utf8>>}
+        ])
+    ),
+    ?assertEqual(
+        <<16#2764/utf8, 16#200D/utf8, 16#1F525/utf8, 16#FE0F/utf8>>,
+        Split([{[], <<16#2764/utf8, 16#200D/utf8, 16#1F525/utf8>>}, {[], <<16#FE0F/utf8>>}])
+    ),
+    %% Digits carry no joiners but a keycap, and nothing that is ignored by
+    %% default rides along, assigned or not.
+    ?assertEqual(
+        <<"123#", 16#FE0F/utf8, 16#20E3/utf8>>,
+        Split([
+            {
+                [],
+                <<"1", 16#FE0F/utf8, 16#200D/utf8, "2", 16#200D/utf8, 16#FE0E/utf8, "3",
+                    16#FE0E/utf8, 16#FE0F/utf8, "#", 16#FE0F/utf8, 16#20E3/utf8>>
+            }
+        ])
+    ),
+    ?assertEqual(
+        ~"abcd",
+        Split([
+            {
+                [],
+                <<"a", 16#FFF0/utf8, "b", 16#E0002/utf8, 16#E0080/utf8, "c", 16#E01F0/utf8,
+                    16#E0FFF/utf8, "d">>
+            }
+        ])
     ).
 
 %% Session text reaches the scrollback cleaned as in a frame: no escape,
