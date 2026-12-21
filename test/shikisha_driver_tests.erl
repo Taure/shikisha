@@ -24,17 +24,22 @@ agent_test_() ->
         ?_assertEqual(error, shikisha_driver:agent(#{})),
         ?_assertEqual(shikisha_proto:modes(), shikisha_driver:modes(claude)),
         ?_assertEqual([], shikisha_driver:modes(opencode)),
+        ?_assertEqual([~"accept-edits", ~"ask"], shikisha_driver:modes(vibe)),
+        ?_assertEqual([~"accept-edits", ~"ask"], shikisha_driver:modes(~"vibe")),
         ?_assertEqual([], shikisha_driver:modes(~"nobody")),
         ?_assertEqual(["opencode", "acp"], shikisha_driver:command(opencode)),
         ?_assertEqual(["vibe-acp"], shikisha_driver:command(vibe)),
         ?_assertEqual(["claude"], shikisha_driver:command(claude))
     ].
 
-%% No driver lets an operator pick a mode that answers every request.
+%% No agent has a mode an operator may pick that answers requests by itself.
 modes_test_() ->
     [
-        ?_assertEqual([], [Mode || Mode <- Module:modes(), lists:member(Mode, skipping())])
-     || Module <- shikisha_driver:modules()
+        ?_assertEqual(
+            [],
+            [Mode || Mode <- shikisha_driver:modes(Agent), lists:member(Mode, skipping())]
+        )
+     || Agent <- shikisha_driver:agents()
     ].
 
 %% A request for permission becomes an event and nothing is written back: no
@@ -51,7 +56,7 @@ never_grants_test_() ->
     ].
 
 skipping() ->
-    [~"bypassPermissions", ~"dontAsk", ~"auto-approve", ~"yolo"].
+    [~"bypassPermissions", ~"dontAsk", ~"auto-approve", ~"smart-approve", ~"yolo"].
 
 asking(shikisha_claude) ->
     {_, State} = shikisha_claude:open(start()),

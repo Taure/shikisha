@@ -1,7 +1,7 @@
 -module(shikisha_proto).
 
 -export([decode/1, valid/1, modes/0, user/1, allow/1, deny/2, interrupt/1, mode/2, full/1]).
--export([asked/3, called/2, noise/1, brief/1, cost/1]).
+-export([asked/3, called/2, summary/1, noise/1, brief/1, cost/1]).
 
 -type permission() :: #{
     id := binary(),
@@ -34,6 +34,7 @@
 -define(SUMMARY_KEYS, [
     ~"command",
     ~"file_path",
+    ~"filePath",
     ~"path",
     ~"pattern",
     ~"url",
@@ -220,6 +221,8 @@ short(Text) ->
         false -> Text
     end.
 
+%% What a call does, in the few words of a line of the log.
+-spec summary(term()) -> binary().
 summary(Input) ->
     {Summary, _Unseen} = summarise(Input),
     Summary.

@@ -103,6 +103,20 @@ handle(#{
     put(turn, Id),
     put(session, Session),
     prompt(Text);
+handle(#{
+    ~"method" := ~"session/set_mode",
+    ~"id" := Id,
+    ~"params" := #{~"sessionId" := _, ~"modeId" := Mode}
+}) ->
+    #{availableModes := Modes} = modes(Mode),
+    case lists:member(Mode, [Known || #{id := Known} <- Modes]) andalso not can("--fixed") of
+        true ->
+            put(mode, Mode),
+            reply(Id, #{}),
+            update(#{sessionUpdate => current_mode_update, currentModeId => Mode});
+        false ->
+            refuse(Id, -32602, ~"Invalid params")
+    end;
 handle(#{~"method" := ~"session/cancel", ~"params" := #{~"sessionId" := _}} = Json) ->
     false = is_map_key(~"id", Json),
     put(cancelled, true),
@@ -251,6 +265,9 @@ prompt(~"stderr") ->
 prompt(~"rich") ->
     update(#{sessionUpdate => usage_update, cost => #{amount => 9.0e8, currency => ~"USD"}}),
     done(end_turn);
+prompt(~"mode") ->
+    say(iolist_to_binary([~"in mode ", get_or(mode, ~"ask")])),
+    done(end_turn);
 prompt(~"refuse") ->
     done(refusal);
 prompt(~"broken") ->
@@ -290,6 +307,7 @@ modes(Current) ->
         currentModeId => Current,
         availableModes => [
             #{id => ~"ask", name => ~"Ask"},
+            #{id => ~"accept-edits", name => ~"Accept Edits"},
             #{id => ~"plan", name => ~"Plan"},
             #{id => ~"auto-approve", name => ~"Auto approve"}
         ]

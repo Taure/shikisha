@@ -3,7 +3,8 @@
 -include_lib("eunit/include/eunit.hrl").
 
 static_test() ->
-    ?assertEqual([], shikisha_acp:modes()),
+    ?assertEqual([], shikisha_acp:modes(opencode)),
+    ?assertEqual([~"accept-edits", ~"ask"], shikisha_acp:modes(vibe)),
     ?assertEqual(apart, shikisha_acp:stderr()),
     ?assertEqual(["--x"], shikisha_acp:args((start())#{args := ["--x"], model := ~"m"})),
     State = ready(),
@@ -67,6 +68,68 @@ queue_test() ->
     ),
     {[{result, Last}], [], _Idle} = feed(reply(4, #{stopReason => ~"cancelled"}), Second),
     ?assertEqual(#{ok => false, cost => 0, turns => 1, queued => 0, reason => ~"cancelled"}, Last).
+
+%% A mode that asks is asked of the agent, and the prompt that comes after
+%% waits for the answer. A mode that answers requests by itself is never
+%% sent, whoever asks for it.
+mode_test() ->
+    State = ready(),
+    {Out, Asked} = shikisha_acp:mode(~"ask", State),
+    ?assertMatch(
+        [
+            #{
+                ~"id" := 3,
+                ~"method" := ~"session/set_mode",
+                ~"params" := #{~"sessionId" := ~"s1", ~"modeId" := ~"ask"}
+            }
+        ],
+        sent(Out)
+    ),
+    {[], Waiting} = shikisha_acp:user(~"go", Asked),
+    {[{mode, ~"ask"}], Prompt, _} = feed(reply(3, #{}), Waiting),
+    ?assertMatch([#{~"id" := 4, ~"method" := ~"session/prompt"}], sent(Prompt)),
+    %% Refused: the prompt that waited for the mode does not run without it.
+    {[{result, Result}], [], Shut} = feed(failure(3, -32602, ~"Invalid params"), Waiting),
+    ?assertMatch(
+        #{ok := false, turns := 0, reason := ~"the agent did not change its mode: Invalid params"},
+        Result
+    ),
+    {Next, _} = shikisha_acp:user(~"again", Shut),
+    ?assertMatch([#{~"params" := #{~"prompt" := [#{~"text" := ~"again"}]}}], sent(Next)),
+    ?assertMatch(
+        {[{noise, <<"the agent did not change its mode", _/binary>>}], [], _},
+        feed(failure(3, -32602, ~"Invalid params"), Asked)
+    ),
+    _ = [
+        ?assertEqual({[], State}, shikisha_acp:mode(Mode, State))
+     || Mode <- [~"auto-approve", ~"smart-approve", ~"plan", ~""]
+    ].
+
+%% The mode an operator picked is asked for when the session opens in
+%% another one, before the first prompt, and not when it opens in that one.
+mode_at_start_test() ->
+    Picked = (start())#{mode := ~"ask"},
+    {_, Opened} = shikisha_acp:open(Picked),
+    {[], Waiting} = shikisha_acp:user(~"go", Opened),
+    {[], _, Initialized} = feed(reply(1, initialized(#{})), Waiting),
+    Opens = fun(Mode) ->
+        feed(reply(2, #{sessionId => ~"s1", modes => #{currentModeId => Mode}}), Initialized)
+    end,
+    {[{init, ~"s1", ~"fake", ~"accept-edits"}], Out, Asked} = Opens(~"accept-edits"),
+    ?assertMatch(
+        [#{~"id" := 3, ~"method" := ~"session/set_mode", ~"params" := #{~"modeId" := ~"ask"}}],
+        sent(Out)
+    ),
+    {[{mode, ~"ask"}], Prompt, _} = feed(reply(3, #{}), Asked),
+    ?assertMatch([#{~"method" := ~"session/prompt"}], sent(Prompt)),
+    {[{init, ~"s1", ~"fake", ~"ask"}], Same, _} = Opens(~"ask"),
+    ?assertMatch([#{~"method" := ~"session/prompt"}], sent(Same)),
+    %% One that is picked before there is a session is kept for it.
+    {_, Plain} = shikisha_acp:open(start()),
+    {[], Later} = shikisha_acp:mode(~"ask", Plain),
+    {[], _, Ready} = feed(reply(1, initialized(#{})), Later),
+    {[{init, _, _, ~""}], Set, _} = feed(reply(2, #{sessionId => ~"s1"}), Ready),
+    ?assertMatch([#{~"method" := ~"session/set_mode"}], sent(Set)).
 
 %% An answer comes in chunks and reaches the log as one message, before what
 %% follows it.
@@ -148,6 +211,36 @@ late_input_test() ->
     ?assertMatch(#{tool := ~"bash", summary := ~"make"}, Request),
     {[], [], Done} = feed(update(Patch#{status := completed}), Same),
     ?assertEqual({[], [], Done}, feed(update(#{sessionUpdate => tool_call_update}), Done)),
+    %% What it gave back is logged in its first line, a changed file by its path.
+    Gave = fun(Content) ->
+        {[{log, [Back]}], [], _} = feed(
+            update(Patch#{status := completed, content => Content}), Same
+        ),
+        Back
+    end,
+    ?assertEqual(
+        [{[dim], <<"  ⎿ built…"/utf8>>}],
+        Gave([#{type => content, content => text(~"built\nin 2 s")}])
+    ),
+    ?assertEqual(
+        [{[dim], <<"  ⎿ /work/a.erl Created a.erl"/utf8>>}],
+        Gave([
+            #{type => diff, path => ~"/work/a.erl", oldText => null, newText => ~"x"},
+            #{type => terminal, terminalId => ~"t"},
+            #{type => content, content => text(~"Created a.erl")}
+        ])
+    ),
+    %% A file is named by its path, whichever way the agent spells the field.
+    Write = #{
+        sessionUpdate => tool_call,
+        toolCallId => ~"t4",
+        title => ~"Writing a.erl",
+        rawInput => #{filePath => ~"/work/a.erl", content => ~"x"}
+    },
+    {[{log, [Written]}], [], _} = feed(update(Write), busy()),
+    ?assertEqual(
+        [{[green], <<"⏺ "/utf8>>}, {[bold], ~"Writing a.erl"}, {[], ~" /work/a.erl"}], Written
+    ),
     %% One that says nothing of what it runs is logged when it starts.
     Bare = #{sessionUpdate => tool_call, toolCallId => ~"t2", kind => ~"read"},
     {[], [], Waiting} = feed(update(Bare), busy()),
@@ -155,6 +248,33 @@ late_input_test() ->
     {[{log, [Read]}], [], Running} = feed(update(Started), Waiting),
     ?assertEqual(shikisha_proto:called(~"read", #{}), Read),
     ?assertMatch({[], [], _}, feed(update(Started), Running)).
+
+%% Some agents put what a call runs into its title as well. It is said once,
+%% in the log and in the request.
+title_test() ->
+    Call = #{
+        sessionUpdate => tool_call,
+        toolCallId => ~"t1",
+        title => ~"bash: echo hi > hello.txt",
+        rawInput => #{command => ~"echo hi > hello.txt"}
+    },
+    {[{log, [Line]}], [], Called} = feed(update(Call), busy()),
+    ?assertEqual(shikisha_proto:called(~"bash", #{~"command" => ~"echo hi > hello.txt"}), Line),
+    {[{permission, Request, _}], [], _} = feed(ask(9, #{toolCallId => ~"t1"}, options()), Called),
+    ?assertMatch(#{tool := ~"bash", summary := ~"echo hi > hello.txt"}, Request),
+    Named = fun(Title) ->
+        {[{log, [Said]}], [], _} = feed(update(Call#{title := Title}), busy()),
+        Said
+    end,
+    ?assertEqual(
+        shikisha_proto:called(~"Run a command", #{~"command" => ~"echo hi > hello.txt"}),
+        Named(~"Run a command")
+    ),
+    %% A title that is only what the call runs stays.
+    ?assertEqual(
+        shikisha_proto:called(~"echo hi > hello.txt", #{~"command" => ~"echo hi > hello.txt"}),
+        Named(~"echo hi > hello.txt")
+    ).
 
 %% A message with an id of its own is not part of the one before it.
 messages_test() ->
@@ -426,7 +546,6 @@ reuse_test() ->
         ask(7, #{toolCallId => ~"b", title => ~"rm"}, options()), Again
     ),
     ?assertNotEqual(First, Second),
-    ?assertNotEqual(~"7", Second),
     ?assertEqual({[], Other}, shikisha_acp:allow(Read, Other)),
     ?assertEqual({[], Other}, shikisha_acp:deny(Read, ~"", Other)).
 

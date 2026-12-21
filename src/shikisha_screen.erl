@@ -569,10 +569,10 @@ normal({char, $v}, Ui, Sessions) ->
     asked(Ui, Sessions, fun(Request) -> {Ui#{mode := {view, Request, 0}}, []} end);
 normal({char, $m}, #{selected := Id} = Ui, Sessions) ->
     {Ui, [
-        {mode, Id, next(Mode)}
+        {mode, Id, next(Mode, Modes)}
      || #{id := Other, mode := Mode} = Info <- Sessions,
         Other =:= Id,
-        shikisha_driver:modes(maps:get(agent, Info, claude)) =/= []
+        [_ | _] = Modes <- [shikisha_driver:modes(maps:get(agent, Info, claude))]
     ]};
 normal({char, $c}, #{selected := Id} = Ui, _Sessions) ->
     {Ui, [{interrupt, Id}]};
@@ -664,7 +664,7 @@ input(tab, directory, _Text, #{agent := Agent} = Ui) ->
 input(tab, {prompt, Dir, Mode}, Text, #{agent := Agent} = Ui) ->
     case shikisha_driver:modes(Agent) of
         [] -> {Ui, []};
-        _ -> {Ui#{mode := {input, {prompt, Dir, next(Mode)}, Text}}, []}
+        Modes -> {Ui#{mode := {input, {prompt, Dir, next(Mode, Modes)}, Text}}, []}
     end;
 input(backspace, Kind, Text, Ui) ->
     Shorter = slice(Text, 0, most(0, string:length(Text) - 1)),
@@ -709,12 +709,16 @@ after_agent(Agent) ->
         _ -> hd(shikisha_driver:agents())
     end.
 
-%% An unknown mode and the two an operator cannot pick lead back to the start.
-next(~"") -> ~"acceptEdits";
-next(~"default") -> ~"acceptEdits";
-next(~"acceptEdits") -> ~"auto";
-next(~"auto") -> ~"plan";
-next(_Mode) -> ~"default".
+%% The mode after this one in the list of its agent. No mode is the one a
+%% session starts in, which is the first. An unknown mode and those an
+%% operator cannot pick lead back to the start.
+next(~"", [_, Second | _]) ->
+    Second;
+next(Mode, [First | _] = Modes) ->
+    case lists:dropwhile(fun(Other) -> Other =/= Mode end, Modes) of
+        [_, Next | _] -> Next;
+        _ -> First
+    end.
 
 directory(~"", #{cwd := Cwd}) -> Cwd;
 directory(~"~", #{home := Home}) -> Home;

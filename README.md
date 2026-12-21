@@ -159,17 +159,22 @@ new session asks for its directory:
 | `opencode` | `opencode acp` | [OpenCode](https://opencode.ai/docs/acp/), which is what Berget Code runs on |
 | `vibe` | `vibe-acp` | [Mistral Vibe](https://github.com/mistralai/mistral-vibe) |
 
-The last two speak the [Agent Client Protocol](https://agentclientprotocol.com),
-and so far they have only been run against a stand-in that speaks it as its
-documentation describes. Install the agent and sign in to it yourself;
-shikisha starts what is on the PATH and tells you what the agent answers when
-it opens no session.
+The last two speak the [Agent Client Protocol](https://agentclientprotocol.com).
+Mistral Vibe has been run for real: turns, permission requests, an interrupt,
+a resume and a daemon restart. OpenCode has so far only met a stand-in that
+speaks the protocol as its documentation describes. Install the agent and
+sign in to it yourself; shikisha starts what is on the PATH and tells you
+what the agent answers when it opens no session.
 
 What is different for such an agent:
 
-- Its modes are its own, and one of them may approve everything by itself.
-  The list shows the mode the agent reports. shikisha sets none: `m` does
-  nothing for these sessions and a new one takes no mode.
+- Its modes are its own, and some of them approve things by themselves. The
+  list shows the mode the agent reports. For Vibe you can pick between
+  `accept-edits`, which it starts in and which approves edits of files
+  without asking, and `ask`, with `tab` at the prompt of a new session or `m`
+  on a running one. Vibe's `smart-approve` and `auto-approve` are never set
+  from shikisha. Even in `ask`, Vibe runs commands it holds to be harmless,
+  such as `ls`, without asking. For OpenCode no mode is set yet.
 - A permission request is allowed for the one call it names. The agent's own
   "always allow" is never picked, and a request that offers nothing else is
   refused for you, with a line in the log.
@@ -181,7 +186,9 @@ What is different for such an agent:
   It is told no; it has its own tools for that.
 - What the agent writes to stderr is dropped. Start the agent by hand to
   read it.
-- The cost is what the agent reports, when it reports one in dollars. An
+- When a tool call ends, the first line of what it gave back is logged.
+- The cost is what the agent reports, when it reports one in dollars. Vibe
+  reports tokens and no cost, so its sessions show `$0.00`. An
   agent that keeps the total of a conversation it took up again may have what
   that cost before counted a second time, unless it says the total before
   your first prompt.

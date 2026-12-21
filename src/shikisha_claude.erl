@@ -5,7 +5,7 @@
 %% itself is `shikisha_proto`.
 
 -export([
-    modes/0, args/1, stderr/0, open/1, decode/2, user/2, allow/2, deny/3, interrupt/1, mode/2
+    modes/1, args/1, stderr/0, open/1, decode/2, user/2, allow/2, deny/3, interrupt/1, mode/2
 ]).
 -export([code_change/1]).
 
@@ -20,8 +20,8 @@
     "stdio"
 ]).
 
--spec modes() -> [binary()].
-modes() ->
+-spec modes(shikisha_driver:agent()) -> [binary()].
+modes(_Agent) ->
     shikisha_proto:modes().
 
 -spec args(shikisha_driver:start()) -> [string()].

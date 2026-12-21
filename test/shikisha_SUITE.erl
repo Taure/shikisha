@@ -41,6 +41,8 @@
     acp_load/1,
     acp_locked/1,
     acp_modes/1,
+    acp_mode/1,
+    acp_mode_refused/1,
     acp_late/1,
     acp_cost/1,
     acp_told/1,
@@ -91,6 +93,8 @@ all() ->
         acp_load,
         acp_locked,
         acp_modes,
+        acp_mode,
+        acp_mode_refused,
         acp_late,
         acp_cost,
         acp_told,
@@ -596,6 +600,42 @@ acp_modes(_Config) ->
     ?assert(lists:member(~"· mode plan", log(Id))),
     ?assertEqual({error, invalid_mode}, shikisha:mode(Id, ~"auto-approve")),
     ?assertEqual({error, invalid_mode}, shikisha:mode(Id, ~"plan")).
+
+%% Where the modes of an agent are known, an operator may pick one that
+%% asks. The agent is told before the first prompt, and again when it was
+%% started anew and opens in another mode.
+acp_mode(_Config) ->
+    ?assertEqual({error, invalid_mode}, start(#{agent => vibe, mode => ~"auto-approve"})),
+    ?assertEqual({error, invalid_mode}, start(#{agent => vibe, mode => ~"plan"})),
+    {ok, Id} = shikisha:start_session(#{
+        agent => vibe, mode => ~"accept-edits", prompt => ~"mode"
+    }),
+    #{mode := ~"accept-edits"} = state(Id, idle),
+    ?assert(lists:member(~"in mode accept-edits", log(Id))),
+    ok = shikisha:mode(Id, ~"ask"),
+    until(fun() -> maps:get(mode, info(Id)) =:= ~"ask" end),
+    ?assertEqual({error, invalid_mode}, shikisha:mode(Id, ~"auto-approve")),
+    ok = shikisha:mode(Id, ~"accept-edits"),
+    until(fun() -> maps:get(mode, info(Id)) =:= ~"accept-edits" end),
+    ok = shikisha:send(Id, ~"crash"),
+    until(fun() -> maps:get(restarts, info(Id)) =:= 1 end),
+    ok = shikisha:send(Id, ~"mode"),
+    until(fun() ->
+        length([Line || Line <- log(Id), Line =:= ~"in mode accept-edits"]) =:= 2
+    end),
+    #{mode := ~"accept-edits"} = state(Id, idle).
+
+%% An agent that does not take the mode gets no prompt in the one it has.
+acp_mode_refused(Config) ->
+    Acp = filename:join(config(data_dir, Config), "fake_acp"),
+    with(vibe_cmd, ["escript", Acp, "--fixed"], fun() ->
+        {ok, Id} = shikisha:start_session(#{agent => vibe, mode => ~"accept-edits", prompt => ~"hi"}),
+        #{turns := 0, mode := ~"ask"} = state(Id, idle),
+        ?assertEqual(
+            ~"✗ the agent did not change its mode: Invalid params", lists:last(log(Id))
+        ),
+        ?assertNot(said(Id, ~"echo: hi"))
+    end).
 
 %% A prompt that comes while the agent takes its session up again waits
 %% until it has. The agent of this case refuses the session when it does not.

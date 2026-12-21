@@ -6,11 +6,11 @@
 %% asked it for. A session that drops what a driver answers fails with it.
 
 -export([
-    modes/0, args/1, stderr/0, open/1, decode/2, user/2, allow/2, deny/3, interrupt/1, mode/2
+    modes/1, args/1, stderr/0, open/1, decode/2, user/2, allow/2, deny/3, interrupt/1, mode/2
 ]).
 -export([code_change/1]).
 
-modes() -> shikisha_claude:modes().
+modes(Agent) -> shikisha_claude:modes(Agent).
 args(Start) -> shikisha_claude:args(Start).
 stderr() -> mixed.
 open(_Start) -> {[], 0}.

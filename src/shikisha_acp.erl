@@ -11,7 +11,7 @@
 %% are held until the message is whole.
 
 -export([
-    modes/0, args/1, stderr/0, open/1, decode/2, user/2, allow/2, deny/3, interrupt/1, mode/2
+    modes/1, args/1, stderr/0, open/1, decode/2, user/2, allow/2, deny/3, interrupt/1, mode/2
 ]).
 -export([code_change/1]).
 
@@ -20,10 +20,11 @@
 -define(KEY_BYTES, 256).
 -define(TOOLS_MAX, 256).
 -define(TEXT_BYTES, (256 bsl 10)).
+-define(ASKING, [~"accept-edits", ~"ask"]).
 -define(NOT_FOUND, -32002).
 -define(NO_METHOD, -32601).
 
--type call() :: initialize | {session, new | resume | load} | prompt.
+-type call() :: initialize | {session, new | resume | load} | {mode, binary()} | prompt.
 -type state() :: #{
     start := shikisha_driver:start(),
     next := integer(),
@@ -45,10 +46,14 @@
 
 -export_type([state/0]).
 
-%% The modes of an agent are its own, and one of them may answer every
-%% request by itself. None can be picked from here.
--spec modes() -> [binary()].
-modes() ->
+%% The modes of an agent are its own, and some of them answer requests by
+%% themselves. An operator may pick those of an agent that are known to ask:
+%% for Vibe the one it starts in, which approves edits of files, and the one
+%% that asks for everything. Of OpenCode none is known yet.
+-spec modes(shikisha_driver:agent()) -> [binary()].
+modes(vibe) ->
+    ?ASKING;
+modes(_Agent) ->
     [].
 
 -spec args(shikisha_driver:start()) -> [string()].
@@ -143,9 +148,21 @@ interrupt(#{queued := [_ | _]} = State) ->
 interrupt(State) ->
     {[], [], State}.
 
+%% Asked of the agent when it has a session, and kept for when it has one.
+%% Nothing but a mode that asks is ever sent, whoever calls.
 -spec mode(binary(), state()) -> {iodata(), state()}.
-mode(_Mode, State) ->
-    {[], State}.
+mode(Mode, #{session := Session, start := Start} = State) ->
+    case {lists:member(Mode, ?ASKING), Session} of
+        {false, _} ->
+            {[], State};
+        {true, undefined} ->
+            {[], State#{start := Start#{mode := Mode}}};
+        {true, _} ->
+            Params = #{sessionId => Session, modeId => Mode},
+            call({mode, Mode}, ~"session/set_mode", Params, State#{
+                start := Start#{mode := Mode}
+            })
+    end.
 
 -spec code_change(state()) -> state().
 code_change(State) ->
@@ -167,11 +184,18 @@ call(Kind, Method, Params, #{next := Id, calls := Calls} = State) ->
     Line = line(#{jsonrpc => ~"2.0", id => Id, method => Method, params => Params}),
     {Line, State#{next := Id + 1, calls := Calls#{Id => Kind}}}.
 
-sent(#{session := Session, busy := false, queued := [Text | Rest]} = State) when
+%% A prompt waits for the mode that was asked for: it is not to run in a
+%% mode that asks less.
+sent(#{session := Session, busy := false, queued := [Text | Rest], calls := Calls} = State) when
     is_binary(Session)
 ->
-    Params = #{sessionId => Session, prompt => [#{type => text, text => Text}]},
-    call(prompt, ~"session/prompt", Params, State#{queued := Rest, busy := true});
+    case [Mode || {mode, Mode} <- maps:values(Calls)] of
+        [] ->
+            Params = #{sessionId => Session, prompt => [#{type => text, text => Text}]},
+            call(prompt, ~"session/prompt", Params, State#{queued := Rest, busy := true});
+        [_ | _] ->
+            {[], State}
+    end;
 sent(State) ->
     {[], State}.
 
@@ -213,11 +237,16 @@ result({session, How}, Result, #{start := #{session_id := Kept}, name := Name} =
         end,
     case shikisha_store:opaque(Named) of
         true when is_binary(Named) ->
-            {Out, Sent} = sent(State#{session := Named}),
-            {[{init, Named, Name, current(Result)}], Out, Sent};
+            Current = current(Result),
+            {Asked, Moded} = wanted(Current, State#{session := Named}),
+            {Out, Sent} = sent(Moded),
+            {[{init, Named, Name, Current}], both(Asked, Out), Sent};
         _ ->
             failed({session, new}, because(~"the agent named no session that can be kept"), State)
     end;
+result({mode, Mode}, _Result, State) ->
+    {Out, Sent} = sent(State),
+    {[{mode, Mode}], Out, Sent};
 result(prompt, Result, State) ->
     Reason =
         case Result of
@@ -241,6 +270,11 @@ failed({session, How}, #{~"code" := Code}, State) when
         Out,
         Called
     };
+%% The prompts that waited for the mode do not run without it.
+failed({mode, _Mode}, Error, #{busy := false, queued := [_ | _]} = State) ->
+    {[stopped(unchanged(Error), State)], [], State#{queued := []}};
+failed({mode, _Mode}, Error, State) ->
+    {[{noise, unchanged(Error)}], [], State};
 failed(_Opening, Error, State) ->
     {
         [stopped(reason(Error), State)],
@@ -260,6 +294,19 @@ ended(Ok, Reason, State) ->
         }},
     {Out, Sent} = sent(Quiet),
     {Said ++ [Ended], Out, Sent}.
+
+both([], Out) -> Out;
+both(First, Out) -> [First, Out].
+
+unchanged(Error) ->
+    <<"the agent did not change its mode: ", (reason(Error))/binary>>.
+
+%% The mode an operator picked is asked for when the session opens in
+%% another one, as it does after the agent was started again.
+wanted(Current, #{start := #{mode := Mode}} = State) when is_binary(Mode), Mode =/= Current ->
+    mode(Mode, State);
+wanted(_Current, State) ->
+    {[], State}.
 
 %% The end of prompts that never became a turn.
 stopped(Reason, State) ->
@@ -378,7 +425,8 @@ update(
     end;
 %% A call is logged once, when the agent says what it runs: with the call
 %% itself, or in an update when it first named the call alone. One that
-%% starts or ends unsaid is logged then, if anything is known of it.
+%% starts or ends unsaid is logged then, if anything is known of it. What a
+%% call gave back is logged when it ends, in its first line.
 update(Kind, #{~"toolCallId" := Tool} = Update, State) when
     is_binary(Tool), (Kind =:= ~"tool_call" orelse Kind =:= ~"tool_call_update")
 ->
@@ -389,17 +437,20 @@ update(Kind, #{~"toolCallId" := Tool} = Update, State) when
             (map_size(input(Known)) > 0 orelse
                 (Status =/= ~"pending" andalso map_size(Known) > 0)),
     Call = [shikisha_proto:called(tool(Known), input(Known)) || Tell],
-    Error = [
-        [{[red], <<"  ⎿ error: "/utf8, (printed(Update))/binary>>}]
-     || Status =:= ~"failed"
-    ],
+    Outcome =
+        case {Status, printed(Update)} of
+            {~"failed", Why} -> [[{[red], <<"  ⎿ error: "/utf8, Why/binary>>}]];
+            {~"completed", ~""} -> [];
+            {~"completed", What} -> [[{[dim], <<"  ⎿ "/utf8, What/binary>>}]];
+            {_, _} -> []
+        end,
     Left =
         case Status =:= ~"completed" orelse Status =:= ~"failed" of
             true -> maps:remove(Tool, Tools);
             false when Tell -> Tools#{Tool => Known#{told => true}};
             false -> Tools
         end,
-    case Call ++ Error of
+    case Call ++ Outcome of
         [] ->
             {[], [], Kept#{tools := Left}};
         Lines ->
@@ -453,23 +504,50 @@ known(Tool, Update, #{tools := Tools} = State) ->
         end,
     {Known, State#{tools := Room#{Tool => Known}}}.
 
-tool(#{~"title" := Title}) when is_binary(Title), Title =/= ~"" -> shikisha_proto:brief(Title);
-tool(#{~"kind" := Kind}) when is_binary(Kind), Kind =/= ~"" -> shikisha_proto:brief(Kind);
-tool(#{}) -> ~"tool".
+%% Some agents put what a call runs into its title too. The log says it
+%% once: the title is cut where the summary of the call begins.
+-spec tool(map()) -> binary().
+tool(Known) ->
+    Title = titled(Known),
+    case shikisha_proto:summary(input(Known)) of
+        ~"" ->
+            Title;
+        Summary ->
+            case binary:match(Title, Summary) of
+                {Start, _} when Start > 0 -> before(binary:part(Title, 0, Start), Title);
+                _ -> Title
+            end
+    end.
+
+before(Head, Title) ->
+    case string:trim(Head, trailing, ": ") of
+        Short when is_binary(Short), Short =/= ~"" -> Short;
+        _ -> Title
+    end.
+
+titled(#{~"title" := Title}) when is_binary(Title), Title =/= ~"" -> shikisha_proto:brief(Title);
+titled(#{~"kind" := Kind}) when is_binary(Kind), Kind =/= ~"" -> shikisha_proto:brief(Kind);
+titled(#{}) -> ~"tool".
 
 input(#{~"rawInput" := #{} = Input}) -> Input;
 input(#{}) -> #{}.
 
 printed(#{~"content" := Content}) when is_list(Content) ->
-    shikisha_proto:brief(iolist_to_binary([words(Item) || Item <- Content]));
+    Said = [Words || Item <- Content, Words <- [words(Item)], Words =/= ~""],
+    shikisha_proto:brief(iolist_to_binary(spaced(Said)));
 printed(#{}) ->
     ~"".
+
+spaced([First | Rest]) -> [First | [[~" ", Next] || Next <- Rest]];
+spaced([]) -> [].
 
 -spec words(term()) -> binary().
 words(#{~"type" := ~"content", ~"content" := #{~"type" := ~"text", ~"text" := Text}}) when
     is_binary(Text)
 ->
     Text;
+words(#{~"type" := ~"diff", ~"path" := Path}) when is_binary(Path) ->
+    Path;
 words(_Item) ->
     ~"".
 

@@ -100,22 +100,26 @@ console is a client that attaches over a unix socket and can detach.
   name from a peer is matched there, never applied.
 - A driver may write without being asked, but it never grants a request for
   permission by itself: that is written only in its `allow/2`, for the
-  request an operator named. No driver has a mode in `modes/0` that answers
+  request an operator named. No driver has a mode in `modes/1` that answers
   every request. Keep `never_grants_test_` and `modes_test_` of
   `shikisha_driver_tests` passing; a new driver gets a clause there.
 - A session keeps the state of its driver. A change to its shape comes with
   the driver's `code_change/1`, and `shikisha_reload` holds the sessions for
   a new driver as it does for a new `shikisha_session`. Keep `driven`,
   `driven_interrupt` and the driver step of `reload_carries` passing.
-- The permission modes an operator can set are the `modes/0` of the driver
+- The permission modes an operator can set are the `modes/1` of the driver
   of the session's agent, asked through `shikisha_driver:modes/1` by the
   fleet, the store, the session and the console alike. For `claude` that is
   `shikisha_proto:modes/0`, and `bypassPermissions` and `dontAsk` stay out
   of it. The mode shown is the one the CLI reports, never the one that was
   asked for.
-- The modes of an agent of `shikisha_acp` are the agent's own, and any of
-  them may approve everything. Its `modes/0` is empty: such a session shows
-  the mode the agent reports and is never switched from here. A request is
+- The modes of an agent of `shikisha_acp` are the agent's own, and some of
+  them answer requests by themselves. `modes/1` holds, for each agent, only
+  those that are known to ask: for `vibe` the one it starts in and `ask`,
+  for `opencode` none until it has been run. A mode outside that list is
+  never written, and a prompt waits for the answer to `session/set_mode`: it
+  does not run in a mode that asks less. Keep `mode_test`,
+  `mode_at_start_test`, `acp_mode` and `acp_mode_refused` passing. A request is
   allowed with the agent's `allow_once` option only. Its `allow_always` is
   never written, and a request without `allow_once` is refused in `decode/2`.
   Keep `unanswerable_test_`, `permission_test` and `acp_refusals` passing.

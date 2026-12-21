@@ -36,9 +36,9 @@ args_test_() ->
 %% The set an operator may pick from is the one of the wire format, with
 %% nothing that skips permission requests in it.
 modes_test() ->
-    ?assertEqual(shikisha_proto:modes(), shikisha_claude:modes()),
-    ?assertNot(lists:member(~"bypassPermissions", shikisha_claude:modes())),
-    ?assertNot(lists:member(~"dontAsk", shikisha_claude:modes())).
+    ?assertEqual(shikisha_proto:modes(), shikisha_claude:modes(claude)),
+    ?assertNot(lists:member(~"bypassPermissions", shikisha_claude:modes(claude))),
+    ?assertNot(lists:member(~"dontAsk", shikisha_claude:modes(claude))).
 
 %% The driver adds nothing to the wire format and keeps nothing between lines.
 wire_test() ->

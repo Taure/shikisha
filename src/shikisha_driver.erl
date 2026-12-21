@@ -30,9 +30,10 @@
 
 -export_type([agent/0, state/0, start/0, step/0]).
 
-%% The modes an operator may pick. A mode that skips every permission
-%% request has no place in this list.
--callback modes() -> [binary()].
+%% The modes an operator may pick for a session of that agent, the one a new
+%% session starts in first. A mode that answers permission requests by
+%% itself has no place in this list.
+-callback modes(agent()) -> [binary()].
 %% The arguments after the configured command. With a `session_id` they
 %% resume that session.
 -callback args(start()) -> [string()].
@@ -77,7 +78,7 @@ agent(Name) ->
 -spec modes(term()) -> [binary()].
 modes(Name) ->
     case agent(Name) of
-        {ok, Agent} -> (module(Agent)):modes();
+        {ok, Agent} -> (module(Agent)):modes(Agent);
         error -> []
     end.
 

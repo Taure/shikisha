@@ -195,7 +195,8 @@ handle_event({call, From}, {allow, _Other}, awaiting_permission, _Data) ->
 handle_event({call, From}, {deny, _Other, _Message}, awaiting_permission, _Data) ->
     {keep_state_and_data, [{reply, From, {error, another_request}}]};
 handle_event({call, From}, {mode, Mode}, _State, #{driver := Driver, dstate := DState} = Data) ->
-    case lists:member(Mode, Driver:modes()) of
+    #{agent := Agent} = Data,
+    case lists:member(Mode, Driver:modes(Agent)) of
         true ->
             Asked = driven(Driver:mode(Mode, DState), Data),
             {keep_state, keep(Asked#{wanted := Mode}), [{reply, From, ok}]};
@@ -344,8 +345,8 @@ moded(Mode, #{mode := ~""} = Data) ->
 moded(Mode, Data) ->
     note([{[yellow], <<"· mode "/utf8, Mode/binary>>}], followed(Data#{mode := Mode})).
 
-followed(#{mode := Mode, driver := Driver} = Data) ->
-    case lists:member(Mode, Driver:modes()) of
+followed(#{mode := Mode, driver := Driver, agent := Agent} = Data) ->
+    case lists:member(Mode, Driver:modes(Agent)) of
         true -> Data#{wanted := Mode};
         false -> Data
     end.
