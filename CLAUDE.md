@@ -9,8 +9,14 @@ console is a client that attaches over a unix socket and can detach.
 
 - `shikisha_proto`: pure. Decodes one output line into an event and encodes
   the lines written to stdin (user message, permission answer, interrupt).
+- `shikisha_driver`: the behaviour between a session and the CLI it runs:
+  the arguments to start or resume it, what a line of its output means, and
+  what to write to it. Also the closed set of agents and their modules.
+- `shikisha_claude`: the driver for `claude -p`. The wire format itself is
+  `shikisha_proto`.
 - `shikisha_session`: the state machine. Owns the port, the log and the
-  pending permission requests. Restarts `claude` with `--resume` when it dies.
+  pending permission requests, and reaches the CLI only through its driver.
+  Restarts the CLI with the driver's resume arguments when it dies.
 - `shikisha_fleet`: registry (id to pid) and admission. Rebuilds itself from
   `shikisha_session_sup` when it restarts.
 - `shikisha_admission`: pure limits check, and the free memory from
@@ -80,6 +86,20 @@ console is a client that attaches over a unix socket and can detach.
   guard: no TCP listener, no Erlang distribution. Requests are matched in
   `shikisha_conn:handle/1`; never `apply` what a peer sent, and bump
   `shikisha_conn:version/0` when a request or reply changes shape.
+- A driver is the wire format and nothing else: it never opens a port,
+  sends a message or decides from the clock, so it is tested without a
+  process. The session never names a CLI's flags or JSON; that is the
+  driver's. The agents are the closed set in `shikisha_driver:module/1`: a
+  name from a peer is matched there, never applied.
+- A driver may write without being asked, but it never grants a request for
+  permission by itself: that is written only in its `allow/2`, for the
+  request an operator named. No driver has a mode in `modes/0` that answers
+  every request. Keep `never_grants_test_` and `modes_test_` of
+  `shikisha_driver_tests` passing; a new driver gets a clause there.
+- A session keeps the state of its driver. A change to its shape comes with
+  the driver's `code_change/1`, and `shikisha_reload` holds the sessions for
+  a new driver as it does for a new `shikisha_session`. Keep `driven`,
+  `driven_interrupt` and the driver step of `reload_carries` passing.
 - The permission modes an operator can set are `shikisha_proto:modes/0`.
   `bypassPermissions` and `dontAsk` stay out of it. The mode shown is the one
   the CLI reports, never the one that was asked for.

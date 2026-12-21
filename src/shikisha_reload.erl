@@ -203,7 +203,7 @@ finished(Prepared) ->
 %% A holder is a process, its module and the version it runs, or `hold` for
 %% one that only has to keep still.
 sessions(Modules, Known) ->
-    case lists:member(shikisha_session, Modules) of
+    case sessions(Modules) of
         true ->
             Vsn = vsn(shikisha_session),
             Pids = shikisha_session_sup:pids() -- [Pid || {Pid, _, _} <- Known],
@@ -212,10 +212,18 @@ sessions(Modules, Known) ->
             []
     end.
 
+%% A session keeps the state of its driver, so a new driver is a change to
+%% the session as much as its own module is.
+sessions(Modules) ->
+    lists:any(
+        fun(Module) -> lists:member(Module, Modules) end,
+        [shikisha_session | shikisha_driver:modules()]
+    ).
+
 %% The fleet starts the sessions, so it keeps still when their code changes,
 %% also when its own does not.
 keepers(Modules) ->
-    Session = lists:member(shikisha_session, Modules),
+    Session = sessions(Modules),
     [
         {Pid, Module, How}
      || Module <- [shikisha_fleet, shikisha_server],
