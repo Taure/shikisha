@@ -106,7 +106,8 @@
     | yellow
     | blue
     | magenta
-    | cyan.
+    | cyan
+    | shade.
 -type span() :: {[sgr()], binary()}.
 -type line() :: [span()].
 %% A line of a log. A prompt starts a turn; a detail is what a tool gave back,
@@ -364,9 +365,9 @@ log(#{details := Details}, #{log := Entries} = View, Cols) ->
         oldest => First,
         ends => First + length(Entries),
         last => length(Shown) - 1,
-        lines => list_to_tuple([Line || {_, _, Line} <- Shown]),
+        lines => list_to_tuple([shaded(Kind, Line) || {_, Kind, Line} <- Shown]),
         numbers => list_to_tuple([Number || {Number, _, _} <- Shown]),
-        prompts => [At || {At, {_, prompt, _}} <- lists:enumerate(0, Shown)],
+        prompts => starts(Shown, 0, text),
         cols => Cols
     }.
 
@@ -379,6 +380,19 @@ visible([Entry | Entries], Number, Details) ->
     end;
 visible([], _Number, _Details) ->
     [].
+
+%% Where each prompt starts: the lines of one prompt follow each other.
+starts([{_, prompt, _} | Shown], At, Before) when Before =/= prompt ->
+    [At | starts(Shown, At + 1, prompt)];
+starts([{_, Kind, _} | Shown], At, _Before) ->
+    starts(Shown, At + 1, Kind);
+starts([], _At, _Before) ->
+    [].
+
+%% What the operator wrote is drawn on a band of its own, to be found among
+%% what the agent wrote.
+shaded(prompt, Line) -> [{[shade | Style], Text} || {Style, Text} <- Line];
+shaded(_Kind, Line) -> Line.
 
 -spec kind(entry()) -> {text | prompt | detail, line()}.
 kind({prompt, Line}) -> {prompt, Line};
@@ -949,7 +963,20 @@ frame(#{selected := Selected} = Seen, #{sessions := Sessions} = View, {Cols, Row
         [header(Ui, View)] ++ Listed ++
             [rule(Ui, Chosen, Cols, Body, behind(Ui, View))] ++
             body(Ui, View, Cols, Body) ++ [rule(Cols), footer(Ui, Chosen, Cols)],
-    [fit(Line, Cols) || Line <- lists:sublist(Lines, Rows)].
+    [banded(fit(Line, Cols), Cols) || Line <- lists:sublist(Lines, Rows)].
+
+%% A row of a band is a band up to the edge of the frame.
+banded(Row, Cols) ->
+    case [Style || {Style, _Text} <- Row, lists:member(shade, Style)] of
+        [] ->
+            Row;
+        [_ | _] ->
+            Width = shikisha_width:width(iolist_to_binary([Text || {_, Text} <- Row])),
+            case Cols - Width of
+                Left when Left > 0 -> Row ++ [{[shade], binary:copy(~" ", Left)}];
+                _ -> Row
+            end
+    end.
 
 %% How many rows the session list may take, and how many are left for the body
 %% between the two rules. A zoomed log takes the rows of the list too.
@@ -1350,6 +1377,9 @@ code(green) -> ~"\e[32m";
 code(yellow) -> ~"\e[33m";
 code(blue) -> ~"\e[34m";
 code(magenta) -> ~"\e[35m";
+%% Light text on dark grey, whatever the terminal's own colours are: a
+%% colour after it in the style still sets the text.
+code(shade) -> ~"\e[48;5;236m\e[97m";
 code(cyan) -> ~"\e[36m".
 
 -spec reason(term()) -> binary().
