@@ -269,9 +269,11 @@ valid(Bytes) ->
         _ -> <<>>
     end.
 
+%% Only parameter and intermediate bytes go on with a sequence: anything
+%% else ends it, so an Esc in it starts what comes next, such as a paste.
+sequence(<<Byte, Rest/binary>>) when Byte >= 16#20, Byte =< 16#3F -> sequence(Rest);
 sequence(<<Final, Rest/binary>>) when Final >= 16#40, Final =< 16#7E -> Rest;
-sequence(<<_, Rest/binary>>) -> sequence(Rest);
-sequence(<<>>) -> <<>>.
+sequence(Rest) -> Rest.
 
 -spec settle(ui(), [shikisha_session:info()]) -> ui().
 settle(#{selected := Selected, places := Places} = Seen, Sessions) ->
