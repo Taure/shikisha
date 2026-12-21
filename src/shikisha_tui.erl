@@ -65,7 +65,7 @@ handle_info({input, Typed, At}, #{unread := Unread} = State) ->
     {Keys, Rest} = read(Unread, Typed, At),
     typed(Keys, held(State#{unread := Rest}));
 %% An Esc that nothing followed is the key.
-handle_info({held, Ref}, #{held := Ref, unread := <<"\e">>} = State) ->
+handle_info({held, Ref}, #{held := Ref, unread := ~"\e"} = State) ->
     typed([esc], State#{unread := <<>>, held := none});
 handle_info({shikisha, _Id, _Event}, #{due := false} = State) ->
     _ = erlang:send_after(?SETTLE_MS, self(), render),
@@ -101,7 +101,7 @@ typed(Keys, #{ui := Ui, client := Client} = State) ->
 
 %% An Esc left at the end of a read waits a moment for the rest of what it
 %% may start, such as a paste.
-held(#{unread := <<"\e">>} = State) ->
+held(#{unread := ~"\e"} = State) ->
     Ref = make_ref(),
     _ = erlang:send_after(?ESC_MS, self(), {held, Ref}),
     State#{held := Ref};
@@ -129,7 +129,7 @@ read(Unread, Typed, Now) ->
         {Keys, Rest} when byte_size(Rest) > ?PASTE_MAX ->
             {Keys, {skip, ending(Rest), Now}};
         {_Keys, <<>>} = Read when
-            byte_size(Bytes) > 0, binary_part(Bytes, byte_size(Bytes), -1) =:= <<"\e">>
+            byte_size(Bytes) > 0, binary_part(Bytes, byte_size(Bytes), -1) =:= ~"\e"
         ->
             before_esc(Bytes, Read);
         Read ->
@@ -138,7 +138,7 @@ read(Unread, Typed, Now) ->
 
 before_esc(Bytes, Read) ->
     case shikisha_screen:keys(binary_part(Bytes, 0, byte_size(Bytes) - 1)) of
-        {Keys, <<>>} -> {Keys, <<"\e">>};
+        {Keys, <<>>} -> {Keys, ~"\e"};
         _ -> Read
     end.
 

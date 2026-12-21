@@ -31,4 +31,8 @@ read_esc_test() ->
     ?assertEqual({[esc, {char, $x}], <<>>}, shikisha_tui:read(<<>>, ~"\ex", 0)),
     {[], Held} = shikisha_tui:read(<<>>, ~"\e", 0),
     ?assertEqual({[{paste, ~"aq"}], <<>>}, shikisha_tui:read(Held, <<"[200~a", 3, "q\e[201~">>, 0)),
-    ?assertEqual({[esc, {char, $j}], <<>>}, shikisha_tui:read(Held, ~"j", 0)).
+    ?assertEqual({[esc, {char, $j}], <<>>}, shikisha_tui:read(Held, ~"j", 0)),
+    %% A sequence left unfinished, as after Alt+[, does not swallow the start
+    %% of a paste that follows.
+    {[], Csi} = shikisha_tui:read(<<>>, ~"\e[", 0),
+    ?assertEqual({[{paste, ~"ad"}], <<>>}, shikisha_tui:read(Csi, ~"\e[200~ad\e[201~", 0)).
