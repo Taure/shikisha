@@ -6,6 +6,7 @@
 -export([all/0, init_per_suite/1, end_per_suite/1, init_per_testcase/2, end_per_testcase/2]).
 -export([
     attach/1,
+    numbered/1,
     events/1,
     detach_keeps_sessions/1,
     two_consoles/1,
@@ -48,6 +49,7 @@
 all() ->
     [
         attach,
+        numbered,
         events,
         detach_keeps_sessions,
         two_consoles,
@@ -123,6 +125,13 @@ attach(Config) ->
         ],
         call(Client, {log, Id})
     ),
+    %% A console asks for the lines after the ones it has, and gets all of
+    %% them when it asks for more than the session wrote.
+    Done = [{[green], ~"✓ done"}],
+    ?assertMatch(#{first := 0, from := 0, lines := [_, _, Done]}, call(Client, {log, Id, 0})),
+    ?assertEqual(#{first => 0, from => 2, lines => [Done]}, call(Client, {log, Id, 2})),
+    ?assertEqual(#{first => 0, from => 3, lines => []}, call(Client, {log, Id, 3})),
+    ?assertMatch(#{first := 0, from := 0, lines := [_, _, Done]}, call(Client, {log, Id, 4})),
     #{sessions := [#{id := Id, since := Since}], now := Now, free_mb := Free} =
         call(Client, status),
     ?assert(Now >= Since),
@@ -132,6 +141,21 @@ attach(Config) ->
     ok = call(Client, {close, Id}),
     until(fun() -> call(Client, sessions) =:= [] end),
     ?assertEqual({error, not_found}, call(Client, {log, Id})).
+
+%% A line keeps its number when the session drops older lines, so a console
+%% reading the log is not moved by what is dropped.
+numbered(Config) ->
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    {ok, Id} = call(Client, {start, #{cwd => dir(Config), prompt => ~"flood"}}),
+    _ = state(Client, Id, idle),
+    #{first := 15001, from := 15001, lines := Lines} = call(Client, {log, Id, 0}),
+    ?assertEqual(10001, length(Lines)),
+    ?assertEqual([{[], ~"25000"}], lists:nth(10000, Lines)),
+    ?assertEqual(
+        #{first => 15001, from => 25001, lines => [[{[green], ~"✓ done"}]]},
+        call(Client, {log, Id, 25001})
+    ),
+    ok = call(Client, {close, Id}).
 
 events(Config) ->
     {ok, Client} = shikisha_client:attach(path(Config)),
@@ -463,6 +487,8 @@ bad_requests(Config) ->
         {start, nope},
         {send, ~"1", ~"hi"},
         {log, all},
+        {log, 1, -1},
+        {log, 1, all},
         {allow, []},
         {allow, 1},
         {allow, 1, request},

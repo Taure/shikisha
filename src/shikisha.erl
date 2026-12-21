@@ -7,6 +7,7 @@
     info/1,
     log/1,
     styled/1,
+    styled/2,
     send/2,
     allow/2,
     deny/2,
@@ -57,6 +58,12 @@ log(Id) ->
 -spec styled(id()) -> [shikisha_screen:line()] | {error, atom()}.
 styled(Id) ->
     request(Id, log).
+
+%% The lines after the first `Since` the session wrote, and the numbers to
+%% ask for the next ones with.
+-spec styled(id(), non_neg_integer()) -> shikisha_session:tail() | {error, atom()}.
+styled(Id, Since) ->
+    request(Id, {log, Since}).
 
 -spec send(id(), binary()) -> ok | {error, atom()}.
 send(Id, Text) ->

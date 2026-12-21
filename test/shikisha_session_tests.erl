@@ -8,12 +8,18 @@
 code_change_test() ->
     Old = #{id => 1, cwd => ~"/work", pending => []},
     ?assertEqual(
-        {ok, working, Old#{driver => shikisha_claude, dstate => none}},
+        {ok, working, Old#{driver => shikisha_claude, dstate => none, first => 0}},
         shikisha_session:code_change(undefined, working, Old, reload)
     ),
-    New = Old#{driver => shikisha_claude, dstate => kept},
+    %% A session from before lines had numbers counts from the oldest it keeps.
+    Unnumbered = Old#{driver => shikisha_claude, dstate => kept},
+    ?assertEqual(
+        {ok, idle, Unnumbered#{first => 0}},
+        shikisha_session:code_change(undefined, idle, Unnumbered, reload)
+    ),
+    New = Unnumbered#{first => 12},
     ?assertEqual({ok, idle, New}, shikisha_session:code_change(undefined, idle, New, reload)),
-    Counting = Old#{driver => shikisha_counting_driver, dstate => 7},
+    Counting = Old#{driver => shikisha_counting_driver, dstate => 7, first => 0},
     ?assertEqual(
         {ok, idle, Counting}, shikisha_session:code_change(undefined, idle, Counting, reload)
     ).

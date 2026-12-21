@@ -1,13 +1,21 @@
 -module(shikisha_tui).
 -behaviour(gen_server).
 
--export([run/1]).
+-export([run/1, read/3]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
 -define(ENTER, ~"\e[?1049h\e[?25l\e[?7l\e[?2004h\e[2J").
--define(LEAVE, ~"\e[?2004l\e[?7h\e[?25h\e[?1049l").
+-define(LEAVE, ~"\e[?2026l\e[?2004l\e[?7h\e[?25h\e[?1049l").
 -define(BELL, ~"\a").
+%% A terminal that knows synchronized output shows a frame whole or not at all.
+-define(FRAME_START, ~"\e[?2026h").
+-define(FRAME_END, ~"\e[?2026l").
 -define(PASTE_MAX, (1 bsl 20)).
+-define(SKIP_GAP_MS, 2000).
+%% How long an Esc at the end of a read waits for the rest of a sequence.
+-define(ESC_MS, 50).
+
+-type unread() :: binary() | {skip, binary(), integer()}.
 -define(SETTLE_MS, 40).
 -define(TICK_MS, 1000).
 
@@ -32,7 +40,16 @@ init(Client) ->
     {ok, Here} = file:get_cwd(),
     Ui = shikisha_screen:new(utf8(Here), utf8(os:getenv("HOME", Here))),
     Rung = Ui#{bell := os:getenv("SHIKISHA_BELL", "on") =/= "off"},
-    {ok, render(#{ui => Rung, due => false, client => Client, unread => <<>>, seen => []})}.
+    State = #{
+        ui => Rung,
+        due => false,
+        client => Client,
+        unread => <<>>,
+        held => none,
+        seen => [],
+        kept => none
+    },
+    {ok, render(State)}.
 
 handle_call(_Request, _From, State) ->
     {reply, ok, State}.
@@ -44,12 +61,12 @@ handle_info({input, eof}, State) ->
     {stop, normal, State};
 handle_info({'DOWN', _Ref, process, Client, _Reason}, #{client := Client} = State) ->
     {stop, normal, State};
-handle_info({input, Typed}, #{ui := Ui, client := Client, unread := Unread} = State) ->
-    {Keys, Rest} = shikisha_screen:keys(<<Unread/binary, Typed/binary>>),
-    case press(Keys, Ui, Client) of
-        quit -> {stop, normal, State};
-        Next -> {noreply, render(State#{ui := Next, unread := unfinished(Rest)})}
-    end;
+handle_info({input, Typed, At}, #{unread := Unread} = State) ->
+    {Keys, Rest} = read(Unread, Typed, At),
+    typed(Keys, held(State#{unread := Rest}));
+%% An Esc that nothing followed is the key.
+handle_info({held, Ref}, #{held := Ref, unread := ~"\e"} = State) ->
+    typed([esc], State#{unread := <<>>, held := none});
 handle_info({shikisha, _Id, _Event}, #{due := false} = State) ->
     _ = erlang:send_after(?SETTLE_MS, self(), render),
     {noreply, State#{due := true}};
@@ -70,15 +87,64 @@ utf8(Chars) ->
 read(Tui) ->
     case io:get_chars(~"", 1024) of
         Typed when is_binary(Typed); is_list(Typed) ->
-            Tui ! {input, unicode:characters_to_binary(Typed)},
+            Tui ! {input, unicode:characters_to_binary(Typed), erlang:monotonic_time(millisecond)},
             read(Tui);
         _ ->
             Tui ! {input, eof}
     end.
 
-%% A paste that never ends is dropped instead of growing without bound.
-unfinished(Rest) when byte_size(Rest) > ?PASTE_MAX -> <<>>;
-unfinished(Rest) -> Rest.
+typed(Keys, #{ui := Ui, client := Client} = State) ->
+    case press(Keys, Ui, Client) of
+        quit -> {stop, normal, State};
+        Next -> {noreply, render(State#{ui := Next})}
+    end.
+
+%% An Esc left at the end of a read waits a moment for the rest of what it
+%% may start, such as a paste.
+held(#{unread := ~"\e"} = State) ->
+    Ref = make_ref(),
+    _ = erlang:send_after(?ESC_MS, self(), {held, Ref}),
+    State#{held := Ref};
+held(State) ->
+    State#{held := none}.
+
+%% The keys of what was typed, and what is left of it for the next read. A
+%% paste longer than ?PASTE_MAX is dropped, and what comes after is skipped
+%% up to its end, never taken for keys. A skip that hears nothing for
+%% ?SKIP_GAP_MS ends, so that a paste that never ends cannot keep the
+%% console deaf. `Now` is when the reader had the bytes, not when they are
+%% handled. An Esc that ends what was read is left for the next read.
+-spec read(unread(), binary(), integer()) -> {[shikisha_screen:key()], unread()}.
+read({skip, _Tail, Since}, Typed, Now) when Now - Since > ?SKIP_GAP_MS ->
+    read(<<>>, Typed, Now);
+read({skip, Tail, _Since}, Typed, Now) ->
+    Bytes = <<Tail/binary, Typed/binary>>,
+    case binary:split(Bytes, ~"\e[201~") of
+        [_Pasted, After] -> read(<<>>, After, Now);
+        [_] -> {[], {skip, ending(Bytes), Now}}
+    end;
+read(Unread, Typed, Now) ->
+    Bytes = <<Unread/binary, Typed/binary>>,
+    case shikisha_screen:keys(Bytes) of
+        {Keys, Rest} when byte_size(Rest) > ?PASTE_MAX ->
+            {Keys, {skip, ending(Rest), Now}};
+        {_Keys, <<>>} = Read when
+            byte_size(Bytes) > 0, binary_part(Bytes, byte_size(Bytes), -1) =:= ~"\e"
+        ->
+            before_esc(Bytes, Read);
+        Read ->
+            Read
+    end.
+
+before_esc(Bytes, Read) ->
+    case shikisha_screen:keys(binary_part(Bytes, 0, byte_size(Bytes) - 1)) of
+        {Keys, <<>>} -> {Keys, ~"\e"};
+        _ -> Read
+    end.
+
+%% The bytes at the end that could start the end of a paste.
+ending(Bytes) ->
+    binary:copy(binary:part(Bytes, byte_size(Bytes), -min(5, byte_size(Bytes)))).
 
 press([Key | Keys], Ui, Client) ->
     #{sessions := Sessions} = status(Client),
@@ -94,22 +160,24 @@ act([quit | _], _Ui, _Client) ->
     quit;
 act([Action | Actions], Ui, Client) ->
     case shikisha_client:call(Client, Action) of
-        {ok, Id} when is_integer(Id) -> act(Actions, Ui#{selected := Id, scroll := 0}, Client);
+        {ok, Id} when is_integer(Id) -> act(Actions, shikisha_screen:select(Id, Ui), Client);
         {error, Reason} -> act(Actions, Ui#{note := shikisha_screen:reason(Reason)}, Client);
         _ -> act(Actions, Ui, Client)
     end;
 act([], Ui, _Client) ->
     Ui.
 
-render(#{ui := Ui, client := Client, seen := Seen} = State) ->
+render(#{ui := Ui, client := Client, seen := Seen, kept := Kept} = State) ->
     #{sessions := Sessions} = Status = status(Client),
     #{selected := Selected} = Settled = shikisha_screen:settle(Ui, Sessions),
-    View = Status#{log => log(Client, Selected)},
+    Log = log(Client, Selected, Kept),
+    View = Status#{log => lines(Log), first => first(Log)},
     Size = {dimension(io:columns(), 80), dimension(io:rows(), 24)},
     Sought = shikisha_screen:seek(Settled, View, Size),
     Bell = [?BELL || shikisha_screen:rings(Sought, Seen, Sessions)],
-    ok = io:put_chars([Bell, shikisha_screen:paint(shikisha_screen:frame(Sought, View, Size))]),
-    State#{ui := Sought, seen := Sessions}.
+    Frame = shikisha_screen:paint(shikisha_screen:frame(Sought, View, Size)),
+    ok = io:put_chars([Bell, ?FRAME_START, Frame, ?FRAME_END]),
+    State#{ui := Sought, seen := Sessions, kept := Log}.
 
 status(Client) ->
     case shikisha_client:call(Client, status) of
@@ -117,13 +185,23 @@ status(Client) ->
         {error, _} -> #{sessions => [], free_mb => undefined, now => 0}
     end.
 
-log(_Client, undefined) ->
-    [];
-log(Client, Id) ->
-    case shikisha_client:call(Client, {log, Id}) of
-        Lines when is_list(Lines) -> Lines;
-        {error, _} -> []
-    end.
+%% The console keeps the log of the selected session and asks only for the
+%% lines it does not have.
+log(_Client, undefined, _Kept) ->
+    none;
+log(Client, Id, Kept) ->
+    Since = shikisha_screen:since(Id, Kept),
+    shikisha_screen:kept(Id, Kept, Since, tail(Client, Id, Since)).
+
+%% What a daemon sends is checked by `shikisha_screen:kept/4`.
+tail(Client, Id, Since) ->
+    shikisha_client:call(Client, {log, Id, Since}).
+
+lines({_Id, _First, Lines}) -> Lines;
+lines(none) -> [].
+
+first({_Id, First, _Lines}) -> First;
+first(none) -> 0.
 
 dimension({ok, Size}, _Default) -> Size;
 dimension({error, _}, Default) -> Default.

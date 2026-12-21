@@ -66,6 +66,12 @@ echo "$listed" | grep -q "awaiting_permission" || {
     exit 1
 }
 
+# Esc alone, with nothing after it, is still the key.
+$tmux send-keys '?'
+shows "any key closes this"
+$tmux send-keys Escape
+shows "a allow"
+
 $tmux send-keys a
 shows "your turn"
 
