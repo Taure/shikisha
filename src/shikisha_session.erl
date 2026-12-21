@@ -60,7 +60,10 @@
 -export_type([id/0, state/0, opts/0, info/0, request/0, tail/0]).
 
 -define(MAX_RESTARTS, 3).
+%% A log keeps at most this many lines and bytes of text, and is cut back to
+%% them when it holds twice as much.
 -define(LOG_KEEP, 10000).
+-define(LOG_BYTES, (4 bsl 20)).
 -define(LINE_BYTES, 65536).
 -define(BUFFER_BYTES, (16 bsl 20)).
 
@@ -101,6 +104,7 @@ init(#{id := Id, cwd := Cwd, command := Command} = Opts) ->
         pending => [],
         log => [],
         lines => 0,
+        bytes => 0,
         first => 0,
         turns => maps:get(turns, Opts, 0),
         cost => Cost,
@@ -229,7 +233,7 @@ terminate(_Reason, _State, _Data) ->
 %% Called by `shikisha_reload` with the session held still. A build that
 %% changes what `Data` holds carries the old shape over here.
 code_change(_Vsn, State, Data, _Extra) ->
-    {ok, State, numbered(driven(Data))}.
+    {ok, State, measured(numbered(driven(Data)))}.
 
 driven(#{agent := _, driver := Driver, dstate := DState} = Data) ->
     Data#{dstate := Driver:code_change(DState)};
@@ -244,6 +248,12 @@ driven(Data) ->
 %% A session from before lines had numbers counts from the oldest it keeps.
 numbered(#{first := _} = Data) -> Data;
 numbered(Data) -> Data#{first => 0}.
+
+%% And one from before the log was weighed is weighed now.
+measured(#{log := Log} = Data) when not is_map_key(bytes, Data) ->
+    Data#{bytes => lists:sum([bytes(Line) || Line <- Log])};
+measured(Data) ->
+    Data.
 
 %% A console that has the lines up to `Since` is sent the rest. One that asks
 %% for lines the session no longer keeps, or for more than it wrote, gets all.
@@ -445,16 +455,31 @@ write(Json, #{port := Port}) ->
 note(Spans, Data) ->
     add([[Span] || Span <- Spans], Data).
 
-add(Lines, #{log := Log, lines := Count, first := First} = Data) ->
+add(Lines, #{log := Log, lines := Count, bytes := Bytes, first := First} = Data) ->
     notify(Data),
     Added = lists:reverse(Lines, Log),
-    case Count + length(Lines) of
-        Total when Total > 2 * ?LOG_KEEP ->
-            Kept = Data#{log := lists:sublist(Added, ?LOG_KEEP), lines := ?LOG_KEEP},
-            Kept#{first := First + Total - ?LOG_KEEP};
-        Total ->
-            Data#{log := Added, lines := Total}
+    Total = Count + length(Lines),
+    Weight = Bytes + lists:sum([bytes(Line) || Line <- Lines]),
+    case Total > 2 * ?LOG_KEEP orelse Weight > 2 * ?LOG_BYTES of
+        true ->
+            {Kept, Left, Held} = newest(Added, 0, 0, []),
+            Data#{log := Kept, lines := Left, bytes := Held, first := First + Total - Left};
+        false ->
+            Data#{log := Added, lines := Total, bytes := Weight}
     end.
+
+%% The newest lines that fit in ?LOG_KEEP and ?LOG_BYTES, and at least one.
+newest([Line | Older], Count, Bytes, Kept) when Count < ?LOG_KEEP ->
+    case Bytes + bytes(Line) of
+        Next when Next =< ?LOG_BYTES; Count =:= 0 -> newest(Older, Count + 1, Next, [Line | Kept]);
+        _ -> {lists:reverse(Kept), Count, Bytes}
+    end;
+newest(_Older, Count, Bytes, Kept) ->
+    {lists:reverse(Kept), Count, Bytes}.
+
+-spec bytes(shikisha_screen:entry()) -> non_neg_integer().
+bytes({_Kind, Line}) -> bytes(Line);
+bytes(Line) -> lists:sum([byte_size(Text) || {_Style, Text} <- Line]).
 
 notify(#{id := Id}) ->
     _ = [Watcher ! {shikisha, Id, changed} || Watcher <- pg:get_members(shikisha, watchers)],

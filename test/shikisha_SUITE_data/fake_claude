@@ -170,6 +170,14 @@ user(~"tools", _Session) ->
 user(~"flood", _Session) ->
     say(iolist_to_binary(lists:join(~"\n", [integer_to_binary(N) || N <- lists:seq(1, 25000)]))),
     result(~"success", false);
+user(~"heavy", _Session) ->
+    Line = binary:copy(~"h", 4000),
+    _ = [
+        say(iolist_to_binary(lists:join(~"\n", lists:duplicate(100, Line))))
+     || _ <- lists:seq(1, 30)
+    ],
+    say(~"light"),
+    result(~"success", false);
 user(~"big", _Session) ->
     say(binary:copy(~"x", 200000)),
     result(~"success", false);
