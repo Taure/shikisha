@@ -1,7 +1,7 @@
 -module(shikisha_tui).
 -behaviour(gen_server).
 
--export([run/1, dropped/2]).
+-export([run/1, read/3]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
 -define(ENTER, ~"\e[?1049h\e[?25l\e[?7l\e[?2004h\e[2J").
@@ -14,6 +14,9 @@
 -define(FRAME_START, ~"\e[?2026h").
 -define(FRAME_END, ~"\e[?2026l").
 -define(PASTE_MAX, (1 bsl 20)).
+-define(SKIP_GAP_MS, 2000).
+
+-type unread() :: binary() | {skip, binary(), integer()}.
 -define(SETTLE_MS, 40).
 -define(TICK_MS, 1000).
 
@@ -62,13 +65,14 @@ handle_info({'DOWN', _Ref, process, Client, _Reason}, #{client := Client} = Stat
 %% nothing else, and what was typed before the frame was seen again answers
 %% nothing.
 handle_info({input, Typed}, #{ui := #{mode := transcript} = Ui, unread := Unread} = State) ->
-    Back = shown(Ui, State#{ui := Ui#{mode := normal}, unread := dropped(Unread, Typed)}),
+    {_Dropped, Rest} = read(Unread, Typed, erlang:monotonic_time(millisecond)),
+    Back = shown(Ui, State#{ui := Ui#{mode := normal}, unread := Rest}),
     {noreply, drained(render(Back))};
 handle_info({input, Typed}, #{ui := Ui, client := Client, unread := Unread} = State) ->
-    {Keys, Rest} = shikisha_screen:keys(<<Unread/binary, Typed/binary>>),
+    {Keys, Rest} = read(Unread, Typed, erlang:monotonic_time(millisecond)),
     case press(Keys, Ui, Client) of
         quit -> {stop, normal, State};
-        Next -> {noreply, render(shown(Ui, State#{ui := Next, unread := unfinished(Rest)}))}
+        Next -> {noreply, render(shown(Ui, State#{ui := Next, unread := Rest}))}
     end;
 handle_info({shikisha, _Id, _Event}, #{due := false} = State) ->
     _ = erlang:send_after(?SETTLE_MS, self(), render),
@@ -102,21 +106,34 @@ drained(#{unread := Unread} = State) ->
             self() ! Eof,
             State;
         {input, Typed} ->
-            drained(State#{unread := dropped(Unread, Typed)})
+            {_Dropped, Rest} = read(Unread, Typed, erlang:monotonic_time(millisecond)),
+            drained(State#{unread := Rest})
     after 0 -> State
     end.
 
-%% What is left of input that is read and dropped: the start of a key, or of
-%% a paste, that has not ended yet. A paste is followed to its end, so that
-%% neither what it holds nor the keys after it are read wrong.
--spec dropped(binary(), binary()) -> binary().
-dropped(Unread, Typed) ->
-    {_Keys, Rest} = shikisha_screen:keys(<<Unread/binary, Typed/binary>>),
-    unfinished(Rest).
+%% The keys of what was typed, and what is left of it for the next read. A
+%% paste longer than ?PASTE_MAX is dropped, and what comes after is skipped
+%% up to its end, never taken for keys. A skip that hears nothing for
+%% ?SKIP_GAP_MS ends, so that a paste that never ends cannot keep the
+%% console deaf.
+-spec read(unread(), binary(), integer()) -> {[shikisha_screen:key()], unread()}.
+read({skip, _Tail, Since}, Typed, Now) when Now - Since > ?SKIP_GAP_MS ->
+    read(<<>>, Typed, Now);
+read({skip, Tail, _Since}, Typed, Now) ->
+    Bytes = <<Tail/binary, Typed/binary>>,
+    case binary:split(Bytes, ~"\e[201~") of
+        [_Pasted, After] -> read(<<>>, After, Now);
+        [_] -> {[], {skip, ending(Bytes), Now}}
+    end;
+read(Unread, Typed, Now) ->
+    case shikisha_screen:keys(<<Unread/binary, Typed/binary>>) of
+        {Keys, Rest} when byte_size(Rest) > ?PASTE_MAX -> {Keys, {skip, ending(Rest), Now}};
+        Read -> Read
+    end.
 
-%% A paste that never ends is dropped instead of growing without bound.
-unfinished(Rest) when byte_size(Rest) > ?PASTE_MAX -> <<>>;
-unfinished(Rest) -> Rest.
+%% The bytes at the end that could start the end of a paste.
+ending(Bytes) ->
+    binary:copy(binary:part(Bytes, byte_size(Bytes), -min(5, byte_size(Bytes)))).
 
 press([Key | Keys], Ui, Client) ->
     #{sessions := Sessions} = status(Client),

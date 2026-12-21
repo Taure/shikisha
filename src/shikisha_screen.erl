@@ -187,6 +187,11 @@ keys(<<?PASTE_START, Rest/binary>> = Typed, Keys) ->
         [Pasted, After] -> keys(After, [{paste, pasted(Pasted)} | Keys]);
         [_Unfinished] -> {lists:reverse(Keys), Typed}
     end;
+%% The start of a paste cut off by the end of a read waits for the rest.
+keys(Partial, Keys) when
+    Partial =:= ~"\e["; Partial =:= ~"\e[2"; Partial =:= ~"\e[20"; Partial =:= ~"\e[200"
+->
+    {lists:reverse(Keys), Partial};
 keys(<<"\e[A", Rest/binary>>, Keys) ->
     keys(Rest, [up | Keys]);
 keys(<<"\e[B", Rest/binary>>, Keys) ->
@@ -937,7 +942,7 @@ paged(#{mode := {view, Request, _}} = Ui, Sessions, Cols) ->
             [#{id := Request, input := Input}] when is_map(Input) -> shikisha_proto:full(Input);
             _ -> []
         end,
-    Rows = [Row || Line <- Lines, Row <- wrap(clean(blanks(Line)), Cols)],
+    Rows = [Row || Line <- Lines, Row <- wrap(blanks(clean(Line)), Cols)],
     Ui#{page := {Request, Cols, Rows ++ [[{[dim], ~"── end of the request"}]]}};
 paged(Ui, _Sessions, _Cols) ->
     Ui.
