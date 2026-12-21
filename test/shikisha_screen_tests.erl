@@ -1383,6 +1383,15 @@ prompt_hop_test() ->
     ?assertEqual(~"> ask 1", Top(Seek(type([{char, ${}], First)))),
     ?assertMatch(#{scroll := follow}, Seek(type(lists:duplicate(3, {char, $}}), Again))).
 
+%% A hop not made yet is dropped by g, G and a session chosen.
+hop_dropped_test() ->
+    Ui = (ui())#{selected := 1},
+    {Top, []} = shikisha_screen:key({char, $g}, type([{char, ${}], Ui), []),
+    ?assertMatch(#{hop := 0, scroll := top}, Top),
+    {End, []} = shikisha_screen:key({char, $G}, type([{char, $}}], Ui), []),
+    ?assertMatch(#{hop := 0, scroll := follow}, End),
+    ?assertMatch(#{hop := 0, selected := 2}, shikisha_screen:select(2, type([{char, ${}], Ui))).
+
 %% A prompt whose first rows are above the body is the one `{` goes to.
 prompt_hop_cut_test() ->
     Log = [
