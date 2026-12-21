@@ -1213,6 +1213,28 @@ transcript_hidden_test() ->
     ?assertEqual(
         <<16#2764/utf8, 16#200D/utf8, 16#1F525/utf8, 16#FE0F/utf8>>,
         Split([{[], <<16#2764/utf8, 16#200D/utf8, 16#1F525/utf8>>}, {[], <<16#FE0F/utf8>>}])
+    ),
+    %% Digits carry no joiners but a keycap, and nothing that is ignored by
+    %% default rides along, assigned or not.
+    ?assertEqual(
+        <<"123#", 16#FE0F/utf8, 16#20E3/utf8>>,
+        Split([
+            {
+                [],
+                <<"1", 16#FE0F/utf8, 16#200D/utf8, "2", 16#200D/utf8, 16#FE0E/utf8, "3",
+                    16#FE0E/utf8, 16#FE0F/utf8, "#", 16#FE0F/utf8, 16#20E3/utf8>>
+            }
+        ])
+    ),
+    ?assertEqual(
+        ~"abcd",
+        Split([
+            {
+                [],
+                <<"a", 16#FFF0/utf8, "b", 16#E0002/utf8, 16#E0080/utf8, "c", 16#E01F0/utf8,
+                    16#E0FFF/utf8, "d">>
+            }
+        ])
     ).
 
 %% Session text reaches the scrollback cleaned as in a frame: no escape,
