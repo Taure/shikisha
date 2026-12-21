@@ -1054,3 +1054,47 @@ session(Id, State) ->
         usage => undefined,
         restarts => 0
     }.
+
+%% `o` hands the log to the terminal's scrollback; any key comes back, and
+%% does nothing else.
+transcript_keys_test() ->
+    Sessions = [session(7, awaiting_permission)],
+    Ui = (ui())#{selected := 7},
+    {Out, []} = shikisha_screen:key({char, $o}, Ui, Sessions),
+    ?assertMatch(#{mode := transcript}, Out),
+    ?assertMatch({#{mode := normal}, []}, shikisha_screen:key({char, $o}, ui(), [])),
+    _ = [
+        ?assertEqual({Ui, []}, shikisha_screen:key(Key, Out, Sessions))
+     || Key <- [{char, $a}, {char, $x}, {char, $q}, stop, enter, {paste, ~"ax"}]
+    ].
+
+transcript_test() ->
+    Lines = [
+        [{[bold, cyan], ~"> "}, {[bold], ~"hi"}],
+        [],
+        [{[], <<"wide ", (binary:copy(~"x", 2500))/binary>>}],
+        [{[], <<"a", (binary:copy(~" ", 40))/binary, "b">>}]
+    ],
+    Out = iolist_to_binary(shikisha_screen:transcript(3, 15001, Lines)),
+    [Head, Prompt, Empty, Wide, Blanks, Foot] = binary:split(Out, ~"\r\n", [global]),
+    ?assertEqual(~"\e[2m── shikisha · session 3 · lines 15001 to 15004 ──\e[0m", Head),
+    ?assertEqual(~"\e[1m\e[36m> \e[0m\e[1mhi\e[0m", Prompt),
+    ?assertEqual(~"", Empty),
+    %% A line is cut where a frame cuts it, and left for the terminal to wrap.
+    ?assertEqual(<<"wide ", (binary:copy(~"x", 1995))/binary, "\e[0m">>, Wide),
+    ?assertEqual(~"a\e[0m\e[7m[40 blanks]\e[0mb\e[0m", Blanks),
+    ?assertEqual(
+        ~"\e[2m── end of session 3 · any key goes back to the console ──\e[0m", Foot
+    ).
+
+%% Session text reaches the scrollback cleaned as in a frame: no escape,
+%% control or bidi character of its own.
+transcript_unsafe_test() ->
+    Unsafe = <<"a\e]52;c;aGk=", 7, "\e[2Jb\r\n\x{202E}c"/utf8, 16#9B/utf8, "d">>,
+    Out = iolist_to_binary(shikisha_screen:transcript(1, 0, [[{[], Unsafe}]])),
+    [_Head, Line, _Foot] = binary:split(Out, ~"\r\n", [global]),
+    ?assertEqual(~"a ]52;c;aGk=  [2Jb   c d\e[0m", Line),
+    Text = binary:replace(Line, ~"\e[0m", ~""),
+    ?assertEqual(
+        nomatch, re:run(Text, ~B"[\x00-\x1f\x7f\x{80}-\x{9f}\x{202a}-\x{202e}]", [unicode])
+    ).

@@ -13,6 +13,7 @@
     rings/3,
     frame/3,
     paint/1,
+    transcript/3,
     reason/1,
     safe/1
 ]).
@@ -20,7 +21,8 @@
 -type id() :: shikisha_session:id().
 -type kind() ::
     message | {reason, binary()} | directory | search | {prompt, binary(), binary()}.
--type mode() :: normal | help | {view, binary(), non_neg_integer()} | {input, kind(), binary()}.
+-type mode() ::
+    normal | help | transcript | {view, binary(), non_neg_integer()} | {input, kind(), binary()}.
 %% A search of the log. `at` counts matching lines from the newest one. `seek/3`
 %% fills in how many there are and which log line `at` is, and scrolls to it
 %% when `jump` is set.
@@ -126,7 +128,7 @@
 -define(PASTE_START, "\e[200~").
 -define(PASTE_END, "\e[201~").
 -define(HINTS,
-    ~"n new · i message · a allow · d/D deny · m mode · c interrupt · x close · tab next · ? keys · q detach"
+    ~"n new · i message · a allow · d/D deny · m mode · c interrupt · x close · o scrollback · ? keys · q detach"
 ).
 -define(KEYS, [
     {~"up down j k", ~"select a session"},
@@ -139,6 +141,7 @@
     {~"m", ~"switch the permission mode: ask, edits, auto, plan"},
     {~"c", ~"interrupt the running turn"},
     {~"x", ~"close the session and stop its claude"},
+    {~"o", ~"the whole log in the terminal's own scrollback, to search and copy"},
     {~"pgup pgdn", ~"scroll the log a page, ctrl+u ctrl+d half a page"},
     {~"shift+up down", ~"scroll the log a row"},
     {~"g home", ~"the oldest line of the log"},
@@ -499,6 +502,8 @@ key(Key, #{mode := normal} = Ui, Sessions) ->
     normal(Key, Ui#{note := ~""}, Sessions);
 key(_Key, #{mode := help} = Ui, _Sessions) ->
     {Ui#{mode := normal}, []};
+key(_Key, #{mode := transcript} = Ui, _Sessions) ->
+    {Ui#{mode := normal}, []};
 key(Key, #{mode := {view, Request, Scroll}} = Ui, Sessions) ->
     case pending(Ui, Sessions) of
         [#{id := Request}] -> view(Key, Request, Scroll, Ui#{note := ~""});
@@ -564,6 +569,8 @@ normal({char, $m}, #{selected := Id} = Ui, Sessions) ->
     {Ui, [{mode, Id, next(Mode)} || #{id := Other, mode := Mode} <- Sessions, Other =:= Id]};
 normal({char, $c}, #{selected := Id} = Ui, _Sessions) ->
     {Ui, [{interrupt, Id}]};
+normal({char, $o}, Ui, _Sessions) ->
+    {Ui#{mode := transcript}, []};
 normal({char, $x}, #{selected := Id} = Ui, _Sessions) ->
     {Ui, [{close, Id}]};
 normal({char, $/}, Ui, _Sessions) ->
@@ -1056,10 +1063,27 @@ paint(Lines) ->
     paint(Lines, 1).
 
 paint([Line | Lines], Row) ->
-    Spans = [[[code(Sgr) || Sgr <- Style], Text, ~"\e[0m"] || {Style, Text} <- Line],
-    [[format("\e[~b;1H", [Row]), Spans, ~"\e[K"] | paint(Lines, Row + 1)];
+    [[format("\e[~b;1H", [Row]), spans(Line), ~"\e[K"] | paint(Lines, Row + 1)];
 paint([], _Row) ->
     [].
+
+spans(Line) ->
+    [[[code(Sgr) || Sgr <- Style], Text, ~"\e[0m"] || {Style, Text} <- Line].
+
+%% The log of a session as it is written into the terminal's own scrollback,
+%% outside the alternate screen, where the terminal scrolls, searches and
+%% copies it. Each line is cleaned as in a frame and left for the terminal to
+%% wrap, so a copied line is one line.
+-spec transcript(id(), non_neg_integer(), [line()]) -> iodata().
+transcript(Id, First, Lines) ->
+    Last = First + length(Lines) - 1,
+    Head = format("── shikisha · session ~b · lines ~b to ~b ──", [Id, First, Last]),
+    Foot = format("── end of session ~b · any key goes back to the console ──", [Id]),
+    [
+        [spans([{[dim], Head}]), ~"\r\n"],
+        [[spans(blanks(shown(Line))), ~"\r\n"] || Line <- Lines],
+        spans([{[dim], Foot}])
+    ].
 
 code(bold) -> ~"\e[1m";
 code(dim) -> ~"\e[2m";

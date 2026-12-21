@@ -6,6 +6,9 @@
 
 -define(ENTER, ~"\e[?1049h\e[?25l\e[?7l\e[?2004h\e[2J").
 -define(LEAVE, ~"\e[?2004l\e[?7h\e[?25h\e[?1049l").
+%% Out of the alternate screen with wrapping on, so that what is written goes
+%% to the terminal's own scrollback.
+-define(OUT, ~"\e[?7h\e[?1049l\r\n").
 -define(BELL, ~"\a").
 %% A terminal that knows synchronized output shows a frame whole or not at all.
 -define(FRAME_START, ~"\e[?2026h").
@@ -52,7 +55,7 @@ handle_info({input, Typed}, #{ui := Ui, client := Client, unread := Unread} = St
     {Keys, Rest} = shikisha_screen:keys(<<Unread/binary, Typed/binary>>),
     case press(Keys, Ui, Client) of
         quit -> {stop, normal, State};
-        Next -> {noreply, render(State#{ui := Next, unread := unfinished(Rest)})}
+        Next -> {noreply, render(shown(Ui, State#{ui := Next, unread := unfinished(Rest)}))}
     end;
 handle_info({shikisha, _Id, _Event}, #{due := false} = State) ->
     _ = erlang:send_after(?SETTLE_MS, self(), render),
@@ -105,6 +108,23 @@ act([Action | Actions], Ui, Client) ->
 act([], Ui, _Client) ->
     Ui.
 
+%% `o` leaves the alternate screen and writes the log there; the next key comes
+%% back to it.
+shown(#{mode := transcript}, #{ui := #{mode := transcript}} = State) ->
+    State;
+shown(_Before, #{ui := #{mode := transcript, selected := Id}, kept := {Id, First, Lines}} = State) ->
+    ok = io:put_chars([?OUT, shikisha_screen:transcript(Id, First, Lines)]),
+    State;
+shown(_Before, #{ui := #{mode := transcript} = Ui} = State) ->
+    State#{ui := Ui#{mode := normal}};
+shown(#{mode := transcript}, State) ->
+    ok = io:put_chars(?ENTER),
+    State;
+shown(_Before, State) ->
+    State.
+
+render(#{ui := #{mode := transcript}} = State) ->
+    State;
 render(#{ui := Ui, client := Client, seen := Seen, kept := Kept} = State) ->
     #{sessions := Sessions} = Status = status(Client),
     #{selected := Selected} = Settled = shikisha_screen:settle(Ui, Sessions),
