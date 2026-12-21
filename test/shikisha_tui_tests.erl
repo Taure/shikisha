@@ -36,8 +36,7 @@ dropped_paste_test() ->
     ?assertEqual(<<>>, Ended),
     ?assertEqual({[{char, $q}], <<>>}, shikisha_tui:read(Ended, ~"q", 0)).
 
-%% What a paste holds is never read as keys, however it is cut after its
-%% escape.
+%% What a paste holds is never read as keys, however it is cut.
 read_whole_test() ->
     Paste = <<"\e[200~a", 3, "q\e[201~">>,
     _ = [
@@ -48,5 +47,14 @@ read_whole_test() ->
                 shikisha_tui:read(Rest, binary:part(Paste, Cut, byte_size(Paste) - Cut), 0)
             end
         )
-     || Cut <- lists:seq(2, byte_size(Paste) - 1)
+     || Cut <- lists:seq(1, byte_size(Paste) - 1)
     ].
+
+%% An Esc at the end of a read waits for the next one: alone it is the key,
+%% and a paste it starts is still a paste.
+read_esc_test() ->
+    ?assertEqual({[{char, $x}], ~"\e"}, shikisha_tui:read(<<>>, ~"x\e", 0)),
+    ?assertEqual({[esc, {char, $x}], <<>>}, shikisha_tui:read(<<>>, ~"\ex", 0)),
+    {[], Held} = shikisha_tui:read(<<>>, ~"\e", 0),
+    ?assertEqual({[{paste, ~"aq"}], <<>>}, shikisha_tui:read(Held, <<"[200~a", 3, "q\e[201~">>, 0)),
+    ?assertEqual({[esc, {char, $j}], <<>>}, shikisha_tui:read(Held, ~"j", 0)).
