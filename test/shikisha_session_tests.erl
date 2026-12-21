@@ -7,11 +7,15 @@
 %% it remembered.
 code_change_test() ->
     Old = #{id => 1, cwd => ~"/work", pending => []},
+    Unkept = #{history => undefined, stored => none, saving => false},
     ?assertEqual(
-        {ok, working, Old#{agent => claude, driver => shikisha_claude, dstate => none, first => 0}},
+        {ok, working,
+            maps:merge(
+                Old#{agent => claude, driver => shikisha_claude, dstate => none, first => 0}, Unkept
+            )},
         shikisha_session:code_change(undefined, working, Old, reload)
     ),
-    Driven = Old#{driver => shikisha_claude, dstate => kept, first => 0},
+    Driven = maps:merge(Old#{driver => shikisha_claude, dstate => kept, first => 0}, Unkept),
     New = Driven#{agent => claude},
     ?assertEqual({ok, idle, New}, shikisha_session:code_change(undefined, idle, Driven, reload)),
     ?assertEqual({ok, idle, New}, shikisha_session:code_change(undefined, idle, New, reload)),
@@ -30,7 +34,46 @@ code_change_test() ->
         {ok, idle, Logged#{bytes => 5, shown => 1}},
         shikisha_session:code_change(undefined, idle, Logged, reload)
     ),
-    Counting = Old#{agent => vibe, driver => shikisha_counting_driver, dstate => 7, first => 0},
+    Counting = maps:merge(
+        Old#{agent => vibe, driver => shikisha_counting_driver, dstate => 7, first => 0}, Unkept
+    ),
     ?assertEqual(
         {ok, idle, Counting}, shikisha_session:code_change(undefined, idle, Counting, reload)
     ).
+
+%% A session from before its log was kept on disk keeps it from now on, in
+%% the file of its id beside the socket of the daemon, and writes it soon.
+%% One that exited for good, or that was started with arguments, keeps none.
+code_change_history_test() ->
+    Old = #{
+        id => 3,
+        cwd => ~"/work",
+        pending => [],
+        agent => claude,
+        driver => shikisha_claude,
+        dstate => none,
+        first => 0,
+        args => []
+    },
+    _ = application:load(shikisha),
+    ok = application:set_env(shikisha, socket, ~"/run/sock"),
+    try
+        {ok, idle, Kept} = shikisha_session:code_change(undefined, idle, Old, reload),
+        ?assertMatch(
+            #{history := ~"/run/sock.logs/3", stored := none, saving := true}, Kept
+        ),
+        receive
+            save -> ok
+        after 5000 -> error(no_save)
+        end,
+        ?assertMatch(
+            {ok, exited, #{history := undefined, saving := false}},
+            shikisha_session:code_change(undefined, exited, Old, reload)
+        ),
+        ?assertMatch(
+            {ok, idle, #{history := undefined, saving := false}},
+            shikisha_session:code_change(undefined, idle, Old#{args := ["--x"]}, reload)
+        )
+    after
+        application:unset_env(shikisha, socket)
+    end.

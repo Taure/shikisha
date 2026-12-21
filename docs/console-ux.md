@@ -18,7 +18,7 @@ From the code at 440bb91:
   "N new lines below" and no visible way back to the end.
 - **Old lines are dropped.** A session keeps 1000 to 2000 lines
   (`?LOG_KEEP`), then cuts back to 1000. The log starts empty after a daemon
-  restart.
+  restart. (Since done: `shikisha_history` keeps it on disk.)
 - **Compaction has no undo.** A tool result is kept as its first line, cut at
   `?SUMMARY_MAX` (`shikisha_proto:block/1`). The rest is gone, and nothing can
   expand it.
@@ -152,9 +152,9 @@ This is a change to `shikisha_screen` with a small one in
     terminals (Windows Terminal, macOS Terminal).
   - SGR mouse `?1000h`+`?1006h` behind a toggle, which costs native
     selection. Step 2 makes this less needed.
-- The log after a daemon restart: today it starts empty. Claude Code keeps
-  its own transcript file, but reading it means depending on another private
-  format. Leave this open until steps 1 to 3 are in use.
+- The log after a daemon restart: done. shikisha keeps each session's log in
+  a file of its own (`shikisha_history`) rather than reading the CLI's
+  transcript, which is a private format and differs per agent.
 
 ### Order
 

@@ -137,5 +137,18 @@ done
 [ "$(cat "$dir/status")" = 0 ] || { echo "the console exited with $(cat "$dir/status")"; exit 1; }
 
 "$bin" ls | grep -q "idle" || { echo "the session did not outlive the console"; exit 1; }
-"$bin" stop --forget
+
+# Stopping keeps the session and its log; forgetting with no daemon running
+# takes both.
+"$bin" stop >/dev/null
+tries=0
+while [ -e "$SHIKISHA_SOCKET" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -le 100 ] || { echo "the daemon did not stop"; exit 1; }
+    sleep 0.2
+done
+[ -s "$SHIKISHA_SOCKET.logs/1" ] || { echo "the log of the session was not kept"; exit 1; }
+"$bin" stop --forget | grep -q "forgotten" || { echo "nothing was forgotten"; exit 1; }
+[ ! -e "$SHIKISHA_SOCKET.logs" ] || { echo "the logs outlived stop --forget"; exit 1; }
+[ ! -e "$SHIKISHA_SOCKET.sessions" ] || { echo "the sessions outlived stop --forget"; exit 1; }
 echo "console smoke test passed"

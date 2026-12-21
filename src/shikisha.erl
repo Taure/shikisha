@@ -197,7 +197,7 @@ stop(How) ->
             Hello = shikisha_client:call(Client, {hello, shikisha_conn:version()}),
             ok = io:put_chars(stopped(How, Hello, Client));
         {error, _} ->
-            ok = io:put_chars(absent(How, shikisha_store:beside(Socket)))
+            ok = io:put_chars(absent(How, Socket))
     end,
     halt(0).
 
@@ -225,9 +225,11 @@ saved(Open) ->
         [Open]
     ).
 
-absent(keep, _File) ->
+absent(keep, _Socket) ->
     "shikisha: no daemon is running\n";
-absent(forget, File) ->
+absent(forget, Socket) ->
+    File = shikisha_store:beside(Socket),
+    ok = shikisha_history:forget(Socket),
     case file:delete(File) of
         ok ->
             "shikisha: no daemon is running, saved sessions are forgotten\n";

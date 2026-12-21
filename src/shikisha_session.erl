@@ -20,7 +20,8 @@
     session_id => binary() | undefined,
     title => binary(),
     turns => non_neg_integer(),
-    cost => number()
+    cost => number(),
+    restored => boolean()
 }.
 -type info() :: #{
     id := id(),
@@ -68,6 +69,8 @@
 -define(LOG_BYTES, (4 bsl 20)).
 -define(LINE_BYTES, 65536).
 -define(BUFFER_BYTES, (16 bsl 20)).
+%% How long new lines wait before they are written to the session's file.
+-define(SAVE_AFTER, 1000).
 
 -spec start_link(opts()) -> gen_statem:start_ret().
 start_link(Opts) ->
@@ -87,39 +90,57 @@ init(#{id := Id, cwd := Cwd, command := Command} = Opts) ->
     ok = pg:join(shikisha, sessions, self()),
     Cost = maps:get(cost, Opts, 0),
     Agent = maps:get(agent, Opts, claude),
-    Data = open(#{
-        id => Id,
-        cwd => Cwd,
-        command => Command,
-        agent => Agent,
-        driver => shikisha_driver:module(Agent),
-        dstate => none,
-        args => maps:get(args, Opts, []),
-        model => maps:get(model, Opts, ~""),
-        mode => maps:get(mode, Opts, ~""),
-        wanted => maps:get(mode, Opts, undefined),
-        title => maps:get(title, Opts, ~""),
-        session_id => maps:get(session_id, Opts, undefined),
-        port => undefined,
-        os_pid => undefined,
-        buffer => [],
-        pending => [],
-        log => [],
-        lines => 0,
-        shown => 0,
-        bytes => 0,
-        first => 0,
-        turns => maps:get(turns, Opts, 0),
-        cost => Cost,
-        spent => Cost,
-        usage => undefined,
-        restarts => 0,
-        since => erlang:monotonic_time(second)
-    }),
+    Data = open(
+        kept(Opts, #{
+            id => Id,
+            cwd => Cwd,
+            command => Command,
+            agent => Agent,
+            driver => shikisha_driver:module(Agent),
+            dstate => none,
+            args => maps:get(args, Opts, []),
+            model => maps:get(model, Opts, ~""),
+            mode => maps:get(mode, Opts, ~""),
+            wanted => maps:get(mode, Opts, undefined),
+            title => maps:get(title, Opts, ~""),
+            session_id => maps:get(session_id, Opts, undefined),
+            port => undefined,
+            os_pid => undefined,
+            buffer => [],
+            pending => [],
+            log => [],
+            lines => 0,
+            shown => 0,
+            bytes => 0,
+            first => 0,
+            turns => maps:get(turns, Opts, 0),
+            cost => Cost,
+            spent => Cost,
+            usage => undefined,
+            restarts => 0,
+            since => erlang:monotonic_time(second),
+            history => history(Opts),
+            stored => none,
+            saving => false
+        })
+    ),
     case maps:get(prompt, Opts, ~"") of
         ~"" -> {ok, idle, keep(restored(Data))};
         Prompt -> {ok, working, keep(prompt(Prompt, Data))}
     end.
+
+%% Only a daemon keeps the log of a session on disk, and only of one it saves.
+history(#{args := [_ | _]}) -> undefined;
+history(#{id := Id}) -> shikisha_fleet:history(Id).
+
+%% A session the daemon saved before it stopped starts with the lines it
+%% wrote then, under the numbers they had. The file is written anew from them
+%% on the first save, and so is the file of a new one.
+kept(#{restored := true}, #{history := File} = Data) when is_binary(File) ->
+    {First, Entries} = shikisha_history:load(File),
+    add(Entries, Data#{first := First});
+kept(_Opts, Data) ->
+    Data.
 
 %% A session the daemon saved before it stopped starts with the id `claude`
 %% gave it, and `open/1` resumes that one.
@@ -153,6 +174,8 @@ handle_event(info, {Port, {exit_status, Status}}, _State, #{port := Port} = Data
 handle_event(info, {'EXIT', Port, _Reason}, _State, #{port := Port, os_pid := OsPid} = Data) ->
     ok = signal("-KILL", OsPid),
     exited(closed, Data);
+handle_event(info, save, _State, Data) ->
+    {keep_state, saved(Data#{saving := false})};
 handle_event(info, _Other, _State, _Data) ->
     keep_state_and_data;
 handle_event({call, From}, info, State, Data) ->
@@ -223,20 +246,22 @@ handle_event({call, From}, interrupt, idle, _Data) ->
 handle_event({call, From}, _Request, _State, _Data) ->
     {keep_state_and_data, [{reply, From, {error, nothing_pending}}]}.
 
-terminate(_Reason, _State, #{port := Port, os_pid := OsPid}) when is_port(Port) ->
+terminate(_Reason, _State, #{port := Port, os_pid := OsPid} = Data) when is_port(Port) ->
+    _ = saved(Data),
     try
         port_close(Port)
     catch
         error:badarg -> ok
     end,
     kill(OsPid);
-terminate(_Reason, _State, _Data) ->
+terminate(_Reason, _State, Data) ->
+    _ = saved(Data),
     ok.
 
 %% Called by `shikisha_reload` with the session held still. A build that
 %% changes what `Data` holds carries the old shape over here.
 code_change(_Vsn, State, Data, _Extra) ->
-    {ok, State, measured(numbered(driven(Data)))}.
+    {ok, State, stored(State, measured(numbered(driven(Data))))}.
 
 driven(#{agent := _, driver := Driver, dstate := DState} = Data) ->
     Data#{dstate := Driver:code_change(DState)};
@@ -247,6 +272,15 @@ driven(#{driver := _} = Data) ->
 %% between lines.
 driven(Data) ->
     driven(Data#{driver => shikisha_driver:module(claude), dstate => none}).
+
+%% A session from before its log was kept on disk writes it there from now
+%% on, unless it has exited for good.
+stored(_State, #{history := _} = Data) ->
+    Data;
+stored(exited, Data) ->
+    Data#{history => undefined, stored => none, saving => false};
+stored(_State, Data) ->
+    later(Data#{history => history(Data), stored => none, saving => false}).
 
 %% A session from before lines had numbers counts from the oldest it keeps.
 numbered(#{first := _} = Data) -> Data;
@@ -395,8 +429,9 @@ exited(Status, #{session_id := Session, restarts := Restarts, id := Id} = Data) 
 exited(Status, #{id := Id} = Data) ->
     ?LOG_NOTICE(#{msg => session_exited, id => Id, status => Status}),
     ok = shikisha_fleet:forget(Id),
+    ok = unkept(Data),
     Line = <<"! ", (left(Status, Data))/binary>>,
-    Closed = Data#{port := undefined, os_pid := undefined, pending := []},
+    Closed = Data#{port := undefined, os_pid := undefined, pending := [], history := undefined},
     {next_state, exited, note([{[red], Line}], Closed)}.
 
 left(closed, #{agent := Agent}) ->
@@ -465,7 +500,10 @@ write(Json, #{port := Port}) ->
 note(Spans, Data) ->
     add([[Span] || Span <- Spans], Data).
 
-add(Lines, #{log := Log, lines := Count, shown := Shown, bytes := Bytes, first := First} = Data) ->
+add(Lines, Data) ->
+    added(Lines, later(Data)).
+
+added(Lines, #{log := Log, lines := Count, shown := Shown, bytes := Bytes, first := First} = Data) ->
     notify(Data),
     Capped = [capped(Line) || Line <- Lines],
     Added = lists:reverse(Capped, Log),
@@ -519,6 +557,42 @@ detail(_Entry) -> false.
 -spec bytes(shikisha_screen:entry()) -> non_neg_integer().
 bytes({_Kind, Line}) -> bytes(Line);
 bytes(Line) -> lists:sum([byte_size(Text) || {_Style, Text} <- Line]).
+
+%% New lines are written a moment after they came, with whatever came with
+%% them.
+later(#{history := File, saving := false} = Data) when is_binary(File) ->
+    _ = erlang:send_after(?SAVE_AFTER, self(), save),
+    Data#{saving := true};
+later(Data) ->
+    Data.
+
+%% The file holds the lines from `first` up to the number in `stored`. What
+%% came after them is added to it. When the log dropped older lines, or the
+%% file is not known to hold what it should, it is written anew.
+saved(#{history := File} = Data) when is_binary(File) ->
+    #{log := Log, first := First, lines := Count, stored := Stored, id := Id} = Data,
+    Result =
+        case Stored of
+            {First, Upto} -> shikisha_history:append(File, newer(Log, First + Count - Upto));
+            _ -> shikisha_history:save(File, First, newer(Log, Count))
+        end,
+    case Result of
+        ok ->
+            Data#{stored := {First, First + Count}};
+        {error, Reason} ->
+            ?LOG_WARNING(#{msg => log_not_saved, id => Id, reason => Reason}),
+            Data#{stored := none}
+    end;
+saved(Data) ->
+    Data.
+
+newer(Log, New) ->
+    lists:reverse(lists:sublist(Log, New)).
+
+unkept(#{history := File}) when is_binary(File) ->
+    shikisha_history:delete(File);
+unkept(_Data) ->
+    ok.
 
 notify(#{id := Id}) ->
     _ = [Watcher ! {shikisha, Id, changed} || Watcher <- pg:get_members(shikisha, watchers)],

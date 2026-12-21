@@ -432,7 +432,8 @@ driven_interrupt(_Config) ->
     {ok, Id} = shikisha:start_session(#{}),
     _ = counting(Id),
     ok = shikisha:send(Id, ~"two"),
-    #{pending := [#{id := ~"req-a"}, #{id := ~"req-b"}]} = state(Id, awaiting_permission),
+    _ = state(Id, awaiting_permission),
+    until(fun() -> [Request || #{id := Request} <- pending(Id)] =:= [~"req-a", ~"req-b"] end),
     ok = shikisha:interrupt(Id),
     until(fun() -> not lists:member(~"req-a", [Request || #{id := Request} <- pending(Id)]) end),
     ?assertEqual({error, another_request}, shikisha:allow(Id, ~"req-a")).
