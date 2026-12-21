@@ -199,6 +199,8 @@ What is different for such an agent:
 - What the agent writes to stderr is dropped. Start the agent by hand to
   read it.
 - When a tool call ends, the first line of what it gave back is logged.
+  Where another call or text came between, that line starts with the call
+  it belongs to, such as `⎿ bash ls: …`.
 - The cost is what the agent reports, when it reports one in dollars. Vibe
   reports tokens and no cost, so its sessions show `$0.00`. An
   agent that keeps the total of a conversation it took up again may have what

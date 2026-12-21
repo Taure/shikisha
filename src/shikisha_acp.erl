@@ -47,6 +47,7 @@
     busy := boolean(),
     asked := #{binary() => {term(), binary(), binary() | undefined}},
     tools := #{binary() => map()},
+    last := binary() | none,
     text := iodata(),
     held := integer(),
     message := term(),
@@ -96,6 +97,7 @@ open(Start) ->
         busy => false,
         asked => #{},
         tools => #{},
+        last => none,
         text => [],
         held => 0,
         message => undefined,
@@ -103,8 +105,16 @@ open(Start) ->
         base => 0
     }).
 
+%% Whatever is logged, other than a call or what it gave back, comes
+%% between a call and its outcome, so no call is the line above any more.
 -spec decode(binary(), state()) -> step().
-decode(Line, State) ->
+decode(Line, #{last := Last} = State) ->
+    case decoded(Line, State) of
+        {[_ | _] = Events, Out, #{last := Last} = Next} -> {Events, Out, Next#{last := none}};
+        Step -> Step
+    end.
+
+decoded(Line, State) ->
     try json:decode(Line) of
         #{} = Json -> message(Json, State);
         _ -> {[{noise, Line}], [], State}
@@ -116,7 +126,7 @@ decode(Line, State) ->
 %% failed, so that the operator reads why not each time they try.
 -spec user(binary(), state()) -> {iodata(), state()}.
 user(Text, #{queued := Queued} = State) ->
-    case State#{queued := Queued ++ [Text]} of
+    case State#{queued := Queued ++ [Text], last := none} of
         #{session := undefined, calls := Calls, able := undefined} = Shut when
             map_size(Calls) =:= 0
         ->
@@ -145,9 +155,10 @@ deny(#{id := Key}, _Message, #{asked := Asked} = State) ->
         #{} -> {[], State}
     end.
 
+%% The answer is logged, so no call is the line above any more.
 -spec closed(binary(), state()) -> state().
 closed(Key, #{asked := Asked} = State) ->
-    State#{asked := maps:remove(Key, Asked)}.
+    State#{asked := maps:remove(Key, Asked), last := none}.
 
 %% The turn is cancelled first, then every request it still waits on, which
 %% the protocol leaves to the client. They are open no longer.
@@ -182,9 +193,12 @@ mode(Mode, #{session := Session, start := Start} = State) ->
             })
     end.
 
--spec code_change(state()) -> state().
-code_change(State) ->
-    State.
+%% A state from before `last` was kept has no call logged last.
+-spec code_change(state() | map()) -> state().
+code_change(#{last := _} = State) ->
+    State;
+code_change(#{} = State) ->
+    State#{last => none}.
 
 initialize(State) ->
     call(
@@ -452,17 +466,19 @@ update(
 %% with only its directory and sends the command after. One that starts or
 %% ends unsaid is logged then, if anything is known of it. What a
 %% call gave back is logged when it ends, in its first line, under the call.
+%% Where something else was logged since the call was, that line names it.
 update(Kind, #{~"toolCallId" := Tool} = Update, State) when
     is_binary(Tool), (Kind =:= ~"tool_call" orelse Kind =:= ~"tool_call_update")
 ->
-    {Known, #{tools := Tools} = Kept} = known(Tool, Update, State),
+    {Known, #{tools := Tools, last := Last, text := Text} = Kept} = known(Tool, Update, State),
     Status = status(Update),
     Tell =
         not is_map_key(told, Known) andalso
             (says(Status, input(Known)) orelse
                 (Status =/= ~"pending" andalso map_size(maps:without([out, cut], Known)) > 0)),
     Call = [shikisha_proto:called(tool(Known), input(Known)) || Tell],
-    Outcome = outcome(Status, Tell orelse is_map_key(told, Known), Update, Known),
+    Apart = not Tell andalso (not is_map_key(told, Known) orelse Last =/= Tool orelse Text =/= []),
+    Outcome = outcome(Status, Tell orelse is_map_key(told, Known), Update, named(Apart, Known)),
     Left =
         case Status =:= ~"completed" orelse Status =:= ~"failed" of
             true -> maps:remove(Tool, Tools);
@@ -474,7 +490,7 @@ update(Kind, #{~"toolCallId" := Tool} = Update, State) when
             {[], [], Kept#{tools := Left}};
         Lines ->
             {Said, Quiet} = said(Kept#{tools := Left}),
-            {Said ++ [{log, Lines}], [], Quiet}
+            {Said ++ [{log, Lines}], [], Quiet#{last := binary:copy(Tool)}}
     end;
 update(~"current_mode_update", #{~"currentModeId" := Mode}, State) when is_binary(Mode) ->
     {[{mode, Mode}], [], State};
@@ -586,17 +602,34 @@ says(_Status, Input) -> map_size(Input) > 0.
 outcome(~"failed", _Told, Update, Known) ->
     Out = maps:get(out, Known, <<>>),
     [
-        [{[red], <<"  ⎿ error: "/utf8, (said(Update, Out))/binary>>}]
+        [{[red], <<"  ⎿ "/utf8, (name(Known))/binary, "error: ", (said(Update, Out))/binary>>}]
         | gave(Out, [red], Known)
     ];
 outcome(~"completed", true, Update, Known) ->
     Out = maps:get(out, Known, <<>>),
     case said(Update, Out) of
-        ~"" -> [];
-        What -> [[{[dim], <<"  ⎿ "/utf8, What/binary>>}] | gave(Out, [dim], Known)]
+        ~"" ->
+            [];
+        What ->
+            [
+                [{[dim], <<"  ⎿ "/utf8, (name(Known))/binary, What/binary>>}]
+                | gave(Out, [dim], Known)
+            ]
     end;
 outcome(_Status, _Told, _Update, _Known) ->
     [].
+
+%% The call an outcome is of, where it is not the line above.
+named(true, Known) -> Known#{named => true};
+named(false, Known) -> Known.
+
+name(#{named := true} = Known) ->
+    case input(Known) of
+        Input when map_size(Input) =:= 0 -> <<(tool(Known))/binary, ": ">>;
+        Input -> <<(tool(Known))/binary, " ", (shikisha_proto:summary(Input))/binary, ": ">>
+    end;
+name(#{}) ->
+    ~"".
 
 gave(Out, Style, Known) ->
     shikisha_proto:gave(Out, Style, maps:get(cut, Known, false)).
