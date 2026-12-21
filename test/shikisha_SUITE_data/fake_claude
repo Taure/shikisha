@@ -142,6 +142,9 @@ user(~"noise", _Session) ->
     io:put_chars(~"warning: not json\n"),
     say(~"after noise"),
     result(~"success", false);
+user(~"flood", _Session) ->
+    say(iolist_to_binary(lists:join(~"\n", [integer_to_binary(N) || N <- lists:seq(1, 25000)]))),
+    result(~"success", false);
 user(~"big", _Session) ->
     say(binary:copy(~"x", 200000)),
     result(~"success", false);

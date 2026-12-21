@@ -7,6 +7,9 @@
 -define(ENTER, ~"\e[?1049h\e[?25l\e[?7l\e[?2004h\e[2J").
 -define(LEAVE, ~"\e[?2004l\e[?7h\e[?25h\e[?1049l").
 -define(BELL, ~"\a").
+%% A terminal that knows synchronized output shows a frame whole or not at all.
+-define(FRAME_START, ~"\e[?2026h").
+-define(FRAME_END, ~"\e[?2026l").
 -define(PASTE_MAX, (1 bsl 20)).
 -define(SETTLE_MS, 40).
 -define(TICK_MS, 1000).
@@ -32,7 +35,8 @@ init(Client) ->
     {ok, Here} = file:get_cwd(),
     Ui = shikisha_screen:new(utf8(Here), utf8(os:getenv("HOME", Here))),
     Rung = Ui#{bell := os:getenv("SHIKISHA_BELL", "on") =/= "off"},
-    {ok, render(#{ui => Rung, due => false, client => Client, unread => <<>>, seen => []})}.
+    State = #{ui => Rung, due => false, client => Client, unread => <<>>, seen => [], kept => none},
+    {ok, render(State)}.
 
 handle_call(_Request, _From, State) ->
     {reply, ok, State}.
@@ -94,22 +98,24 @@ act([quit | _], _Ui, _Client) ->
     quit;
 act([Action | Actions], Ui, Client) ->
     case shikisha_client:call(Client, Action) of
-        {ok, Id} when is_integer(Id) -> act(Actions, Ui#{selected := Id, scroll := 0}, Client);
+        {ok, Id} when is_integer(Id) -> act(Actions, shikisha_screen:select(Id, Ui), Client);
         {error, Reason} -> act(Actions, Ui#{note := shikisha_screen:reason(Reason)}, Client);
         _ -> act(Actions, Ui, Client)
     end;
 act([], Ui, _Client) ->
     Ui.
 
-render(#{ui := Ui, client := Client, seen := Seen} = State) ->
+render(#{ui := Ui, client := Client, seen := Seen, kept := Kept} = State) ->
     #{sessions := Sessions} = Status = status(Client),
     #{selected := Selected} = Settled = shikisha_screen:settle(Ui, Sessions),
-    View = Status#{log => log(Client, Selected)},
+    Log = log(Client, Selected, Kept),
+    View = Status#{log => lines(Log), first => first(Log)},
     Size = {dimension(io:columns(), 80), dimension(io:rows(), 24)},
     Sought = shikisha_screen:seek(Settled, View, Size),
     Bell = [?BELL || shikisha_screen:rings(Sought, Seen, Sessions)],
-    ok = io:put_chars([Bell, shikisha_screen:paint(shikisha_screen:frame(Sought, View, Size))]),
-    State#{ui := Sought, seen := Sessions}.
+    Frame = shikisha_screen:paint(shikisha_screen:frame(Sought, View, Size)),
+    ok = io:put_chars([Bell, ?FRAME_START, Frame, ?FRAME_END]),
+    State#{ui := Sought, seen := Sessions, kept := Log}.
 
 status(Client) ->
     case shikisha_client:call(Client, status) of
@@ -117,13 +123,23 @@ status(Client) ->
         {error, _} -> #{sessions => [], free_mb => undefined, now => 0}
     end.
 
-log(_Client, undefined) ->
-    [];
-log(Client, Id) ->
-    case shikisha_client:call(Client, {log, Id}) of
-        Lines when is_list(Lines) -> Lines;
-        {error, _} -> []
-    end.
+%% The console keeps the log of the selected session and asks only for the
+%% lines it does not have.
+log(_Client, undefined, _Kept) ->
+    none;
+log(Client, Id, Kept) ->
+    Since = shikisha_screen:since(Id, Kept),
+    shikisha_screen:kept(Id, Kept, Since, tail(Client, Id, Since)).
+
+%% What a daemon sends is checked by `shikisha_screen:kept/4`.
+tail(Client, Id, Since) ->
+    shikisha_client:call(Client, {log, Id, Since}).
+
+lines({_Id, _First, Lines}) -> Lines;
+lines(none) -> [].
+
+first({_Id, First, _Lines}) -> First;
+first(none) -> 0.
 
 dimension({ok, Size}, _Default) -> Size;
 dimension({error, _}, Default) -> Default.

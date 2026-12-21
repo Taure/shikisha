@@ -65,11 +65,22 @@ _build/default/bin/shikisha
 | `x` | close the session and kill its `claude` process |
 | `tab` | jump to the next session that waits on you |
 | `up` `down` `j` `k` | select |
-| `pgup` `pgdn` | scroll the log |
+| `pgup` `pgdn` | scroll the log a page |
+| `ctrl+u` `ctrl+d` | scroll the log half a page |
+| `shift+up` `shift+down` | scroll the log a row |
+| `g` `home` | the oldest line of the log |
+| `G` `end` | the newest line, and follow what arrives |
 | `/` | search the log; `[` older match, `]` newer, `esc` clears |
 | `b` | bell on or off |
 | `?` | list the keys |
 | `q` | detach, the sessions keep running |
+
+The log stays where you scrolled it. New lines arrive below without moving
+what you read, the rule above the log says how many newer lines there are,
+and `G` or `end` goes back to the newest and follows it. Each session is read
+where you left it, and writing a message follows its answer. A session keeps
+its last 10,000 to 20,000 lines; the console fetches only the lines it does
+not have yet.
 
 While you type, `alt+enter` adds a line and a paste keeps its line breaks. A
 paste is only ever text: outside an input line it is ignored, so pasted

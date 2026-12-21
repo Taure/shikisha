@@ -40,6 +40,7 @@
 -type request() ::
     info
     | log
+    | {log, non_neg_integer()}
     | {send, binary()}
     | {allow, binary()}
     | {deny, binary(), binary()}
@@ -47,10 +48,17 @@
     | interrupt
     | entry.
 
--export_type([id/0, state/0, opts/0, info/0, request/0]).
+%% The lines from `from` on, the oldest first, and the number of the oldest
+%% line the session still keeps. A line keeps its number for good: the first
+%% line a session writes is line 0.
+-type tail() :: #{
+    first := non_neg_integer(), from := non_neg_integer(), lines := [shikisha_screen:line()]
+}.
+
+-export_type([id/0, state/0, opts/0, info/0, request/0, tail/0]).
 
 -define(MAX_RESTARTS, 3).
--define(LOG_KEEP, 1000).
+-define(LOG_KEEP, 10000).
 -define(LINE_BYTES, 65536).
 
 -spec start_link(opts()) -> gen_statem:start_ret().
@@ -88,6 +96,7 @@ init(#{id := Id, cwd := Cwd, command := Command} = Opts) ->
         pending => [],
         log => [],
         lines => 0,
+        first => 0,
         turns => maps:get(turns, Opts, 0),
         cost => Cost,
         spent => Cost,
@@ -127,6 +136,8 @@ handle_event({call, From}, info, State, Data) ->
     {keep_state_and_data, [{reply, From, info(State, Data)}]};
 handle_event({call, From}, log, _State, #{log := Log}) ->
     {keep_state_and_data, [{reply, From, lists:reverse(Log)}]};
+handle_event({call, From}, {log, Since}, _State, Data) ->
+    {keep_state_and_data, [{reply, From, tail(Since, Data)}]};
 handle_event({call, From}, entry, exited, _Data) ->
     {keep_state_and_data, [{reply, From, none}]};
 handle_event({call, From}, entry, _State, #{args := [_ | _]}) ->
@@ -197,12 +208,32 @@ terminate(_Reason, _State, _Data) ->
 
 %% Called by `shikisha_reload` with the session held still. A build that
 %% changes what `Data` holds carries the old shape over here.
-code_change(_Vsn, State, #{driver := Driver, dstate := DState} = Data, _Extra) ->
-    {ok, State, Data#{dstate := Driver:code_change(DState)}};
+code_change(_Vsn, State, Data, _Extra) ->
+    {ok, State, numbered(driven(Data))}.
+
+driven(#{driver := Driver, dstate := DState} = Data) ->
+    Data#{dstate := Driver:code_change(DState)};
 %% A session from before there were drivers runs `claude`, whose driver keeps
 %% nothing between lines.
-code_change(_Vsn, State, Data, _Extra) ->
-    {ok, State, Data#{driver => shikisha_driver:module(claude), dstate => none}}.
+driven(Data) ->
+    Data#{driver => shikisha_driver:module(claude), dstate => none}.
+
+%% A session from before lines had numbers counts from the oldest it keeps.
+numbered(#{first := _} = Data) -> Data;
+numbered(Data) -> Data#{first => 0}.
+
+%% A console that has the lines up to `Since` is sent the rest. One that asks
+%% for lines the session no longer keeps, or for more than it wrote, gets all.
+tail(Since, #{log := Log, lines := Count, first := First}) when
+    Since >= First, Since =< First + Count
+->
+    #{
+        first => First,
+        from => Since,
+        lines => lists:reverse(lists:sublist(Log, First + Count - Since))
+    };
+tail(_Since, #{log := Log, first := First}) ->
+    #{first => First, from => First, lines => lists:reverse(Log)}.
 
 kill(OsPid) when is_integer(OsPid) ->
     _ = os:cmd("kill " ++ integer_to_list(OsPid)),
@@ -353,12 +384,13 @@ write(Json, #{port := Port}) ->
 note(Spans, Data) ->
     add([[Span] || Span <- Spans], Data).
 
-add(Lines, #{log := Log, lines := Count} = Data) ->
+add(Lines, #{log := Log, lines := Count, first := First} = Data) ->
     notify(Data),
     Added = lists:reverse(Lines, Log),
     case Count + length(Lines) of
         Total when Total > 2 * ?LOG_KEEP ->
-            Data#{log := lists:sublist(Added, ?LOG_KEEP), lines := ?LOG_KEEP};
+            Kept = Data#{log := lists:sublist(Added, ?LOG_KEEP), lines := ?LOG_KEEP},
+            Kept#{first := First + Total - ?LOG_KEEP};
         Total ->
             Data#{log := Added, lines := Total}
     end.

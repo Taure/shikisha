@@ -9,6 +9,7 @@
     | sessions
     | status
     | {log, id()}
+    | {log, id(), non_neg_integer()}
     | {start, shikisha_fleet:opts()}
     | {send, id(), binary()}
     | {allow, id(), binary()}
@@ -23,7 +24,7 @@
 
 -export_type([request/0]).
 
--define(VERSION, 5).
+-define(VERSION, 6).
 -define(TURN_MS, 5000).
 
 -spec start_link(gen_tcp:socket()) -> pid().
@@ -99,6 +100,8 @@ handle(status) ->
     };
 handle({log, Id}) when is_integer(Id) ->
     shikisha:styled(Id);
+handle({log, Id, Since}) when is_integer(Id), is_integer(Since), Since >= 0 ->
+    shikisha:styled(Id, Since);
 handle({start, Opts}) when is_map(Opts) ->
     shikisha:start_session(maps:with([cwd, prompt, model, mode], Opts));
 handle({send, Id, Text}) when is_integer(Id) ->
