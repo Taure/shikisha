@@ -1,0 +1,25 @@
+-module(shikisha_tui_tests).
+
+-include_lib("eunit/include/eunit.hrl").
+
+%% A paste past the cap is skipped to its end, never read as keys, however
+%% its end is cut across reads.
+read_overflow_test() ->
+    Big = <<"\e[200~", (binary:copy(~"x", 1 bsl 20))/binary>>,
+    {[], Skip} = shikisha_tui:read(<<>>, Big, 0),
+    ?assertMatch({skip, _, 0}, Skip),
+    {[], Still} = shikisha_tui:read(Skip, ~"a q x", 10),
+    ?assertMatch({skip, _, 10}, Still),
+    ?assertEqual({[{char, $q}], <<>>}, shikisha_tui:read(Still, ~"aa\e[201~q", 20)),
+    {[], Half} = shikisha_tui:read(Still, ~"aa\e[20", 20),
+    ?assertEqual({[{char, $q}], <<>>}, shikisha_tui:read(Half, ~"1~q", 30)).
+
+%% A skip that hears nothing for a while ends: the next key is a key.
+read_gap_test() ->
+    {[], Skip} = shikisha_tui:read(<<>>, <<"\e[200~", (binary:copy(~"x", 1 bsl 20))/binary>>, 0),
+    ?assertEqual({[{char, $q}], <<>>}, shikisha_tui:read(Skip, ~"q", 5000)).
+
+%% The start of a paste cut across two reads is still a paste.
+read_split_start_test() ->
+    {[{char, $x}], Rest} = shikisha_tui:read(<<>>, ~"x\e[20", 0),
+    ?assertEqual({[{paste, ~"ad"}], <<>>}, shikisha_tui:read(Rest, ~"0~ad\e[201~", 0)).
