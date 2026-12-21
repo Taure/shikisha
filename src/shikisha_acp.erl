@@ -47,6 +47,7 @@
     busy := boolean(),
     asked := #{binary() => {term(), binary(), binary() | undefined}},
     tools := #{binary() => map()},
+    last := binary() | none,
     text := iodata(),
     held := integer(),
     message := term(),
@@ -96,6 +97,7 @@ open(Start) ->
         busy => false,
         asked => #{},
         tools => #{},
+        last => none,
         text => [],
         held => 0,
         message => undefined,
@@ -182,9 +184,12 @@ mode(Mode, #{session := Session, start := Start} = State) ->
             })
     end.
 
--spec code_change(state()) -> state().
-code_change(State) ->
-    State.
+%% A state from before `last` was kept has no call logged last.
+-spec code_change(state() | map()) -> state().
+code_change(#{last := _} = State) ->
+    State;
+code_change(#{} = State) ->
+    State#{last => none}.
 
 initialize(State) ->
     call(
@@ -452,17 +457,19 @@ update(
 %% with only its directory and sends the command after. One that starts or
 %% ends unsaid is logged then, if anything is known of it. What a
 %% call gave back is logged when it ends, in its first line, under the call.
+%% Where something else was logged since the call was, that line names it.
 update(Kind, #{~"toolCallId" := Tool} = Update, State) when
     is_binary(Tool), (Kind =:= ~"tool_call" orelse Kind =:= ~"tool_call_update")
 ->
-    {Known, #{tools := Tools} = Kept} = known(Tool, Update, State),
+    {Known, #{tools := Tools, last := Last, text := Text} = Kept} = known(Tool, Update, State),
     Status = status(Update),
     Tell =
         not is_map_key(told, Known) andalso
             (says(Status, input(Known)) orelse
                 (Status =/= ~"pending" andalso map_size(maps:without([out, cut], Known)) > 0)),
     Call = [shikisha_proto:called(tool(Known), input(Known)) || Tell],
-    Outcome = outcome(Status, Tell orelse is_map_key(told, Known), Update, Known),
+    Apart = is_map_key(told, Known) andalso (Last =/= Tool orelse Text =/= []),
+    Outcome = outcome(Status, Tell orelse is_map_key(told, Known), Update, named(Apart, Known)),
     Left =
         case Status =:= ~"completed" orelse Status =:= ~"failed" of
             true -> maps:remove(Tool, Tools);
@@ -474,7 +481,7 @@ update(Kind, #{~"toolCallId" := Tool} = Update, State) when
             {[], [], Kept#{tools := Left}};
         Lines ->
             {Said, Quiet} = said(Kept#{tools := Left}),
-            {Said ++ [{log, Lines}], [], Quiet}
+            {Said ++ [{log, Lines}], [], Quiet#{last := Tool}}
     end;
 update(~"current_mode_update", #{~"currentModeId" := Mode}, State) when is_binary(Mode) ->
     {[{mode, Mode}], [], State};
@@ -504,7 +511,7 @@ said(#{text := []} = State) ->
     {[], State};
 said(#{text := Text} = State) ->
     Whole = iolist_to_binary(Text),
-    {[{log, shikisha_markdown:render(Whole)}], State#{text := [], held := 0}}.
+    {[{log, shikisha_markdown:render(Whole)}], State#{text := [], held := 0, last := none}}.
 
 %% A call is told in pieces: what it is first, and later updates that name
 %% only what changed. A request for permission may name the call alone. What
@@ -586,17 +593,34 @@ says(_Status, Input) -> map_size(Input) > 0.
 outcome(~"failed", _Told, Update, Known) ->
     Out = maps:get(out, Known, <<>>),
     [
-        [{[red], <<"  ⎿ error: "/utf8, (said(Update, Out))/binary>>}]
+        [{[red], <<"  ⎿ "/utf8, (name(Known))/binary, "error: ", (said(Update, Out))/binary>>}]
         | gave(Out, [red], Known)
     ];
 outcome(~"completed", true, Update, Known) ->
     Out = maps:get(out, Known, <<>>),
     case said(Update, Out) of
-        ~"" -> [];
-        What -> [[{[dim], <<"  ⎿ "/utf8, What/binary>>}] | gave(Out, [dim], Known)]
+        ~"" ->
+            [];
+        What ->
+            [
+                [{[dim], <<"  ⎿ "/utf8, (name(Known))/binary, What/binary>>}]
+                | gave(Out, [dim], Known)
+            ]
     end;
 outcome(_Status, _Told, _Update, _Known) ->
     [].
+
+%% The call an outcome is of, where it is not the line above.
+named(true, Known) -> Known#{named => true};
+named(false, Known) -> Known.
+
+name(#{named := true} = Known) ->
+    case shikisha_proto:summary(input(Known)) of
+        ~"" -> <<(tool(Known))/binary, ": ">>;
+        Summary -> <<(tool(Known))/binary, " ", Summary/binary, ": ">>
+    end;
+name(#{}) ->
+    ~"".
 
 gave(Out, Style, Known) ->
     shikisha_proto:gave(Out, Style, maps:get(cut, Known, false)).

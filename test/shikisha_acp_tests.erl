@@ -277,6 +277,49 @@ streamed_test() ->
         {detail, [{[dim], <<"    … the rest past 1 MB was not kept"/utf8>>}]}, lists:last(Again)
     ).
 
+%% An outcome under its own call is not named. One that comes after another
+%% call or after text says which call it is of.
+overlap_test() ->
+    Call = fun(Id, Command) ->
+        #{
+            sessionUpdate => tool_call,
+            toolCallId => Id,
+            title => ~"bash",
+            rawInput => #{command => Command}
+        }
+    end,
+    Done = fun(Id, Out) ->
+        #{
+            sessionUpdate => tool_call_update,
+            toolCallId => Id,
+            status => completed,
+            content => [#{type => content, content => text(Out)}]
+        }
+    end,
+    Failed = #{sessionUpdate => tool_call_update, toolCallId => ~"a", status => failed},
+    {_, [], One} = fed([Call(~"a", ~"ls")], {[], [], busy()}),
+    ?assertMatch(
+        {[{log, [[{[dim], <<"  ⎿ x"/utf8>>}]]}], [], _}, feed(update(Done(~"a", ~"x")), One)
+    ),
+    {_, [], Two} = fed([Call(~"b", ~"pwd")], {[], [], One}),
+    {[{log, [[{[dim], <<"  ⎿ bash ls: x"/utf8>>}]]}], [], After} =
+        feed(update(Done(~"a", ~"x")), Two),
+    ?assertMatch(
+        {[{log, [[{[dim], <<"  ⎿ bash pwd: y"/utf8>>}]]}], [], _},
+        feed(update(Done(~"b", ~"y")), After)
+    ),
+    ?assertMatch(
+        {[{log, [[{[red], <<"  ⎿ bash ls: error: "/utf8>>}]]}], [], _}, feed(update(Failed), Two)
+    ),
+    {[], [], Talking} = feed(chunk(~"hm"), One),
+    ?assertMatch(
+        {[{log, _}, {log, [[{[dim], <<"  ⎿ bash ls: x"/utf8>>}]]}], [], #{last := ~"a"}},
+        feed(update(Done(~"a", ~"x")), Talking)
+    ),
+    %% A state from before calls were named had none logged last.
+    ?assertEqual(One, shikisha_acp:code_change(One)),
+    ?assertMatch(#{last := none}, shikisha_acp:code_change(maps:remove(last, One))).
+
 %% A full table of calls makes room only for a new one: an update to a call
 %% already known keeps what was known of it.
 full_tools_test() ->
@@ -298,7 +341,10 @@ full_tools_test() ->
         status => completed,
         content => [#{type => content, content => text(~"ok")}]
     },
-    ?assertMatch({[{log, [[{[dim], <<"  ⎿ ok"/utf8>>}]]}], [], _}, feed(update(Done), Still)).
+    %% Calls were logged after it, so its outcome names it.
+    ?assertMatch(
+        {[{log, [[{[dim], <<"  ⎿ bash ls: ok"/utf8>>}]]}], [], _}, feed(update(Done), Still)
+    ).
 
 %% A pending call named with only where it runs waits for what it runs.
 named_late_test() ->
