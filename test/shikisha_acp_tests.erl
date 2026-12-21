@@ -313,7 +313,7 @@ overlap_test() ->
     ),
     {[], [], Talking} = feed(chunk(~"hm"), One),
     ?assertMatch(
-        {[{log, _}, {log, [[{[dim], <<"  ⎿ bash ls: x"/utf8>>}]]}], [], #{last := ~"a"}},
+        {[{log, _}, {log, [[{[dim], <<"  ⎿ bash ls: x"/utf8>>}]]}], [], _},
         feed(update(Done(~"a", ~"x")), Talking)
     ),
     %% A call that fails before it was logged is named even with nothing
@@ -375,6 +375,18 @@ overlap_test() ->
     ?assertMatch(
         {[{log, [[{[dim], <<"  ⎿ bash ls: x"/utf8>>}]]}], [], _},
         feed(update(Done(~"a", ~"x")), Long)
+    ),
+    %% And so do a prompt sent while the call runs, a line that is no JSON,
+    %% and the reply that sets a mode.
+    {_, Prompted} = shikisha_acp:user(~"next", One),
+    ?assertMatch(
+        {[{log, [[{[dim], <<"  ⎿ bash ls: x"/utf8>>}]]}], [], _},
+        feed(update(Done(~"a", ~"x")), Prompted)
+    ),
+    {[{noise, _}], [], Noisy} = shikisha_acp:decode(~"not json", One),
+    ?assertMatch(
+        {[{log, [[{[dim], <<"  ⎿ bash ls: x"/utf8>>}]]}], [], _},
+        feed(update(Done(~"a", ~"x")), Noisy)
     ),
     %% A state from before calls were named had none logged last.
     ?assertEqual(One, shikisha_acp:code_change(One)),

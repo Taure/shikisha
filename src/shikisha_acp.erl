@@ -105,8 +105,16 @@ open(Start) ->
         base => 0
     }).
 
+%% Whatever is logged, other than a call or what it gave back, comes
+%% between a call and its outcome, so no call is the line above any more.
 -spec decode(binary(), state()) -> step().
-decode(Line, State) ->
+decode(Line, #{last := Last} = State) ->
+    case decoded(Line, State) of
+        {[_ | _] = Events, Out, #{last := Last} = Next} -> {Events, Out, Next#{last := none}};
+        Step -> Step
+    end.
+
+decoded(Line, State) ->
     try json:decode(Line) of
         #{} = Json -> message(Json, State);
         _ -> {[{noise, Line}], [], State}
@@ -118,7 +126,7 @@ decode(Line, State) ->
 %% failed, so that the operator reads why not each time they try.
 -spec user(binary(), state()) -> {iodata(), state()}.
 user(Text, #{queued := Queued} = State) ->
-    case State#{queued := Queued ++ [Text]} of
+    case State#{queued := Queued ++ [Text], last := none} of
         #{session := undefined, calls := Calls, able := undefined} = Shut when
             map_size(Calls) =:= 0
         ->
@@ -485,7 +493,7 @@ update(Kind, #{~"toolCallId" := Tool} = Update, State) when
             {Said ++ [{log, Lines}], [], Quiet#{last := binary:copy(Tool)}}
     end;
 update(~"current_mode_update", #{~"currentModeId" := Mode}, State) when is_binary(Mode) ->
-    {[{mode, Mode}], [], State#{last := none}};
+    {[{mode, Mode}], [], State};
 update(~"usage_update", Update, State) ->
     case amount(Update) of
         undefined -> {[], [], State};
@@ -512,7 +520,7 @@ said(#{text := []} = State) ->
     {[], State};
 said(#{text := Text} = State) ->
     Whole = iolist_to_binary(Text),
-    {[{log, shikisha_markdown:render(Whole)}], State#{text := [], held := 0, last := none}}.
+    {[{log, shikisha_markdown:render(Whole)}], State#{text := [], held := 0}}.
 
 %% A call is told in pieces: what it is first, and later updates that name
 %% only what changed. A request for permission may name the call alone. What
@@ -687,9 +695,7 @@ request(
         {#{busy := true}, true} when is_binary(Allow), Open =:= [], map_size(Asked) < ?ASKED_MAX ->
             Key = integer_to_binary(erlang:unique_integer([positive, monotonic])),
             Request = shikisha_proto:asked(Key, tool(Known), input(Known)),
-            {Said ++ [Request], [], Quiet#{
-                asked := Asked#{Key => {Id, Allow, Reject}}, last := none
-            }};
+            {Said ++ [Request], [], Quiet#{asked := Asked#{Key => {Id, Allow, Reject}}}};
         _ ->
             %% An answer to an id that is open twice is the answer to both.
             Closed = [{cancel, Key} || Key <- Open],
@@ -697,7 +703,7 @@ request(
             {
                 Said ++ Closed ++ [Refused],
                 refused(Id, Reject),
-                Quiet#{asked := maps:without(Open, Asked), last := none}
+                Quiet#{asked := maps:without(Open, Asked)}
             }
     end;
 request(_Method, Id, _Params, State) ->
