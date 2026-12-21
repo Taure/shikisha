@@ -1,7 +1,7 @@
 -module(shikisha_tui).
 -behaviour(gen_server).
 
--export([run/1, read/3]).
+-export([run/1, read/3, fired/2, held/1, dropped/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
 -define(ENTER, ~"\e[?1049h\e[?25l\e[?7l\e[?2004h\e[2J").
@@ -18,7 +18,11 @@
 %% How long an Esc at the end of a read waits for the rest of a sequence.
 -define(ESC_MS, 50).
 
--type unread() :: binary() | {skip, binary(), integer()}.
+%% `{esc, Pressed, Part, Keys}`: an Esc acted at `Pressed`, and `Part` came
+%% after it, which may still be the start of a paste. `Keys` says whether
+%% `Part` are keys if it is not.
+-type unread() ::
+    binary() | {skip, binary(), integer()} | {esc, integer(), binary(), boolean()}.
 -define(SETTLE_MS, 40).
 -define(TICK_MS, 1000).
 
@@ -74,9 +78,11 @@ handle_info({'DOWN', _Ref, process, Client, _Reason}, #{client := Client} = Stat
 handle_info({input, Typed, At}, #{unread := Unread} = State) ->
     {Keys, Rest} = read(Unread, Typed, At),
     typed(Keys, held(State#{unread := Rest}));
-%% An Esc that nothing followed is the key.
-handle_info({held, Ref}, #{held := Ref, unread := ~"\e"} = State) ->
-    typed([esc], State#{unread := <<>>, held := none});
+%% An Esc that nothing followed is the key, and what came after it and
+%% started no paste are keys too.
+handle_info({held, Ref}, #{held := Ref, unread := Unread} = State) ->
+    {Keys, Rest} = fired(Unread, erlang:monotonic_time(millisecond)),
+    typed(Keys, State#{unread := Rest, held := none});
 handle_info({shikisha, _Id, _Event}, #{due := false} = State) ->
     _ = erlang:send_after(?SETTLE_MS, self(), render),
     {noreply, State#{due := true}};
@@ -126,22 +132,46 @@ drained(#{unread := Unread} = State) ->
     after wait(Unread) -> State#{unread := dropped(Unread), held := none}
     end.
 
-%% An Esc that ends what was drained waits for what it may start, and is
-%% dropped with the rest if nothing follows.
+%% An Esc that ends what was drained waits for what it may start. If
+%% nothing follows it is dropped with the rest, but what comes after it is
+%% still read as a paste if it starts one.
 wait(~"\e") -> ?ESC_MS;
 wait(_Unread) -> 0.
 
-dropped(~"\e") -> <<>>;
+-spec dropped(unread()) -> unread().
+dropped(~"\e") -> {esc, erlang:monotonic_time(millisecond), <<>>, true};
+dropped({esc, Pressed, <<_, _/binary>> = Part, _Keys}) -> {esc, Pressed, Part, false};
 dropped(Unread) -> Unread.
 
 %% An Esc left at the end of a read waits a moment for the rest of what it
-%% may start, such as a paste.
+%% may start, such as a paste. What came after an Esc that acted waits for
+%% the rest of the gap.
+-spec held(#{unread := unread(), held := reference() | none, atom() => term()}) ->
+    #{unread := unread(), held := reference() | none, atom() => term()}.
 held(#{unread := ~"\e"} = State) ->
-    Ref = make_ref(),
-    _ = erlang:send_after(?ESC_MS, self(), {held, Ref}),
-    State#{held := Ref};
+    timer(?ESC_MS, State);
+held(#{unread := {esc, _Pressed, <<_, _/binary>>, true}} = State) ->
+    timer(?SKIP_GAP_MS, State);
 held(State) ->
     State#{held := none}.
+
+timer(Ms, State) ->
+    Ref = make_ref(),
+    _ = erlang:send_after(Ms, self(), {held, Ref}),
+    State#{held := Ref}.
+
+%% What a wait that ran out leaves: the Esc as a key, and what came after
+%% one that acted as its keys, or nothing if they were dropped.
+-spec fired(unread(), integer()) -> {[shikisha_screen:key()], unread()}.
+fired(~"\e", Now) ->
+    {[esc], {esc, Now, <<>>, true}};
+fired({esc, _Pressed, Part, true}, _Now) ->
+    {Keys, _Rest} = shikisha_screen:keys(Part),
+    {Keys, <<>>};
+fired({esc, _Pressed, _Part, false}, _Now) ->
+    {[], <<>>};
+fired(Unread, _Now) ->
+    {[], Unread}.
 
 %% The keys of what was typed, and what is left of it for the next read. A
 %% paste longer than ?PASTE_MAX is dropped, and what comes after is skipped
@@ -149,7 +179,27 @@ held(State) ->
 %% ?SKIP_GAP_MS ends, so that a paste that never ends cannot keep the
 %% console deaf. `Now` is when the reader had the bytes, not when they are
 %% handled. An Esc that ends what was read is left for the next read.
+%% Where the rest of a paste start came too late for it, the Esc has been
+%% pressed, but what comes is still read as a paste: nobody types `[200~`.
 -spec read(unread(), binary(), integer()) -> {[shikisha_screen:key()], unread()}.
+read({esc, Pressed, Part, Keys}, Typed, Now) ->
+    Bytes = <<Part/binary, Typed/binary>>,
+    %% What waits under a timer of its own is judged by that timer.
+    Gap = Now - Pressed =< ?SKIP_GAP_MS orelse (Keys andalso Part =/= <<>>),
+    case Bytes of
+        <<"[200~", _/binary>> when Gap ->
+            read(~"\e", Bytes, Now);
+        _ when Gap, byte_size(Bytes) > 0, byte_size(Bytes) < 5 ->
+            case binary:longest_common_prefix([Bytes, ~"[200~"]) =:= byte_size(Bytes) of
+                true -> {[], {esc, Pressed, Bytes, Keys}};
+                false when Keys -> read(<<>>, Bytes, Now);
+                false -> read(<<>>, Typed, Now)
+            end;
+        _ when Keys ->
+            read(<<>>, Bytes, Now);
+        _ ->
+            read(<<>>, Typed, Now)
+    end;
 read({skip, _Tail, Since}, Typed, Now) when Now - Since > ?SKIP_GAP_MS ->
     read(<<>>, Typed, Now);
 read({skip, Tail, _Since}, Typed, Now) ->
