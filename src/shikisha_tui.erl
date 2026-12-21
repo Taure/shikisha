@@ -18,7 +18,7 @@
 %% How long an Esc at the end of a read waits for the rest of a sequence.
 -define(ESC_MS, 50).
 
--type unread() :: binary() | {skip, binary(), integer()}.
+-type unread() :: binary() | {skip, binary(), integer()} | {esc, integer()}.
 -define(SETTLE_MS, 40).
 -define(TICK_MS, 1000).
 
@@ -76,7 +76,8 @@ handle_info({input, Typed, At}, #{unread := Unread} = State) ->
     typed(Keys, held(State#{unread := Rest}));
 %% An Esc that nothing followed is the key.
 handle_info({held, Ref}, #{held := Ref, unread := ~"\e"} = State) ->
-    typed([esc], State#{unread := <<>>, held := none});
+    Pressed = erlang:monotonic_time(millisecond),
+    typed([esc], State#{unread := {esc, Pressed}, held := none});
 handle_info({shikisha, _Id, _Event}, #{due := false} = State) ->
     _ = erlang:send_after(?SETTLE_MS, self(), render),
     {noreply, State#{due := true}};
@@ -132,6 +133,7 @@ wait(~"\e") -> ?ESC_MS;
 wait(_Unread) -> 0.
 
 dropped(~"\e") -> <<>>;
+dropped({esc, _Pressed}) -> <<>>;
 dropped(Unread) -> Unread.
 
 %% An Esc left at the end of a read waits a moment for the rest of what it
@@ -149,7 +151,14 @@ held(State) ->
 %% ?SKIP_GAP_MS ends, so that a paste that never ends cannot keep the
 %% console deaf. `Now` is when the reader had the bytes, not when they are
 %% handled. An Esc that ends what was read is left for the next read.
+%% Where the rest of a paste start came too late for it, the Esc has been
+%% pressed, but what comes is still read as a paste: nobody types `[200~`.
 -spec read(unread(), binary(), integer()) -> {[shikisha_screen:key()], unread()}.
+read({esc, Pressed}, Typed, Now) ->
+    case Now - Pressed =< ?SKIP_GAP_MS andalso late_start(Typed) of
+        true -> read(~"\e", Typed, Now);
+        false -> read(<<>>, Typed, Now)
+    end;
 read({skip, _Tail, Since}, Typed, Now) when Now - Since > ?SKIP_GAP_MS ->
     read(<<>>, Typed, Now);
 read({skip, Tail, _Since}, Typed, Now) ->
@@ -170,6 +179,9 @@ read(Unread, Typed, Now) ->
         Read ->
             Read
     end.
+
+late_start(<<"[200~", _/binary>>) -> true;
+late_start(Typed) -> lists:member(Typed, [~"[2", ~"[20", ~"[200"]).
 
 before_esc(Bytes, Read) ->
     case shikisha_screen:keys(binary_part(Bytes, 0, byte_size(Bytes) - 1)) of

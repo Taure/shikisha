@@ -61,4 +61,14 @@ read_esc_test() ->
     %% A sequence left unfinished, as after Alt+[, does not swallow the start
     %% of a paste that follows.
     {[], Csi} = shikisha_tui:read(<<>>, ~"\e[", 0),
-    ?assertEqual({[{paste, ~"ad"}], <<>>}, shikisha_tui:read(Csi, ~"\e[200~ad\e[201~", 0)).
+    ?assertEqual({[{paste, ~"ad"}], <<>>}, shikisha_tui:read(Csi, ~"\e[200~ad\e[201~", 0)),
+    %% The rest of a paste start that comes after its Esc was pressed is
+    %% still a paste, whole or in parts, but not after the gap, and keys
+    %% are keys.
+    Pressed = {esc, 1000},
+    ?assertEqual({[{paste, ~"ad"}], <<>>}, shikisha_tui:read(Pressed, ~"[200~ad\e[201~", 1300)),
+    {[], Part} = shikisha_tui:read(Pressed, ~"[20", 1100),
+    ?assertEqual({[{paste, ~"ad"}], <<>>}, shikisha_tui:read(Part, ~"0~ad\e[201~", 1200)),
+    ?assertMatch({[{char, $[}, {char, $2} | _], <<>>}, shikisha_tui:read(Pressed, ~"[200~", 3001)),
+    ?assertEqual({[{char, $j}], <<>>}, shikisha_tui:read(Pressed, ~"j", 1100)),
+    ?assertEqual({[{char, $[}], <<>>}, shikisha_tui:read(Pressed, ~"[", 1100)).
