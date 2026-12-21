@@ -112,10 +112,16 @@
 
 -export_type([ui/0, scroll/0, kept/0, key/0, action/0, view/0, sgr/0, span/0, line/0]).
 
-%% Control characters, the bidi controls that can reorder what is shown, and
-%% the invisible ones that would ride along in what is copied. ZWJ stays.
+%% Control characters, the line separators, and the bidi controls that can
+%% reorder what is shown. Each is written as a blank.
 -define(UNSAFE,
-    ~B"[\x00-\x1f\x7f\x{80}-\x{9f}\x{61c}\x{200b}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2060}-\x{2064}\x{2066}-\x{2069}\x{feff}\x{e0000}-\x{e007f}]"
+    ~B"[\x00-\x1f\x7f\x{80}-\x{9f}\x{61c}\x{200e}\x{200f}\x{2028}-\x{202e}\x{2066}-\x{2069}]"
+).
+%% What shows nothing and would ride along in what is copied: zero-width
+%% spaces and joiners other than ZWJ, fillers, tags and the variation
+%% selectors past the two that pick text or emoji. Each is left out.
+-define(INVISIBLE,
+    ~B"[\x{ad}\x{34f}\x{115f}\x{180e}\x{200b}\x{2060}-\x{2064}\x{3164}\x{fe00}-\x{fe0d}\x{feff}\x{ffa0}\x{fff9}-\x{fffb}\x{e0000}-\x{e007f}\x{e0100}-\x{e01ef}]"
 ).
 %% What `safe/1` takes out: every control and format character, and the line
 %% and paragraph separators. A frame keeps the format characters that join an
@@ -1120,12 +1126,19 @@ spans(Line) ->
 %% wrap, so a copied line is one line.
 -spec transcript(id(), non_neg_integer(), [line()]) -> iodata().
 transcript(Id, First, Lines) ->
-    Last = First + length(Lines) - 1,
-    Head = format("── shikisha · session ~b · lines ~b to ~b ──", [Id, First, Last]),
+    Head =
+        case length(Lines) of
+            0 ->
+                format("── shikisha · session ~b · no lines kept ──", [Id]);
+            Count ->
+                format("── shikisha · session ~b · lines ~b to ~b ──", [
+                    Id, First, First + Count - 1
+                ])
+        end,
     Foot = format("── end of session ~b · any key goes back to the console ──", [Id]),
     [
         [spans([{[dim], Head}]), ~"\r\n"],
-        [[spans(blanks(shown(Line))), ~"\r\n"] || Line <- Lines],
+        [[spans(blanks(clean(Line))), ~"\r\n"] || Line <- Lines],
         spans([{[dim], Foot}])
     ].
 
@@ -1192,7 +1205,8 @@ clean(Line) ->
     [{Style, plain(Text)} || {Style, Text} <- Line, Text =/= <<>>].
 
 plain(Text) ->
-    re:replace(Text, ?UNSAFE, ~" ", [global, unicode, {return, binary}]).
+    Seen = re:replace(Text, ?INVISIBLE, ~"", [global, unicode, {return, binary}]),
+    re:replace(Seen, ?UNSAFE, ~" ", [global, unicode, {return, binary}]).
 
 text(Line) ->
     iolist_to_binary([Text || {_, Text} <- Line]).
