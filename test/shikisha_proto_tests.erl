@@ -121,6 +121,17 @@ replayed_user_test() ->
     """,
     ?assertEqual(ignore, shikisha_proto:decode(Line)).
 
+%% A text is cut after its two hundredth character, not its two hundredth
+%% byte, and one that fits is left as it is.
+brief_test_() ->
+    Fits = binary:copy(~"å", 200),
+    [
+        ?_assertEqual(Fits, shikisha_proto:brief(Fits)),
+        ?_assertEqual(<<Fits/binary, "…"/utf8>>, shikisha_proto:brief(<<Fits/binary, "x">>)),
+        ?_assertEqual(~"a…", shikisha_proto:brief(~"a\nb")),
+        ?_assertEqual(~"", shikisha_proto:brief(~""))
+    ].
+
 long_summary_test() ->
     Command = binary:copy(~"é", 300),
     Line = iolist_to_binary(

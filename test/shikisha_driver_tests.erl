@@ -42,6 +42,14 @@ modes_test_() ->
      || Agent <- shikisha_driver:agents()
     ].
 
+%% Only `claude` goes back to the mode it reported: any other agent is asked
+%% for the mode the operator picked. A new driver needs a clause here.
+follows_test_() ->
+    [
+        ?_assertEqual(Module =:= shikisha_claude, Module:follows())
+     || Module <- shikisha_driver:modules()
+    ].
+
 %% A request for permission becomes an event and nothing is written back: no
 %% driver answers one by itself. A new driver needs a clause in `asking/1`.
 never_grants_test_() ->

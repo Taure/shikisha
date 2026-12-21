@@ -11,7 +11,17 @@
 %% are held until the message is whole.
 
 -export([
-    modes/1, args/1, stderr/0, open/1, decode/2, user/2, allow/2, deny/3, interrupt/1, mode/2
+    modes/1,
+    follows/0,
+    args/1,
+    stderr/0,
+    open/1,
+    decode/2,
+    user/2,
+    allow/2,
+    deny/3,
+    interrupt/1,
+    mode/2
 ]).
 -export([code_change/1]).
 
@@ -55,6 +65,12 @@ modes(vibe) ->
     ?ASKING;
 modes(_Agent) ->
     [].
+
+%% An agent opens in a mode of its own and may move to another by itself.
+%% Neither is a pick of the operator.
+-spec follows() -> false.
+follows() ->
+    false.
 
 -spec args(shikisha_driver:start()) -> [string()].
 args(#{args := Args}) ->
@@ -135,6 +151,10 @@ closed(Key, #{asked := Asked} = State) ->
 %% The turn is cancelled first, then every request it still waits on, which
 %% the protocol leaves to the client. They are open no longer.
 -spec interrupt(state()) -> step().
+%% No turn at work: the prompts that wait, for a session or for the mode
+%% that was asked for, are what there is to stop.
+interrupt(#{busy := false, queued := [_ | _]} = State) ->
+    {[stopped(~"cancelled", State)], [], State#{queued := []}};
 interrupt(#{session := Session, asked := Asked} = State) when is_binary(Session) ->
     Cancel = line(#{
         jsonrpc => ~"2.0", method => ~"session/cancel", params => #{sessionId => Session}
@@ -142,9 +162,6 @@ interrupt(#{session := Session, asked := Asked} = State) when is_binary(Session)
     Closed = [{cancel, Key} || <<Key/binary>> <- lists:sort(maps:keys(Asked))],
     Out = [Cancel | [cancelled(Id) || {Id, _, _} <- maps:values(Asked)]],
     {Closed, Out, State#{asked := #{}}};
-%% No session yet: the prompts that wait for one are what there is to stop.
-interrupt(#{queued := [_ | _]} = State) ->
-    {[stopped(~"cancelled", State)], [], State#{queued := []}};
 interrupt(State) ->
     {[], [], State}.
 
@@ -270,9 +287,14 @@ failed({session, How}, #{~"code" := Code}, State) when
         Out,
         Called
     };
-%% The prompts that waited for the mode do not run without it.
+%% The prompts that waited do not run in a mode other than the one that was
+%% asked for, whichever of the two asks more: the operator reads why and
+%% sends them again. A turn that is at work goes on, and ends as it would.
 failed({mode, _Mode}, Error, #{busy := false, queued := [_ | _]} = State) ->
     {[stopped(unchanged(Error), State)], [], State#{queued := []}};
+failed({mode, _Mode}, Error, #{queued := [_ | _]} = State) ->
+    Dropped = <<(unchanged(Error))/binary, ", the prompts that waited are dropped">>,
+    {[{noise, Dropped}], [], State#{queued := []}};
 failed({mode, _Mode}, Error, State) ->
     {[{noise, unchanged(Error)}], [], State};
 failed(_Opening, Error, State) ->
@@ -426,7 +448,7 @@ update(
 %% A call is logged once, when the agent says what it runs: with the call
 %% itself, or in an update when it first named the call alone. One that
 %% starts or ends unsaid is logged then, if anything is known of it. What a
-%% call gave back is logged when it ends, in its first line.
+%% call gave back is logged when it ends, in its first line, under the call.
 update(Kind, #{~"toolCallId" := Tool} = Update, State) when
     is_binary(Tool), (Kind =:= ~"tool_call" orelse Kind =:= ~"tool_call_update")
 ->
@@ -437,13 +459,7 @@ update(Kind, #{~"toolCallId" := Tool} = Update, State) when
             (map_size(input(Known)) > 0 orelse
                 (Status =/= ~"pending" andalso map_size(Known) > 0)),
     Call = [shikisha_proto:called(tool(Known), input(Known)) || Tell],
-    Outcome =
-        case {Status, printed(Update)} of
-            {~"failed", Why} -> [[{[red], <<"  ⎿ error: "/utf8, Why/binary>>}]];
-            {~"completed", ~""} -> [];
-            {~"completed", What} -> [[{[dim], <<"  ⎿ "/utf8, What/binary>>}]];
-            {_, _} -> []
-        end,
+    Outcome = outcome(Status, Tell orelse is_map_key(told, Known), Update),
     Left =
         case Status =:= ~"completed" orelse Status =:= ~"failed" of
             true -> maps:remove(Tool, Tools);
@@ -504,25 +520,22 @@ known(Tool, Update, #{tools := Tools} = State) ->
         end,
     {Known, State#{tools := Room#{Tool => Known}}}.
 
-%% Some agents put what a call runs into its title too. The log says it
-%% once: the title is cut where the summary of the call begins.
+%% Some agents end the title of a call with what it runs. The log says that
+%% once: a title that ends with the summary of the call is cut there, and
+%% one that is nothing else gives way to the kind of the call.
 -spec tool(map()) -> binary().
 tool(Known) ->
     Title = titled(Known),
-    case shikisha_proto:summary(input(Known)) of
-        ~"" ->
-            Title;
-        Summary ->
-            case binary:match(Title, Summary) of
-                {Start, _} when Start > 0 -> before(binary:part(Title, 0, Start), Title);
-                _ -> Title
-            end
-    end.
-
-before(Head, Title) ->
-    case string:trim(Head, trailing, ": ") of
-        Short when is_binary(Short), Short =/= ~"" -> Short;
-        _ -> Title
+    Summary = shikisha_proto:summary(input(Known)),
+    Cut = byte_size(Title) - byte_size(Summary),
+    case Title of
+        <<Head:Cut/binary, Summary/binary>> when Summary =/= ~"" ->
+            case string:trim(Head, trailing, ": ") of
+                Short when is_binary(Short), Short =/= ~"" -> Short;
+                _ -> titled(maps:remove(~"title", Known))
+            end;
+        _ ->
+            Title
     end.
 
 titled(#{~"title" := Title}) when is_binary(Title), Title =/= ~"" -> shikisha_proto:brief(Title);
@@ -531,6 +544,18 @@ titled(#{}) -> ~"tool".
 
 input(#{~"rawInput" := #{} = Input}) -> Input;
 input(#{}) -> #{}.
+
+%% What an update holds is read only when the call has ended: an agent sends
+%% many of them for one call.
+outcome(~"failed", _Told, Update) ->
+    [[{[red], <<"  ⎿ error: "/utf8, (printed(Update))/binary>>}]];
+outcome(~"completed", true, Update) ->
+    case printed(Update) of
+        ~"" -> [];
+        What -> [[{[dim], <<"  ⎿ "/utf8, What/binary>>}]]
+    end;
+outcome(_Status, _Told, _Update) ->
+    [].
 
 printed(#{~"content" := Content}) when is_list(Content) ->
     Said = [Words || Item <- Content, Words <- [words(Item)], Words =/= ~""],

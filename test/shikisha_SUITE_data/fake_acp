@@ -60,7 +60,7 @@ handle(#{
 }) when is_binary(Cwd) ->
     case can("--locked") of
         true -> refuse(Id, -32000, ~"Authentication required");
-        false -> reply(Id, #{sessionId => session(), modes => modes(~"ask")})
+        false -> reply(Id, #{sessionId => session(), modes => modes(~"accept-edits")})
     end;
 handle(#{
     ~"method" := ~"session/resume",
@@ -69,7 +69,7 @@ handle(#{
 }) ->
     case {can("--resume"), Session} of
         {true, ~"gone"} -> refuse(Id, -32002, ~"Resource not found");
-        {true, _} -> opened(Id, #{modes => modes(~"ask")});
+        {true, _} -> opened(Id, #{modes => modes(~"accept-edits")});
         {false, _} -> refuse(Id, -32601, ~"Method not found")
     end;
 handle(#{
@@ -210,6 +210,11 @@ prompt(~"fail") ->
         content => [#{type => content, content => text(~"exit 1\nmore")}]
     }),
     done(end_turn);
+prompt(~"loosen") ->
+    put(mode, ~"accept-edits"),
+    update(#{sessionUpdate => current_mode_update, currentModeId => ~"accept-edits"}),
+    say(~"loosened"),
+    done(end_turn);
 prompt(~"plan") ->
     update(#{sessionUpdate => current_mode_update, currentModeId => ~"plan"}),
     say(~"planning"),
@@ -266,7 +271,7 @@ prompt(~"rich") ->
     update(#{sessionUpdate => usage_update, cost => #{amount => 9.0e8, currency => ~"USD"}}),
     done(end_turn);
 prompt(~"mode") ->
-    say(iolist_to_binary([~"in mode ", get_or(mode, ~"ask")])),
+    say(iolist_to_binary([~"in mode ", get_or(mode, ~"accept-edits")])),
     done(end_turn);
 prompt(~"refuse") ->
     done(refusal);

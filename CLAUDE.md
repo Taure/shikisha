@@ -118,8 +118,12 @@ console is a client that attaches over a unix socket and can detach.
   those that are known to ask: for `vibe` the one it starts in and `ask`,
   for `opencode` none until it has been run. A mode outside that list is
   never written, and a prompt waits for the answer to `session/set_mode`: it
-  does not run in a mode that asks less. Keep `mode_test`,
-  `mode_at_start_test`, `acp_mode` and `acp_mode_refused` passing. A request is
+  does not run in a mode that asks less. The mode such a session asks for
+  after a restart is the one the operator picked, never one the agent opened
+  in or moved itself to: only a driver whose `follows/0` is true goes back
+  to the reported mode, and that is `claude` alone. Keep `mode_test`,
+  `mode_at_start_test`, `follows_test_`, `acp_mode`, `acp_mode_kept` and
+  `acp_mode_refused` passing. A request is
   allowed with the agent's `allow_once` option only. Its `allow_always` is
   never written, and a request without `allow_once` is refused in `decode/2`.
   Keep `unanswerable_test_`, `permission_test` and `acp_refusals` passing.

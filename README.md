@@ -173,7 +173,8 @@ What is different for such an agent:
   `accept-edits`, which it starts in and which approves edits of files
   without asking, and `ask`, with `tab` at the prompt of a new session or `m`
   on a running one. Vibe's `smart-approve` and `auto-approve` are never set
-  from shikisha. Even in `ask`, Vibe runs commands it holds to be harmless,
+  from shikisha. The mode you picked is asked for again each time the agent
+  is started anew, also when it had moved itself to another. Even in `ask`, Vibe runs commands it holds to be harmless,
   such as `ls`, without asking. For OpenCode no mode is set yet.
 - A permission request is allowed for the one call it names. The agent's own
   "always allow" is never picked, and a request that offers nothing else is

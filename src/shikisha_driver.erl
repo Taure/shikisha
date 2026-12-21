@@ -34,6 +34,10 @@
 %% session starts in first. A mode that answers permission requests by
 %% itself has no place in this list.
 -callback modes(agent()) -> [binary()].
+%% Whether the mode a session asks for after a restart is the one the CLI
+%% reported last. Where it is not, it is the one the operator picked, whatever
+%% mode the CLI opened in or moved itself to.
+-callback follows() -> boolean().
 %% The arguments after the configured command. With a `session_id` they
 %% resume that session.
 -callback args(start()) -> [string()].

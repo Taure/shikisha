@@ -215,9 +215,11 @@ brief(Text) ->
         [First, _More] -> iolist_to_binary([string:slice(First, 0, ?SUMMARY_MAX), ~"…"])
     end.
 
+%% Only the start of the text is walked, however long it is.
 short(Text) ->
-    case string:length(Text) > ?SUMMARY_MAX of
-        true -> iolist_to_binary([string:slice(Text, 0, ?SUMMARY_MAX), ~"…"]);
+    Head = iolist_to_binary([string:slice(Text, 0, ?SUMMARY_MAX)]),
+    case byte_size(Head) < byte_size(Text) of
+        true -> <<Head/binary, "…"/utf8>>;
         false -> Text
     end.
 

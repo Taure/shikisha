@@ -42,6 +42,7 @@
     acp_locked/1,
     acp_modes/1,
     acp_mode/1,
+    acp_mode_kept/1,
     acp_mode_refused/1,
     acp_late/1,
     acp_cost/1,
@@ -94,6 +95,7 @@ all() ->
         acp_locked,
         acp_modes,
         acp_mode,
+        acp_mode_kept,
         acp_mode_refused,
         acp_late,
         acp_cost,
@@ -438,7 +440,12 @@ driven_interrupt(_Config) ->
 %% other: a handshake nobody sees, then prompts and turns.
 acp_echo(_Config) ->
     {ok, Id} = shikisha:start_session(#{agent => opencode, prompt => ~"hi"}),
-    #{agent := opencode, session_id := <<"acp-", _/binary>>, model := ~"fake-acp", mode := ~"ask"} =
+    #{
+        agent := opencode,
+        session_id := <<"acp-", _/binary>>,
+        model := ~"fake-acp",
+        mode := ~"accept-edits"
+    } =
         First = state(Id, idle),
     ?assertMatch(#{turns := 1, cost := 0.01, title := ~"hi"}, First),
     ?assertEqual([~"> hi", ~"echo: hi", ~"✓ done"], log(Id)),
@@ -607,34 +614,48 @@ acp_modes(_Config) ->
 acp_mode(_Config) ->
     ?assertEqual({error, invalid_mode}, start(#{agent => vibe, mode => ~"auto-approve"})),
     ?assertEqual({error, invalid_mode}, start(#{agent => vibe, mode => ~"plan"})),
-    {ok, Id} = shikisha:start_session(#{
-        agent => vibe, mode => ~"accept-edits", prompt => ~"mode"
-    }),
-    #{mode := ~"accept-edits"} = state(Id, idle),
-    ?assert(lists:member(~"in mode accept-edits", log(Id))),
-    ok = shikisha:mode(Id, ~"ask"),
-    until(fun() -> maps:get(mode, info(Id)) =:= ~"ask" end),
-    ?assertEqual({error, invalid_mode}, shikisha:mode(Id, ~"auto-approve")),
+    {ok, Id} = shikisha:start_session(#{agent => vibe, mode => ~"ask", prompt => ~"mode"}),
+    #{mode := ~"ask"} = state(Id, idle),
+    ?assert(lists:member(~"in mode ask", log(Id))),
     ok = shikisha:mode(Id, ~"accept-edits"),
     until(fun() -> maps:get(mode, info(Id)) =:= ~"accept-edits" end),
+    ?assertEqual({error, invalid_mode}, shikisha:mode(Id, ~"auto-approve")),
+    ok = shikisha:mode(Id, ~"ask"),
+    until(fun() -> maps:get(mode, info(Id)) =:= ~"ask" end),
+    %% The agent comes back in the mode it starts in, and is told again.
     ok = shikisha:send(Id, ~"crash"),
     until(fun() -> maps:get(restarts, info(Id)) =:= 1 end),
     ok = shikisha:send(Id, ~"mode"),
-    until(fun() ->
-        length([Line || Line <- log(Id), Line =:= ~"in mode accept-edits"]) =:= 2
-    end),
-    #{mode := ~"accept-edits"} = state(Id, idle).
+    until(fun() -> length([Line || Line <- log(Id), Line =:= ~"in mode ask"]) =:= 2 end),
+    ?assertNot(lists:member(~"in mode accept-edits", log(Id))),
+    #{mode := ~"ask"} = state(Id, idle).
 
-%% An agent that does not take the mode gets no prompt in the one it has.
+%% An agent that moves itself to a mode that asks for less is shown in it,
+%% and is told the mode the operator picked when it is started anew.
+acp_mode_kept(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => vibe, mode => ~"ask", prompt => ~"loosen"}),
+    #{mode := ~"accept-edits"} = state(Id, idle),
+    {ok, Pid} = shikisha_fleet:pid(Id),
+    ?assertMatch({idle, #{wanted := ~"ask"}}, sys:get_state(Pid)),
+    ok = shikisha:send(Id, ~"crash"),
+    until(fun() -> maps:get(restarts, info(Id)) =:= 1 end),
+    ok = shikisha:send(Id, ~"mode"),
+    until(fun() -> lists:member(~"in mode ask", log(Id)) end),
+    #{mode := ~"ask"} = state(Id, idle).
+
+%% An agent that does not take the mode gets no prompt in the one it has,
+%% and what the operator picked is still what the session asks for.
 acp_mode_refused(Config) ->
     Acp = filename:join(config(data_dir, Config), "fake_acp"),
     with(vibe_cmd, ["escript", Acp, "--fixed"], fun() ->
-        {ok, Id} = shikisha:start_session(#{agent => vibe, mode => ~"accept-edits", prompt => ~"hi"}),
-        #{turns := 0, mode := ~"ask"} = state(Id, idle),
+        {ok, Id} = shikisha:start_session(#{agent => vibe, mode => ~"ask", prompt => ~"hi"}),
+        #{turns := 0, mode := ~"accept-edits"} = state(Id, idle),
         ?assertEqual(
             ~"✗ the agent did not change its mode: Invalid params", lists:last(log(Id))
         ),
-        ?assertNot(said(Id, ~"echo: hi"))
+        ?assertNot(said(Id, ~"echo: hi")),
+        {ok, Pid} = shikisha_fleet:pid(Id),
+        ?assertMatch({idle, #{wanted := ~"ask"}}, sys:get_state(Pid))
     end).
 
 %% A prompt that comes while the agent takes its session up again waits

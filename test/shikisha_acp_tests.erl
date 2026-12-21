@@ -105,6 +105,30 @@ mode_test() ->
      || Mode <- [~"auto-approve", ~"smart-approve", ~"plan", ~""]
     ].
 
+%% An interrupt stops the prompt that waits for the mode. It does not run
+%% when the answer comes after all.
+mode_interrupt_test() ->
+    {_, Asked} = shikisha_acp:mode(~"ask", ready()),
+    {[], Waiting} = shikisha_acp:user(~"go", Asked),
+    {[{result, Result}], [], Stopped} = shikisha_acp:interrupt(Waiting),
+    ?assertMatch(#{ok := false, turns := 0, queued := 0, reason := ~"cancelled"}, Result),
+    ?assertMatch({[{mode, ~"ask"}], [], _}, feed(reply(3, #{}), Stopped)).
+
+%% A mode refused while a turn is at work: the turn goes on, and the prompt
+%% that waited behind it does not run in the mode that was refused.
+mode_refused_busy_test() ->
+    {_, Asked} = shikisha_acp:mode(~"ask", busy()),
+    {[], Queued} = shikisha_acp:user(~"next", Asked),
+    {[{noise, Why}], [], Refused} = feed(failure(4, -32602, ~"Invalid params"), Queued),
+    ?assertEqual(
+        ~"the agent did not change its mode: Invalid params, the prompts that waited are dropped",
+        Why
+    ),
+    ?assertMatch(
+        {[{result, #{ok := true, queued := 0}}], [], _},
+        feed(reply(3, #{stopReason => ~"end_turn"}), Refused)
+    ).
+
 %% The mode an operator picked is asked for when the session opens in
 %% another one, before the first prompt, and not when it opens in that one.
 mode_at_start_test() ->
@@ -187,9 +211,12 @@ updates_test() ->
     %% A call that fails before it was logged is named with its error.
     {[{log, [Named, [{[red], _}]]}], [], _} = feed(update(Failed#{title => ~"bash"}), State),
     ?assertEqual(shikisha_proto:called(~"bash", #{}), Named),
-    %% Of one that ends and was never told of, there is nothing to say.
+    %% Of one that ends and was never told of, there is nothing to say, not
+    %% even what it gave back.
     Ended = #{sessionUpdate => tool_call_update, toolCallId => ~"t9", status => completed},
-    ?assertEqual({[], [], State}, feed(update(Ended), State)).
+    ?assertEqual({[], [], State}, feed(update(Ended), State)),
+    Gave = Ended#{content => [#{type => content, content => text(~"out")}]},
+    ?assertEqual({[], [], State}, feed(update(Gave), State)).
 
 %% What a call runs may come after the call was named. It is logged once,
 %% when that is known, and a null leaves what was said as it was.
@@ -256,25 +283,32 @@ title_test() ->
         sessionUpdate => tool_call,
         toolCallId => ~"t1",
         title => ~"bash: echo hi > hello.txt",
+        kind => ~"execute",
         rawInput => #{command => ~"echo hi > hello.txt"}
     },
     {[{log, [Line]}], [], Called} = feed(update(Call), busy()),
     ?assertEqual(shikisha_proto:called(~"bash", #{~"command" => ~"echo hi > hello.txt"}), Line),
     {[{permission, Request, _}], [], _} = feed(ask(9, #{toolCallId => ~"t1"}, options()), Called),
     ?assertMatch(#{tool := ~"bash", summary := ~"echo hi > hello.txt"}, Request),
-    Named = fun(Title) ->
-        {[{log, [Said]}], [], _} = feed(update(Call#{title := Title}), busy()),
-        Said
+    Named = fun(Title, Input) ->
+        {[{log, [[_, {[bold], Tool}, _]]}], [], _} = feed(
+            update(Call#{title := Title, rawInput := Input}), busy()
+        ),
+        Tool
     end,
+    Echo = #{command => ~"echo hi"},
+    ?assertEqual(~"Run a command", Named(~"Run a command", Echo)),
+    %% Only where the title ends with it: the same letters earlier in the
+    %% title are part of the name.
+    ?assertEqual(~"grep", Named(~"grep: re", #{pattern => ~"re"})),
+    ?assertEqual(~"bash", Named(~"bash: sh", #{command => ~"sh"})),
+    ?assertEqual(~"bash -c 'echo hi'", Named(~"bash -c 'echo hi'", Echo)),
     ?assertEqual(
-        shikisha_proto:called(~"Run a command", #{~"command" => ~"echo hi > hello.txt"}),
-        Named(~"Run a command")
+        ~"Read a.erl (lines 1-20)", Named(~"Read a.erl (lines 1-20)", #{filePath => ~"a.erl"})
     ),
-    %% A title that is only what the call runs stays.
-    ?assertEqual(
-        shikisha_proto:called(~"echo hi > hello.txt", #{~"command" => ~"echo hi > hello.txt"}),
-        Named(~"echo hi > hello.txt")
-    ).
+    %% A title that is only what the call runs gives way to the kind.
+    ?assertEqual(~"execute", Named(~"echo hi", Echo#{})),
+    ?assertEqual(~"hi", Named(~"hi", #{command => ~"echo hi"})).
 
 %% A message with an id of its own is not part of the one before it.
 messages_test() ->
@@ -546,6 +580,11 @@ reuse_test() ->
         ask(7, #{toolCallId => ~"b", title => ~"rm"}, options()), Again
     ),
     ?assertNotEqual(First, Second),
+    %% The name is never the agent's id, whatever that is.
+    {[{permission, #{id := Third}, _}], [], _} = feed(
+        ask(~"r7", #{toolCallId => ~"c"}, options()), Again
+    ),
+    ?assertNotEqual(~"r7", Third),
     ?assertEqual({[], Other}, shikisha_acp:allow(Read, Other)),
     ?assertEqual({[], Other}, shikisha_acp:deny(Read, ~"", Other)).
 

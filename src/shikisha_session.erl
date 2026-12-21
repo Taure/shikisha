@@ -334,8 +334,10 @@ total(Spent, Cost) ->
     end.
 
 %% The mode shown is the one the CLI reports, which also changes without the
-%% operator, for instance when a plan is accepted. A restart of `claude` goes
-%% back to the reported mode when it is one an operator may pick.
+%% operator, for instance when a plan is accepted. A restart goes back to the
+%% reported mode only for a driver that follows it and when it is one an
+%% operator may pick. For any other driver it goes back to what the operator
+%% picked: an agent does not loosen its own mode for good.
 moded(Mode, #{mode := Mode} = Data) ->
     Data;
 moded(~"", Data) ->
@@ -346,7 +348,7 @@ moded(Mode, Data) ->
     note([{[yellow], <<"· mode "/utf8, Mode/binary>>}], followed(Data#{mode := Mode})).
 
 followed(#{mode := Mode, driver := Driver, agent := Agent} = Data) ->
-    case lists:member(Mode, Driver:modes(Agent)) of
+    case Driver:follows() andalso lists:member(Mode, Driver:modes(Agent)) of
         true -> Data#{wanted := Mode};
         false -> Data
     end.
