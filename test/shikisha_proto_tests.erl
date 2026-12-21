@@ -129,6 +129,8 @@ brief_test_() ->
         ?_assertEqual(Fits, shikisha_proto:brief(Fits)),
         ?_assertEqual(<<Fits/binary, "…"/utf8>>, shikisha_proto:brief(<<Fits/binary, "x">>)),
         ?_assertEqual(~"a…", shikisha_proto:brief(~"a\nb")),
+        ?_assertEqual(~"a", shikisha_proto:brief(~"a\n")),
+        ?_assertEqual(~"a", shikisha_proto:brief(~"a\r\n")),
         ?_assertEqual(~"", shikisha_proto:brief(~""))
     ].
 

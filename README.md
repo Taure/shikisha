@@ -161,8 +161,9 @@ new session asks for its directory:
 
 The last two speak the [Agent Client Protocol](https://agentclientprotocol.com).
 Mistral Vibe has been run for real: turns, permission requests, an interrupt,
-a resume and a daemon restart. OpenCode has so far only met a stand-in that
-speaks the protocol as its documentation describes. Install the agent and
+a resume and a daemon restart. OpenCode 1.19 has been run for real: turns,
+tool calls, a resume and a daemon restart. It asks for no permission by
+default; set `permission` in its own config to have it ask. Install the agent and
 sign in to it yourself; shikisha starts what is on the PATH and tells you
 what the agent answers when it opens no session.
 

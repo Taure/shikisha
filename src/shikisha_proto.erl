@@ -1,7 +1,7 @@
 -module(shikisha_proto).
 
 -export([decode/1, valid/1, modes/0, user/1, allow/1, deny/2, interrupt/1, mode/2, full/1]).
--export([asked/3, called/2, summary/1, noise/1, brief/1, cost/1]).
+-export([asked/3, called/2, says/1, summary/1, noise/1, brief/1, cost/1]).
 
 -type permission() :: #{
     id := binary(),
@@ -207,13 +207,24 @@ text(Parts) when is_list(Parts) ->
 text(_) ->
     ~"".
 
-%% The first line of a text, cut where it gets long.
+%% The first line of a text, cut where it gets long. A line end that ends
+%% the text is no more to come.
 -spec brief(binary()) -> binary().
 brief(Text) ->
     case binary:split(Text, ~"\n") of
         [Only] -> short(Only);
+        [First, <<>>] -> short(unreturned(First));
         [First, _More] -> <<(cut(slice(First), 4 * ?SUMMARY_MAX))/binary, "…"/utf8>>
     end.
+
+unreturned(Line) ->
+    case byte_size(Line) of
+        Size when Size > 0 -> unreturned(Line, binary:part(Line, Size - 1, 1));
+        _ -> Line
+    end.
+
+unreturned(Line, ~"\r") -> binary:part(Line, 0, byte_size(Line) - 1);
+unreturned(Line, _Last) -> Line.
 
 %% A line is cut at ?SUMMARY_MAX characters, and at four times as many bytes:
 %% one character can be built of thousands of code points.
@@ -237,6 +248,11 @@ cut(Text, Max) ->
         {error, Valid, _} -> binary:copy(Valid);
         Valid -> binary:copy(Valid)
     end.
+
+%% Whether an input has a field the summary of a call is made of.
+-spec says(map()) -> boolean().
+says(Input) ->
+    lists:any(fun(Key) -> is_binary(maps:get(Key, Input, undefined)) end, ?SUMMARY_KEYS).
 
 %% What a call does, in the few words of a line of the log.
 -spec summary(term()) -> binary().
