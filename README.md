@@ -55,7 +55,7 @@ _build/default/bin/shikisha
 
 | Key | Action |
 | --- | --- |
-| `n` | new session: directory, then an optional first prompt |
+| `n` | new session: directory, then an optional first prompt; `tab` at the directory picks the agent |
 | `i` or `enter` | send a message to the selected session |
 | `a` / `d` | allow or deny the oldest permission request |
 | `D` | deny and tell the session why |
@@ -148,6 +148,57 @@ to switch. The list shows what the CLI reports, so it also follows a change
 the session makes itself, such as leaving plan mode. shikisha never sets
 `bypassPermissions` or `dontAsk`, from the console or over the socket.
 
+## Other agents
+
+A session runs `claude` unless you pick another agent. Press `tab` where a
+new session asks for its directory:
+
+| Agent | Starts | For |
+| --- | --- | --- |
+| `claude` | `claude -p` | Claude Code |
+| `opencode` | `opencode acp` | [OpenCode](https://opencode.ai/docs/acp/), which is what Berget Code runs on |
+| `vibe` | `vibe-acp` | [Mistral Vibe](https://github.com/mistralai/mistral-vibe) |
+
+The last two speak the [Agent Client Protocol](https://agentclientprotocol.com).
+Mistral Vibe has been run for real: turns, permission requests, an interrupt,
+a resume and a daemon restart. OpenCode 1.19 has been run for real: turns,
+tool calls, a resume and a daemon restart. It asks for no permission by
+default; set `permission` in its own config to have it ask. Install the agent and
+sign in to it yourself; shikisha starts what is on the PATH and tells you
+what the agent answers when it opens no session.
+
+What is different for such an agent:
+
+- Its modes are its own, and some of them approve things by themselves. The
+  list shows the mode the agent reports. For Vibe you can pick between
+  `accept-edits`, which it starts in and which approves edits of files
+  without asking, and `ask`, with `tab` at the prompt of a new session or `m`
+  on a running one. Vibe's `smart-approve` and `auto-approve` are never set
+  from shikisha. The mode you picked is asked for again each time the agent
+  is started anew, also when it had moved itself to another. Even in `ask`, Vibe runs commands it holds to be harmless,
+  such as `ls`, without asking. For OpenCode no mode is set yet.
+- A permission request is allowed for the one call it names. The agent's own
+  "always allow" is never picked, and a request that offers nothing else is
+  refused for you, with a line in the log.
+- A request is named by shikisha, not by the id the agent gave it. The agent
+  may use its id again for another call, and an answer must reach the request
+  you read and no other.
+- A denial carries no reason: the protocol has no place for one.
+- The agent may ask to read your files or run a terminal through shikisha.
+  It is told no; it has its own tools for that.
+- What the agent writes to stderr is dropped. Start the agent by hand to
+  read it.
+- When a tool call ends, the first line of what it gave back is logged.
+- The cost is what the agent reports, when it reports one in dollars. Vibe
+  reports tokens and no cost, so its sessions show `$0.00`. An
+  agent that keeps the total of a conversation it took up again may have what
+  that cost before counted a second time, unless it says the total before
+  your first prompt.
+- When the agent no longer has a conversation it is asked to take up again, a
+  new one starts and the log says so. When it fails for another reason, such
+  as a sign-in that ran out, the session keeps the conversation and asks for
+  it again at your next prompt.
+
 ## From the shell
 
 `ls`, `show`, `send`, `allow` and `deny` talk to a daemon that is already
@@ -155,8 +206,8 @@ running and never start one.
 
 ```sh
 $ shikisha ls
-1	awaiting_permission	default	3	0.12	/home/me/app	toolu_01ab	Bash rebar3 ct	fix the flaky test
-2	idle	plan	1	0.02	/home/me/lib	-	-	plan the release
+1	awaiting_permission	default	3	0.12	/home/me/app	toolu_01ab	Bash rebar3 ct	fix the flaky test	claude
+2	idle	plan	1	0.02	/home/me/lib	-	-	plan the release	claude
 $ shikisha show 1
 toolu_01ab	Bash
 command: rebar3 ct
@@ -167,8 +218,8 @@ $ shikisha send 2 go ahead with the plan
 
 A line of `ls` is the id, the state, the permission mode, the turns, the cost
 in dollars, the directory, the id of the request the session waits on, what
-that request asks and the title, with a tab between them and `-` for a field
-that is empty.
+that request asks, the title and the agent, with a tab between them and `-`
+for a field that is empty.
 
 - What `ls` prints of a request is a summary for a person: the tool and the
   first line of its command or path, cut at 200 characters. It is not the
@@ -279,7 +330,9 @@ shikisha: loaded shikisha_fleet shikisha_session from /home/me/shikisha/_build/d
   trailing `…` means there is more that is not shown.
 - If `claude` dies with a non-zero status the session starts it again with
   `--resume`, up to three times in a row, and keeps its log and its
-  permission mode. After a fourth failure, or when `claude` exits by itself,
+  permission mode. Another agent is started again the same way and asked to
+  take its session up; one that cannot starts a new conversation, and the
+  log says so. After a fourth failure, or when `claude` exits by itself,
   the session is `exited` and is not resumed again.
 - Closing a session closes the port and sends SIGTERM, so `claude` stops the
   commands it started.
@@ -294,12 +347,15 @@ machine.
 ```erlang
 {shikisha, [
     {claude_cmd, ["claude"]},
+    {opencode_cmd, ["opencode", "acp"]},
+    {vibe_cmd, ["vibe-acp"]},
     {max_sessions, 4},
     {min_free_mb, 1500}
 ]}
 ```
 
-`SHIKISHA_CLAUDE` overrides `claude_cmd` for the daemon.
+`SHIKISHA_CLAUDE`, `SHIKISHA_OPENCODE` and `SHIKISHA_VIBE` override the three
+commands for the daemon.
 
 ## Privacy
 

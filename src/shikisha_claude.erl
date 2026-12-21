@@ -5,7 +5,17 @@
 %% itself is `shikisha_proto`.
 
 -export([
-    modes/0, args/1, stderr/0, open/1, decode/2, user/2, allow/2, deny/3, interrupt/1, mode/2
+    modes/1,
+    follows/0,
+    args/1,
+    stderr/0,
+    open/1,
+    decode/2,
+    user/2,
+    allow/2,
+    deny/3,
+    interrupt/1,
+    mode/2
 ]).
 -export([code_change/1]).
 
@@ -20,9 +30,15 @@
     "stdio"
 ]).
 
--spec modes() -> [binary()].
-modes() ->
+-spec modes(shikisha_driver:agent()) -> [binary()].
+modes(_Agent) ->
     shikisha_proto:modes().
+
+%% `claude` is started in the mode asked for and changes it for a reason the
+%% operator saw, such as a plan they accepted.
+-spec follows() -> true.
+follows() ->
+    true.
 
 -spec args(shikisha_driver:start()) -> [string()].
 args(#{session_id := Session, args := Args} = Start) when is_binary(Session) ->

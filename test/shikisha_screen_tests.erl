@@ -377,6 +377,67 @@ start_test() ->
         #{mode := {input, {prompt, ~"/work", ~"acceptEdits"}, ~"go"}}, type([tab, tab, tab], Auto)
     ).
 
+%% Tab picks the agent where the directory is asked for. An agent with no
+%% modes to pick from is started without one, and the next session starts
+%% from `claude` again.
+start_agent_test() ->
+    {Asking, []} = shikisha_screen:key({char, $n}, ui(), []),
+    ?assertMatch(#{agent := claude}, Asking),
+    Picked = type([tab], Asking),
+    ?assertMatch(#{agent := opencode, mode := {input, directory, ~""}}, Picked),
+    ?assertMatch(#{agent := vibe}, type([tab], Picked)),
+    ?assertMatch(#{agent := claude}, type([tab, tab], Picked)),
+    Prompted = type([enter, {char, $g}, {char, $o}], Picked),
+    ?assertEqual(Prompted, type([tab], Prompted)),
+    {Started, Actions} = shikisha_screen:key(enter, Prompted, []),
+    ?assertEqual([{start, #{cwd => ~"/work", prompt => ~"go", agent => opencode}}], Actions),
+    ?assertMatch({#{agent := claude}, []}, shikisha_screen:key({char, $n}, Started, [])),
+    %% Where the agent has modes, tab at the prompt picks from those.
+    Strict = type([tab, enter, {char, $g}, tab], Picked),
+    ?assertMatch(#{agent := vibe, mode := {input, {prompt, ~"/work", ~"ask"}, ~"g"}}, Strict),
+    ?assertMatch(
+        {_, [{start, #{agent := vibe, mode := ~"ask"}}]}, shikisha_screen:key(enter, Strict, [])
+    ),
+    ?assertMatch(
+        #{mode := {input, {prompt, ~"/work", ~"accept-edits"}, ~"g"}}, type([tab], Strict)
+    ).
+
+%% A session whose agent has named no model yet is listed by its agent.
+row_agent_test() ->
+    Row = fun(Info) ->
+        [_Header, [{_, Text}] | _] = shikisha_screen:frame(ui(), view([Info], []), {100, 24}),
+        Text
+    end,
+    Quiet = (session(1))#{model := ~"", agent => vibe},
+    ?assertNotEqual(nomatch, binary:match(Row(Quiet), ~"  vibe  ")),
+    ?assertEqual(nomatch, binary:match(Row(Quiet#{model := ~"Mistral"}), ~"  vibe  ")),
+    ?assertEqual(nomatch, binary:match(Row((session(1))#{model := ~""}), ~"claude")).
+
+%% The mode of a session is changed only where its agent has modes to pick.
+mode_agent_test() ->
+    Ui = (ui())#{selected := 1},
+    ?assertEqual(
+        {Ui, [{mode, 1, ~"acceptEdits"}]}, shikisha_screen:key({char, $m}, Ui, [session(1)])
+    ),
+    Other = (session(1))#{agent => opencode, mode := ~"build"},
+    ?assertEqual({Ui, []}, shikisha_screen:key({char, $m}, Ui, [Other])),
+    %% The modes are those of the session's agent. One that the agent took by
+    %% itself and no operator may pick leads back to the one it starts in.
+    Vibe = fun(Mode) ->
+        {Ui, Actions} = shikisha_screen:key({char, $m}, Ui, [Other#{agent := vibe, mode := Mode}]),
+        Actions
+    end,
+    ?assertEqual([{mode, 1, ~"ask"}], Vibe(~"accept-edits")),
+    ?assertEqual([{mode, 1, ~"ask"}], Vibe(~"")),
+    ?assertEqual([{mode, 1, ~"accept-edits"}], Vibe(~"ask")),
+    ?assertEqual([{mode, 1, ~"accept-edits"}], Vibe(~"auto-approve")),
+    ?assertEqual({Ui, []}, shikisha_screen:key({char, $m}, Ui, [stranger(Other)])).
+
+%% No spec, so that a session of an agent this build does not know can be
+%% handed to the screen, as an older console would be by a newer daemon.
+stranger(Info) ->
+    Info#{agent => nobody}.
+
 directory_test() ->
     ?assertEqual(~"/home/me", directory(~"~")),
     ?assertEqual(~"/home/me/src/app", directory(~"~/src/app")),
@@ -575,8 +636,12 @@ frame_footer_test() ->
         [{[bold], ~" message> hi▏"}], Footer(Ui#{mode := {input, message, ~"hi"}}, [Pending])
     ),
     ?assertEqual(
-        [{[bold], ~" directory (enter for here)> ▏"}],
+        [{[bold], ~" directory (enter for here, tab agent: c"}],
         Footer(Ui#{mode := {input, directory, ~""}}, [])
+    ),
+    ?assertEqual(
+        [{[bold], ~" prompt for opencode (enter for none)> ▏"}],
+        Footer(Ui#{mode := {input, {prompt, ~"/work", ~""}, ~""}, agent := opencode}, [])
     ),
     ?assertEqual(
         [{[bold], ~" prompt (enter for none, tab picks a mod"}],

@@ -6,6 +6,7 @@
 entry() ->
     #{
         id => 3,
+        agent => claude,
         cwd => ~"/home/kumiba/project",
         session_id => ~"0b1c2d3e-aaaa-bbbb-cccc-1234567890ab",
         model => ~"claude-opus-4-5[1m]",
@@ -66,6 +67,49 @@ modes_test_() ->
          || Mode <- shikisha_proto:modes()
         ].
 
+%% The agent of a session is a name in the file until it is matched. A file
+%% from before there were other agents names none, and an agent with no
+%% modes to pick from gets none from the file either.
+agents_test_() ->
+    Other = (entry())#{agent := opencode, session_id := ~"ses_1:a/b", mode := ~""},
+    [
+        ?_assertEqual([Other], decode([Other])),
+        ?_assertEqual([entry()], decode([maps:remove(agent, entry())])),
+        ?_assertEqual([], decode([(entry())#{agent := ~"nobody"}])),
+        ?_assertEqual([], decode([(entry())#{agent := 7}])),
+        ?_assertEqual([], decode([(entry())#{agent := null}])),
+        ?_assertEqual([Other], decode([Other#{mode := ~"plan"}])),
+        ?_assertEqual([Other], decode([Other#{mode := ~"auto-approve"}])),
+        ?_assertEqual(
+            [Other#{agent := vibe, mode := ~"ask"}],
+            decode([Other#{agent := vibe, mode := ~"ask"}])
+        ),
+        ?_assertEqual(
+            [Other#{agent := vibe}], decode([Other#{agent := vibe, mode := ~"auto-approve"}])
+        ),
+        ?_assertEqual(
+            [Other#{agent := vibe}], decode([Other#{agent := vibe, mode := ~"smart-approve"}])
+        ),
+        ?_assertEqual([], decode([Other#{session_id := ~"with space"}])),
+        ?_assertEqual([], decode([Other#{session_id := binary:copy(~"x", 257)}])),
+        ?_assertEqual([], decode([Other#{session_id := <<"a", 7, "b">>}])),
+        %% What another agent takes as a string, `claude` takes as an argument.
+        ?_assertEqual([], decode([(entry())#{session_id := ~"ses_1:a/b"}]))
+    ].
+
+%% The check a driver makes of a session id before the session keeps it.
+opaque_test_() ->
+    [
+        ?_assert(shikisha_store:opaque(~"ses_1:a/b")),
+        ?_assert(shikisha_store:opaque(binary:copy(~"x", 256))),
+        ?_assertNot(shikisha_store:opaque(~"")),
+        ?_assertNot(shikisha_store:opaque(~"with space")),
+        ?_assertNot(shikisha_store:opaque(~"line\n")),
+        ?_assertNot(shikisha_store:opaque(binary:copy(~"x", 257))),
+        ?_assertNot(shikisha_store:opaque(undefined)),
+        ?_assertNot(shikisha_store:opaque(7))
+    ].
+
 bad_entries_test_() ->
     [
         ?_assertEqual([], decode([(entry())#{id := 0}])),
@@ -75,7 +119,16 @@ bad_entries_test_() ->
         ?_assertEqual([], decode([~"entry"])),
         ?_assertMatch([#{turns := 0, cost := 0}], decode([(entry())#{turns := -1, cost := ~"1"}])),
         ?_assertMatch(
-            [#{session_id := undefined, title := ~"", model := ~"", mode := ~"", turns := 0}],
+            [
+                #{
+                    agent := claude,
+                    session_id := undefined,
+                    title := ~"",
+                    model := ~"",
+                    mode := ~"",
+                    turns := 0
+                }
+            ],
             decode([maps:with([id, cwd], entry())])
         ),
         ?_assertEqual([entry()], decode([entry(), (entry())#{cwd := ~"/elsewhere"}]))

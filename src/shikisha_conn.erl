@@ -24,7 +24,7 @@
 
 -export_type([request/0]).
 
--define(VERSION, 6).
+-define(VERSION, 7).
 -define(TURN_MS, 5000).
 
 -spec start_link(gen_tcp:socket()) -> pid().
@@ -103,7 +103,7 @@ handle({log, Id}) when is_integer(Id) ->
 handle({log, Id, Since}) when is_integer(Id), is_integer(Since), Since >= 0 ->
     shikisha:styled(Id, Since);
 handle({start, Opts}) when is_map(Opts) ->
-    shikisha:start_session(maps:with([cwd, prompt, model, mode], Opts));
+    shikisha:start_session(maps:with([agent, cwd, prompt, model, mode], Opts));
 handle({send, Id, Text}) when is_integer(Id) ->
     shikisha:send(Id, Text);
 handle({allow, Id, Request}) when is_integer(Id), is_binary(Request) ->

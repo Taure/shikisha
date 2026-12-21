@@ -13,9 +13,9 @@
 %% permission by itself. That is written only in `allow/2`, which the session
 %% calls for the request an operator named.
 
--export([module/1, modules/0, agents/0]).
+-export([module/1, modules/0, agents/0, agent/1, modes/1, command/1]).
 
--type agent() :: claude.
+-type agent() :: claude | opencode | vibe.
 -type state() :: term().
 -type start() :: #{
     cwd := binary(),
@@ -30,9 +30,14 @@
 
 -export_type([agent/0, state/0, start/0, step/0]).
 
-%% The modes an operator may pick. A mode that skips every permission
-%% request has no place in this list.
--callback modes() -> [binary()].
+%% The modes an operator may pick for a session of that agent, the one a new
+%% session starts in first. A mode that answers permission requests by
+%% itself has no place in this list.
+-callback modes(agent()) -> [binary()].
+%% Whether the mode a session asks for after a restart is the one the CLI
+%% reported last. Where it is not, it is the one the operator picked, whatever
+%% mode the CLI opened in or moved itself to.
+-callback follows() -> boolean().
 %% The arguments after the configured command. With a `session_id` they
 %% resume that session.
 -callback args(start()) -> [string()].
@@ -57,12 +62,37 @@
 %% The set is closed: a name from outside is matched here, never applied.
 -spec agents() -> [agent()].
 agents() ->
-    [claude].
+    [claude, opencode, vibe].
 
 -spec module(agent()) -> module().
-module(claude) -> shikisha_claude.
+module(claude) -> shikisha_claude;
+module(opencode) -> shikisha_acp;
+module(vibe) -> shikisha_acp.
+
+%% The agent a name stands for, as a peer or the sessions file gives it.
+-spec agent(term()) -> {ok, agent()} | error.
+agent(Name) ->
+    case [Agent || Agent <- agents(), Name =:= Agent orelse Name =:= atom_to_binary(Agent)] of
+        [Agent] -> {ok, Agent};
+        [] -> error
+    end.
+
+%% The modes an operator may pick for a session of that agent, none for a
+%% name that is no agent.
+-spec modes(term()) -> [binary()].
+modes(Name) ->
+    case agent(Name) of
+        {ok, Agent} -> (module(Agent)):modes(Agent);
+        error -> []
+    end.
+
+%% What starts the agent when nothing else is configured.
+-spec command(agent()) -> [string()].
+command(claude) -> ["claude"];
+command(opencode) -> ["opencode", "acp"];
+command(vibe) -> ["vibe-acp"].
 
 %% The module of every agent, each once.
 -spec modules() -> [module()].
 modules() ->
-    [shikisha_claude].
+    [shikisha_claude, shikisha_acp].

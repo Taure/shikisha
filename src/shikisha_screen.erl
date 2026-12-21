@@ -50,6 +50,7 @@
     cwd := binary(),
     home := binary(),
     bell := boolean(),
+    agent := shikisha_driver:agent(),
     find := find() | none,
     page := {binary(), pos_integer(), [line()]} | none
 }.
@@ -144,7 +145,7 @@
 -define(KEYS, [
     {~"up down j k", ~"select a session"},
     {~"tab", ~"jump to the next session that waits on you"},
-    {~"n", ~"new session: directory, then a first prompt; tab picks its mode"},
+    {~"n", ~"new session: directory, then a first prompt; tab picks the agent, then its mode"},
     {~"i enter", ~"write a message; alt+enter adds a line"},
     {~"a  d", ~"allow or deny the oldest permission request"},
     {~"D", ~"deny and tell the session why"},
@@ -176,6 +177,7 @@ new(Cwd, Home) ->
         cwd => Cwd,
         home => Home,
         bell => true,
+        agent => claude,
         find => none,
         page => none
     }.
@@ -557,7 +559,7 @@ normal(Key, Ui, _Sessions) when Key =:= top; Key =:= {char, $g} ->
 normal(Key, Ui, _Sessions) when Key =:= bottom; Key =:= {char, $G} ->
     {Ui#{scroll := follow, move := 0}, []};
 normal({char, $n}, Ui, _Sessions) ->
-    {Ui#{mode := {input, directory, ~""}}, []};
+    {Ui#{mode := {input, directory, ~""}, agent := claude}, []};
 normal({char, $q}, Ui, _Sessions) ->
     {Ui, [quit]};
 normal(stop, Ui, _Sessions) ->
@@ -587,7 +589,12 @@ normal({char, $D}, Ui, Sessions) ->
 normal({char, $v}, Ui, Sessions) ->
     asked(Ui, Sessions, fun(Request) -> {Ui#{mode := {view, Request, 0}}, []} end);
 normal({char, $m}, #{selected := Id} = Ui, Sessions) ->
-    {Ui, [{mode, Id, next(Mode)} || #{id := Other, mode := Mode} <- Sessions, Other =:= Id]};
+    {Ui, [
+        {mode, Id, next(Mode, Modes)}
+     || #{id := Other, mode := Mode} = Info <- Sessions,
+        Other =:= Id,
+        [_ | _] = Modes <- [shikisha_driver:modes(maps:get(agent, Info, claude))]
+    ]};
 normal({char, $c}, #{selected := Id} = Ui, _Sessions) ->
     {Ui, [{interrupt, Id}]};
 normal({char, $o}, Ui, _Sessions) ->
@@ -673,8 +680,13 @@ input({paste, Pasted}, Kind, Text, Ui) when Kind =:= directory; Kind =:= search 
     {Ui#{mode := {input, Kind, <<Text/binary, Line/binary>>}}, []};
 input({paste, Pasted}, Kind, Text, Ui) ->
     {Ui#{mode := {input, Kind, <<Text/binary, Pasted/binary>>}}, []};
-input(tab, {prompt, Dir, Mode}, Text, Ui) ->
-    {Ui#{mode := {input, {prompt, Dir, next(Mode)}, Text}}, []};
+input(tab, directory, _Text, #{agent := Agent} = Ui) ->
+    {Ui#{agent := after_agent(Agent)}, []};
+input(tab, {prompt, Dir, Mode}, Text, #{agent := Agent} = Ui) ->
+    case shikisha_driver:modes(Agent) of
+        [] -> {Ui, []};
+        Modes -> {Ui#{mode := {input, {prompt, Dir, next(Mode, Modes)}, Text}}, []}
+    end;
 input(backspace, Kind, Text, Ui) ->
     Shorter = slice(Text, 0, most(0, string:length(Text) - 1)),
     {Ui#{mode := {input, Kind, Shorter}}, []};
@@ -687,9 +699,13 @@ input(_Key, _Kind, _Text, Ui) ->
 
 submit(directory, Text, Ui) ->
     {Ui#{mode := {input, {prompt, directory(Text, Ui), ~""}, ~""}}, []};
-submit({prompt, Dir, Mode}, Text, Ui) ->
+submit({prompt, Dir, Mode}, Text, #{agent := Agent} = Ui) ->
     Opts = #{cwd => Dir, prompt => Text, mode => Mode},
-    {Ui, [{start, #{Key => Value || Key := Value <- Opts, Value =/= ~""}}]};
+    Given = #{Key => Value || Key := Value <- Opts, Value =/= ~""},
+    case Agent of
+        claude -> {Ui, [{start, Given}]};
+        _ -> {Ui, [{start, Given#{agent => Agent}}]}
+    end;
 submit({reason, Request}, ~"", #{selected := Id} = Ui) when is_integer(Id) ->
     {Ui, [{deny, Id, Request}]};
 submit({reason, Request}, Text, #{selected := Id} = Ui) when is_integer(Id) ->
@@ -708,12 +724,22 @@ submit(message, ~"", Ui) ->
 submit(message, Text, #{selected := Id} = Ui) ->
     {Ui#{scroll := follow, move := 0}, [{send, Id, Text}]}.
 
-%% An unknown mode and the two an operator cannot pick lead back to the start.
-next(~"") -> ~"acceptEdits";
-next(~"default") -> ~"acceptEdits";
-next(~"acceptEdits") -> ~"auto";
-next(~"auto") -> ~"plan";
-next(_Mode) -> ~"default".
+after_agent(Agent) ->
+    case lists:dropwhile(fun(Other) -> Other =/= Agent end, shikisha_driver:agents()) of
+        [Agent, Next | _] -> Next;
+        _ -> hd(shikisha_driver:agents())
+    end.
+
+%% The mode after this one in the list of its agent. No mode is the one a
+%% session starts in, which is the first. An unknown mode and those an
+%% operator cannot pick lead back to the start.
+next(~"", [_, Second | _]) ->
+    Second;
+next(Mode, [First | _] = Modes) ->
+    case lists:dropwhile(fun(Other) -> Other =/= Mode end, Modes) of
+        [_, Next | _] -> Next;
+        _ -> First
+    end.
 
 directory(~"", #{cwd := Cwd}) -> Cwd;
 directory(~"~", #{home := Home}) -> Home;
@@ -828,7 +854,7 @@ row(#{id := Id, state := State} = Info, Selected, Now) ->
         Id,
         shikisha_width:pad(label(State), 10),
         shikisha_width:pad(mode(Mode), 6),
-        shikisha_width:pad(model(Model), 12),
+        shikisha_width:pad(model(Model, maps:get(agent, Info, claude)), 12),
         shikisha_width:pad(base(Cwd), 14),
         age(Now - Since),
         Turns,
@@ -857,8 +883,11 @@ base(Cwd) ->
         Base when is_binary(Base) -> Base
     end.
 
-model(<<"claude-", Model/binary>>) -> Model;
-model(Model) -> Model.
+%% An agent that has not said what it is yet is shown by its name here,
+%% unless it is `claude`, as every session was before there were others.
+model(~"", Agent) when is_atom(Agent), Agent =/= claude -> atom_to_binary(Agent);
+model(<<"claude-", Model/binary>>, _Agent) -> Model;
+model(Model, _Agent) -> Model.
 
 age(Seconds) when Seconds < 60 -> format("~bs", [most(0, Seconds)]);
 age(Seconds) when Seconds < 3600 -> format("~bm", [Seconds div 60]);
@@ -1048,8 +1077,8 @@ take([{Style, Text} | Spans], Room) when Room > 0 ->
 take(Spans, _Room) ->
     {[], Spans}.
 
-footer(#{mode := {input, Kind, Text}}, _Chosen, Cols) ->
-    Label = prompt(Kind),
+footer(#{mode := {input, Kind, Text}, agent := Agent}, _Chosen, Cols) ->
+    Label = heading(Kind, Agent),
     Room = most(1, Cols - shikisha_width:width(Label) - 1),
     Shown = binary:replace(Text, ~"\n", ~"↵", [global]),
     Tail = shikisha_width:tail(Shown, Room),
@@ -1072,9 +1101,20 @@ footer(_Ui, [#{pending := [#{tool := Tool, summary := Summary} | _]}], _Cols) ->
 footer(_Ui, _Chosen, _Cols) ->
     [{[dim], <<" ", ?HINTS/binary>>}].
 
+%% The agent is picked with the directory. Its mode is picked with the
+%% prompt, where it has modes to pick from.
+heading(directory, Agent) ->
+    format(" directory (enter for here, tab agent: ~s)> ", [Agent]);
+heading({prompt, _Dir, _Mode} = Kind, Agent) ->
+    case shikisha_driver:modes(Agent) of
+        [] -> format(" prompt for ~s (enter for none)> ", [Agent]);
+        _ -> prompt(Kind)
+    end;
+heading(Kind, _Agent) ->
+    prompt(Kind).
+
 prompt(message) -> ~" message> ";
 prompt({reason, _}) -> ~" deny, tell it why (enter for no reason)> ";
-prompt(directory) -> ~" directory (enter for here)> ";
 prompt(search) -> ~" search the log (enter for none)> ";
 prompt({prompt, _Dir, ~""}) -> ~" prompt (enter for none, tab picks a mode)> ";
 prompt({prompt, _Dir, Mode}) -> format(" prompt (enter for none, tab mode: ~ts)> ", [mode(Mode)]).

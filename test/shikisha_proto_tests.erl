@@ -121,6 +121,19 @@ replayed_user_test() ->
     """,
     ?assertEqual(ignore, shikisha_proto:decode(Line)).
 
+%% A text is cut after its two hundredth character, not its two hundredth
+%% byte, and one that fits is left as it is.
+brief_test_() ->
+    Fits = binary:copy(~"å", 200),
+    [
+        ?_assertEqual(Fits, shikisha_proto:brief(Fits)),
+        ?_assertEqual(<<Fits/binary, "…"/utf8>>, shikisha_proto:brief(<<Fits/binary, "x">>)),
+        ?_assertEqual(~"a…", shikisha_proto:brief(~"a\nb")),
+        ?_assertEqual(~"a", shikisha_proto:brief(~"a\n")),
+        ?_assertEqual(~"a", shikisha_proto:brief(~"a\r\n")),
+        ?_assertEqual(~"", shikisha_proto:brief(~""))
+    ].
+
 long_summary_test() ->
     Command = binary:copy(~"é", 300),
     Line = iolist_to_binary(
@@ -320,6 +333,26 @@ result_test() ->
         {result, #{ok => true, cost => 0.25, turns => 3, queued => 1, reason => ~"success"}},
         shikisha_proto:decode(Line)
     ).
+
+%% What a CLI says it spent is shown and added to. An amount outside any
+%% real range is none.
+cost_test_() ->
+    Spent = fun(Cost) ->
+        Line = json:encode(#{type => result, subtype => success, total_cost_usd => Cost}),
+        {result, #{cost := Counted}} = shikisha_proto:decode(iolist_to_binary(Line)),
+        Counted
+    end,
+    [
+        ?_assertEqual(0.25, shikisha_proto:cost(0.25)),
+        ?_assertEqual(3, shikisha_proto:cost(3)),
+        ?_assertEqual(0, shikisha_proto:cost(-1)),
+        ?_assertEqual(0, shikisha_proto:cost(1.0e9)),
+        ?_assertEqual(0, shikisha_proto:cost(1 bsl 2000)),
+        ?_assertEqual(0, shikisha_proto:cost(~"1")),
+        ?_assertEqual(0.5, Spent(0.5)),
+        ?_assertEqual(0, Spent(1 bsl 2000)),
+        ?_assertEqual(0, Spent(1.0e300))
+    ].
 
 failed_result_test() ->
     Line =

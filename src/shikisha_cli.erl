@@ -149,8 +149,8 @@ replied(_Command, {error, Reason}) ->
     {error, shikisha_screen:safe(shikisha_screen:reason(Reason))}.
 
 %% id, state, mode, turns, cost, directory, the request it waits on, what
-%% that asks, title. Tabs between them and none inside: `safe/1` turns a tab
-%% into a space.
+%% that asks, title, agent. Tabs between them and none inside: `safe/1` turns
+%% a tab into a space.
 listed(#{id := Id, state := State, turns := Turns, cost := Cost} = Info) when
     is_integer(Id), is_atom(State), is_integer(Turns), is_number(Cost), Cost >= 0, Cost < ?COST_MAX
 ->
@@ -164,9 +164,17 @@ listed(#{id := Id, state := State, turns := Turns, cost := Cost} = Info) when
         field(maps:get(cwd, Info, <<>>)),
         field(Request),
         field(Asks),
-        field(maps:get(title, Info, <<>>))
+        field(maps:get(title, Info, <<>>)),
+        agent(maps:get(agent, Info, claude))
     ],
     [tabbed(Fields), $\n].
+
+%% A name that is no agent of this build is not printed.
+agent(Agent) ->
+    case shikisha_driver:agent(Agent) of
+        {ok, Known} -> atom_to_binary(Known);
+        error -> ~"-"
+    end.
 
 asks([#{id := Request, tool := Tool, summary := Summary} | _]) when
     is_binary(Request), is_binary(Tool), is_binary(Summary)

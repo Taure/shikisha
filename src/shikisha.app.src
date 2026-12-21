@@ -6,6 +6,8 @@
     {applications, [kernel, stdlib]},
     {env, [
         {claude_cmd, ["claude"]},
+        {opencode_cmd, ["opencode", "acp"]},
+        {vibe_cmd, ["vibe-acp"]},
         {max_sessions, 4},
         {min_free_mb, 1500}
     ]},

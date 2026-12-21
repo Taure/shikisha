@@ -29,7 +29,30 @@
     watch/1,
     fleet_restart/1,
     driven/1,
-    driven_interrupt/1
+    driven_interrupt/1,
+    acp_echo/1,
+    acp_allow/1,
+    acp_deny/1,
+    acp_two/1,
+    acp_interrupt/1,
+    acp_slow/1,
+    acp_refusals/1,
+    acp_resume/1,
+    acp_load/1,
+    acp_locked/1,
+    acp_modes/1,
+    acp_mode/1,
+    acp_mode_kept/1,
+    acp_mode_refused/1,
+    acp_late/1,
+    acp_cost/1,
+    acp_told/1,
+    acp_stderr/1,
+    acp_long_line/1,
+    acp_deaf/1,
+    acp_stop_kills/1,
+    invalid_agent/1,
+    closed_port/1
 ]).
 
 all() ->
@@ -59,13 +82,41 @@ all() ->
         watch,
         fleet_restart,
         driven,
-        driven_interrupt
+        driven_interrupt,
+        acp_echo,
+        acp_allow,
+        acp_deny,
+        acp_two,
+        acp_interrupt,
+        acp_slow,
+        acp_refusals,
+        acp_resume,
+        acp_load,
+        acp_locked,
+        acp_modes,
+        acp_mode,
+        acp_mode_kept,
+        acp_mode_refused,
+        acp_late,
+        acp_cost,
+        acp_told,
+        acp_stderr,
+        acp_long_line,
+        acp_deaf,
+        acp_stop_kills,
+        invalid_agent,
+        closed_port
     ].
 
 init_per_suite(Config) ->
     Fake = filename:join(config(data_dir, Config), "fake_claude"),
     ok = application:load(shikisha),
     ok = application:set_env(shikisha, claude_cmd, ["escript", Fake]),
+    %% The same agent twice, each able to take a session up again in the one
+    %% way the other is not.
+    Acp = filename:join(config(data_dir, Config), "fake_acp"),
+    ok = application:set_env(shikisha, opencode_cmd, ["escript", Acp, "--resume"]),
+    ok = application:set_env(shikisha, vibe_cmd, ["escript", Acp, "--load"]),
     ok = application:set_env(shikisha, min_free_mb, 0),
     {ok, _} = application:ensure_all_started(shikisha),
     Config.
@@ -385,6 +436,327 @@ driven_interrupt(_Config) ->
     until(fun() -> not lists:member(~"req-a", [Request || #{id := Request} <- pending(Id)]) end),
     ?assertEqual({error, another_request}, shikisha:allow(Id, ~"req-a")).
 
+%% An agent that speaks the Agent Client Protocol is a session like any
+%% other: a handshake nobody sees, then prompts and turns.
+acp_echo(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => opencode, prompt => ~"hi"}),
+    #{
+        agent := opencode,
+        session_id := <<"acp-", _/binary>>,
+        model := ~"fake-acp",
+        mode := ~"accept-edits"
+    } =
+        First = state(Id, idle),
+    ?assertMatch(#{turns := 1, cost := 0.01, title := ~"hi"}, First),
+    ?assertEqual([~"> hi", ~"echo: hi", ~"✓ done"], log(Id)),
+    ok = shikisha:send(Id, ~"first"),
+    ok = shikisha:send(Id, ~"second"),
+    until(fun() -> maps:get(turns, info(Id)) =:= 3 end),
+    #{cost := Cost} = state(Id, idle),
+    ?assert(Cost > 0.029 andalso Cost < 0.031),
+    ?assertEqual(
+        [~"> first", ~"> second", ~"echo: first", ~"✓ done", ~"echo: second", ~"✓ done"],
+        lists:nthtail(3, log(Id))
+    ),
+    ok = shikisha:send(Id, ~"big"),
+    until(fun() -> maps:get(turns, info(Id)) =:= 4 end),
+    ?assert(lists:any(fun(Line) when is_binary(Line) -> byte_size(Line) > 1000 end, log(Id))).
+
+acp_allow(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => opencode, prompt => ~"perm"}),
+    #{pending := [#{id := Request, tool := ~"bash", summary := ~"touch x"}]} =
+        state(Id, awaiting_permission),
+    ?assert(lists:member(~"? permission: bash touch x", log(Id))),
+    %% The name of a request is not the id the agent gave it.
+    ?assertEqual({error, another_request}, shikisha:allow(Id, ~"p-1")),
+    ok = shikisha:allow(Id, Request),
+    _ = state(Id, idle),
+    ?assert(lists:member(~"\"p-1\" once", log(Id))),
+    ?assertNot(lists:member(~"\"p-1\" always", log(Id))).
+
+%% The agent is refused. The protocol has no place for the reason.
+acp_deny(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => vibe, prompt => ~"perm"}),
+    ok = shikisha:deny(Id, asked(Id), ~"not today"),
+    _ = state(Id, idle),
+    ?assert(lists:member(~"\"p-1\" no", log(Id))),
+    ?assertNot(said(Id, ~"not today")).
+
+acp_two(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => opencode, prompt => ~"two"}),
+    #{pending := [#{id := One, summary := ~"ls"}, #{id := Two, summary := ~"rm -rf x"}]} =
+        state(Id, awaiting_permission),
+    ?assertEqual({error, another_request}, shikisha:allow(Id, Two)),
+    ok = shikisha:deny(Id, One),
+    #{pending := [#{id := Two}]} = state(Id, awaiting_permission),
+    ok = shikisha:allow(Id, Two),
+    _ = state(Id, idle),
+    ?assert(lists:member(~"7 no", log(Id))),
+    ?assert(lists:member(~"8 once", log(Id))).
+
+%% An interrupt closes the request that waits: the agent is told it is
+%% cancelled, and nobody can allow it after that.
+acp_interrupt(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => opencode, prompt => ~"perm"}),
+    Request = asked(Id),
+    ok = shikisha:interrupt(Id),
+    #{pending := []} = state(Id, idle),
+    ?assert(lists:member(~"\"p-1\" cancelled", log(Id))),
+    ?assertEqual(~"✗ cancelled", lists:last(log(Id))),
+    ?assertEqual({error, nothing_pending}, shikisha:allow(Id, Request)).
+
+acp_slow(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => opencode, prompt => ~"slow"}),
+    until(fun() -> is_binary(maps:get(session_id, info(Id))) end),
+    #{os_pid := OsPid, state := working} = info(Id),
+    ?assertEqual([~"> slow"], log(Id)),
+    ok = shikisha:interrupt(Id),
+    _ = state(Id, idle),
+    ?assertEqual([~"> slow", ~"thinking", ~"✗ cancelled"], log(Id)),
+    ?assert(alive(OsPid)),
+    %% Interrupted before the agent has a session, the prompt never goes.
+    {ok, Early} = shikisha:start_session(#{agent => opencode, prompt => ~"slow"}),
+    ok = shikisha:interrupt(Early),
+    #{turns := 0} = state(Early, idle),
+    ?assertEqual([~"> slow", ~"✗ cancelled"], log(Early)),
+    ok = shikisha:send(Early, ~"hi"),
+    until(fun() -> lists:member(~"echo: hi", log(Early)) end),
+    ?assertNot(lists:member(~"thinking", log(Early))).
+
+%% What the agent asks for and no operator may answer is refused for it: a
+%% permission that could only be given for good, a file of the machine.
+acp_refusals(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => opencode, prompt => ~"always"}),
+    #{pending := []} = state(Id, idle),
+    ?assert(
+        lists:member(
+            ~"! the agent asked for something no operator can allow once, refused", log(Id)
+        )
+    ),
+    ?assert(lists:member(~"9 no", log(Id))),
+    ok = shikisha:send(Id, ~"read"),
+    until(fun() -> lists:member(~"no files", log(Id)) end),
+    ok = shikisha:send(Id, ~"bare"),
+    #{pending := [#{id := Bare, tool := ~"tool"}]} = state(Id, awaiting_permission),
+    ok = shikisha:allow(Id, Bare),
+    _ = state(Id, idle),
+    ok = shikisha:send(Id, ~"fail"),
+    until(fun() -> lists:member(~"  ⎿ error: exit 1…", log(Id)) end),
+    ok = shikisha:send(Id, ~"refuse"),
+    until(fun() -> lists:last(log(Id)) =:= ~"✗ refusal" end),
+    ok = shikisha:send(Id, ~"broken"),
+    until(fun() -> lists:last(log(Id)) =:= ~"✗ Internal error" end),
+    ok = shikisha:send(Id, ~"noise"),
+    until(fun() -> lists:member(~"! warning: not json", log(Id)) end),
+    _ = state(Id, idle).
+
+%% An agent that died is started again and takes its session up.
+acp_resume(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => opencode, prompt => ~"hi"}),
+    #{os_pid := First, session_id := Session} = state(Id, idle),
+    ok = shikisha:send(Id, ~"crash"),
+    until(fun() -> maps:get(restarts, info(Id)) =:= 1 end),
+    ?assert(lists:member(~"! opencode exited with status 7, resumed", log(Id))),
+    ok = shikisha:send(Id, ~"back"),
+    until(fun() -> lists:member(~"echo: back", log(Id)) end),
+    #{os_pid := Second, session_id := Session, restarts := 0} = state(Id, idle),
+    ?assertNotEqual(First, Second),
+    ?assertNot(said(Id, ~"a new one")).
+
+%% One that can only load a session tells it again from the start, and that
+%% is not logged a second time. What it says the session had cost by then is
+%% not counted a second time either.
+acp_load(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => vibe, prompt => ~"hi"}),
+    #{session_id := Session, cost := 0.01} = state(Id, idle),
+    ok = shikisha:send(Id, ~"crash"),
+    until(fun() -> maps:get(restarts, info(Id)) =:= 1 end),
+    ok = shikisha:send(Id, ~"back"),
+    until(fun() -> lists:member(~"echo: back", log(Id)) end),
+    #{session_id := Session, cost := Cost} = state(Id, idle),
+    ?assert(Cost > 0.019 andalso Cost < 0.021),
+    ?assertNot(said(Id, ~"a new one")),
+    ?assertNot(lists:member(~"old answer", log(Id))),
+    ?assertNot(lists:member(~"old words", log(Id))).
+
+%% An agent that opens no session says why each time it is asked.
+acp_locked(Config) ->
+    Acp = filename:join(config(data_dir, Config), "fake_acp"),
+    with(vibe_cmd, ["escript", Acp, "--locked"], fun() ->
+        {ok, Id} = shikisha:start_session(#{agent => vibe, prompt => ~"hi"}),
+        #{session_id := undefined, turns := 0} = state(Id, idle),
+        ?assertEqual([~"> hi", ~"✗ Authentication required"], log(Id)),
+        ok = shikisha:send(Id, ~"again"),
+        until(fun() -> length(log(Id)) =:= 4 end),
+        ?assertEqual(~"✗ Authentication required", lists:last(log(Id))),
+        ?assertMatch(#{state := idle}, info(Id))
+    end).
+
+%% The modes of such an agent are its own. The one it is in is shown, and
+%% none is set from here.
+acp_modes(_Config) ->
+    ?assertEqual(
+        {error, invalid_mode}, shikisha:start_session(#{agent => opencode, mode => ~"plan"})
+    ),
+    ?assertEqual(
+        {error, invalid_mode},
+        shikisha:start_session(#{agent => opencode, mode => ~"auto-approve"})
+    ),
+    {ok, Id} = shikisha:start_session(#{agent => opencode, prompt => ~"plan"}),
+    #{mode := ~"plan"} = state(Id, idle),
+    ?assert(lists:member(~"· mode plan", log(Id))),
+    ?assertEqual({error, invalid_mode}, shikisha:mode(Id, ~"auto-approve")),
+    ?assertEqual({error, invalid_mode}, shikisha:mode(Id, ~"plan")).
+
+%% Where the modes of an agent are known, an operator may pick one that
+%% asks. The agent is told before the first prompt, and again when it was
+%% started anew and opens in another mode.
+acp_mode(_Config) ->
+    ?assertEqual({error, invalid_mode}, start(#{agent => vibe, mode => ~"auto-approve"})),
+    ?assertEqual({error, invalid_mode}, start(#{agent => vibe, mode => ~"plan"})),
+    {ok, Id} = shikisha:start_session(#{agent => vibe, mode => ~"ask", prompt => ~"mode"}),
+    #{mode := ~"ask"} = state(Id, idle),
+    ?assert(lists:member(~"in mode ask", log(Id))),
+    ok = shikisha:mode(Id, ~"accept-edits"),
+    until(fun() -> maps:get(mode, info(Id)) =:= ~"accept-edits" end),
+    ?assertEqual({error, invalid_mode}, shikisha:mode(Id, ~"auto-approve")),
+    ok = shikisha:mode(Id, ~"ask"),
+    until(fun() -> maps:get(mode, info(Id)) =:= ~"ask" end),
+    %% The agent comes back in the mode it starts in, and is told again.
+    ok = shikisha:send(Id, ~"crash"),
+    until(fun() -> maps:get(restarts, info(Id)) =:= 1 end),
+    ok = shikisha:send(Id, ~"mode"),
+    until(fun() -> length([Line || Line <- log(Id), Line =:= ~"in mode ask"]) =:= 2 end),
+    ?assertNot(lists:member(~"in mode accept-edits", log(Id))),
+    #{mode := ~"ask"} = state(Id, idle).
+
+%% An agent that moves itself to a mode that asks for less is shown in it,
+%% and is told the mode the operator picked when it is started anew.
+acp_mode_kept(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => vibe, mode => ~"ask", prompt => ~"loosen"}),
+    #{mode := ~"accept-edits"} = state(Id, idle),
+    {ok, Pid} = shikisha_fleet:pid(Id),
+    ?assertMatch({idle, #{wanted := ~"ask"}}, sys:get_state(Pid)),
+    ok = shikisha:send(Id, ~"crash"),
+    until(fun() -> maps:get(restarts, info(Id)) =:= 1 end),
+    ok = shikisha:send(Id, ~"mode"),
+    until(fun() -> lists:member(~"in mode ask", log(Id)) end),
+    #{mode := ~"ask"} = state(Id, idle).
+
+%% An agent that does not take the mode gets no prompt in the one it has,
+%% and what the operator picked is still what the session asks for.
+acp_mode_refused(Config) ->
+    Acp = filename:join(config(data_dir, Config), "fake_acp"),
+    with(vibe_cmd, ["escript", Acp, "--fixed"], fun() ->
+        {ok, Id} = shikisha:start_session(#{agent => vibe, mode => ~"ask", prompt => ~"hi"}),
+        #{turns := 0, mode := ~"accept-edits"} = state(Id, idle),
+        ?assertEqual(
+            ~"✗ the agent did not change its mode: Invalid params", lists:last(log(Id))
+        ),
+        ?assertNot(said(Id, ~"echo: hi")),
+        {ok, Pid} = shikisha_fleet:pid(Id),
+        ?assertMatch({idle, #{wanted := ~"ask"}}, sys:get_state(Pid))
+    end).
+
+%% A prompt that comes while the agent takes its session up again waits
+%% until it has. The agent of this case refuses the session when it does not.
+acp_late(Config) ->
+    Acp = filename:join(config(data_dir, Config), "fake_acp"),
+    with(vibe_cmd, ["escript", Acp, "--load", "--late"], fun() ->
+        {ok, Id} = shikisha:start_session(#{agent => vibe, prompt => ~"hi"}),
+        #{session_id := Session} = state(Id, idle),
+        ok = shikisha:send(Id, ~"crash"),
+        until(fun() -> maps:get(restarts, info(Id)) =:= 1 end),
+        timer:sleep(700),
+        ok = shikisha:send(Id, ~"back"),
+        until(fun() -> lists:member(~"echo: back", log(Id)) end),
+        #{session_id := Session} = state(Id, idle),
+        ?assertNot(said(Id, ~"before the session was open"))
+    end).
+
+%% What the runs of an agent cost is added up as far as money goes, and a
+%% sum beyond that is not shown.
+acp_cost(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => opencode, prompt => ~"rich"}),
+    #{cost := 9.0e8} = state(Id, idle),
+    ok = shikisha:send(Id, ~"crash"),
+    until(fun() -> maps:get(restarts, info(Id)) =:= 1 end),
+    ok = shikisha:send(Id, ~"rich"),
+    until(fun() -> maps:get(turns, info(Id)) =:= 2 end),
+    #{cost := 9.0e8} = state(Id, idle).
+
+%% What a call runs may come after the call was named, and a message with an
+%% id of its own is not part of the one before.
+acp_told(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => opencode, prompt => ~"lazy"}),
+    #{pending := [#{id := Request, tool := ~"bash", summary := ~"make"}]} =
+        state(Id, awaiting_permission),
+    ?assert(lists:member(~"⏺ bash make", log(Id))),
+    ?assertNot(said(Id, ~"bash {}")),
+    ok = shikisha:allow(Id, Request),
+    _ = state(Id, idle),
+    ok = shikisha:send(Id, ~"parts"),
+    until(fun() -> lists:member(~"second message", log(Id)) end),
+    ?assert(lists:member(~"first message", log(Id))).
+
+%% What the agent writes to stderr goes nowhere, and never to a terminal.
+acp_stderr(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => opencode, prompt => ~"stderr"}),
+    _ = state(Id, idle),
+    ?assert(lists:member(~"stderr closed", log(Id))),
+    ?assertNot(said(Id, ~"from the agent")).
+
+%% A line longer than any message is left out, and the session goes on.
+acp_long_line(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => opencode, prompt => ~"huge"}),
+    #{turns := 1} = state(Id, idle),
+    ?assert(lists:member(~"! a line too long to read was left out", log(Id))),
+    ?assert(lists:member(~"after huge", log(Id))),
+    ?assert(lists:all(fun(Line) when is_binary(Line) -> byte_size(Line) < 1000 end, log(Id))).
+
+%% An agent whose port closed and that does not leave when asked to is
+%% ended all the same, before another one takes its session up.
+acp_deaf(Config) ->
+    Acp = filename:join(config(data_dir, Config), "fake_acp"),
+    with(opencode_cmd, ["escript", Acp, "--resume", "--stubborn"], fun() ->
+        {ok, Id} = shikisha:start_session(#{agent => opencode, prompt => ~"hi"}),
+        #{os_pid := OsPid} = state(Id, idle),
+        {ok, Pid} = shikisha_fleet:pid(Id),
+        {idle, #{port := Port}} = sys:get_state(Pid),
+        Pid ! {'EXIT', Port, epipe},
+        until(fun() -> maps:get(restarts, info(Id)) =:= 1 end),
+        until(fun() -> not alive(OsPid) end),
+        ?assert(lists:member(~"! opencode closed its input, resumed", log(Id)))
+    end).
+
+acp_stop_kills(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => vibe, prompt => ~"slow"}),
+    #{os_pid := OsPid} = state(Id, working),
+    ?assert(alive(OsPid)),
+    ok = shikisha:stop_session(Id),
+    until(fun() -> not alive(OsPid) end).
+
+invalid_agent(_Config) ->
+    ?assertEqual({error, invalid_agent}, start(#{agent => nobody})),
+    ?assertEqual({error, invalid_agent}, start(#{agent => shikisha_acp})),
+    ?assertEqual({error, invalid_agent}, start(#{agent => ~"shikisha_claude"})),
+    ?assertEqual({error, invalid_agent}, start(#{agent => {claude}})).
+
+%% A port can close with no exit status, as it does when the CLI no longer
+%% reads. The session then has a CLI it cannot use: it ends that one and
+%% starts another.
+closed_port(_Config) ->
+    {ok, Id} = shikisha:start_session(#{prompt => ~"hi"}),
+    #{os_pid := OsPid} = state(Id, idle),
+    {ok, Pid} = shikisha_fleet:pid(Id),
+    {idle, #{port := Port}} = sys:get_state(Pid),
+    Pid ! {'EXIT', Port, epipe},
+    until(fun() -> maps:get(restarts, info(Id)) =:= 1 end),
+    until(fun() -> not alive(OsPid) end),
+    ?assert(lists:member(~"! claude closed its input, resumed", log(Id))),
+    ok = shikisha:send(Id, ~"back"),
+    until(fun() -> lists:member(~"echo: back", log(Id)) end).
+
 %% Swaps the driver of a running session for the one of the tests.
 counting(Id) ->
     {ok, Pid} = shikisha_fleet:pid(Id),
@@ -393,8 +765,23 @@ counting(Id) ->
     end),
     Pid.
 
+%% Runs a case with another command for an agent, and puts the old one back.
+with(Setting, Command, Case) ->
+    {ok, Usual} = application:get_env(shikisha, Setting),
+    ok = application:set_env(shikisha, Setting, Command),
+    try
+        Case()
+    after
+        application:set_env(shikisha, Setting, Usual)
+    end.
+
 pending(Id) ->
     maps:get(pending, info(Id)).
+
+said(Id, Words) ->
+    lists:any(
+        fun(Line) when is_binary(Line) -> binary:match(Line, Words) =/= nomatch end, log(Id)
+    ).
 
 %% Without specs these come back untyped, which is what a test wants: it
 %% matches on the one shape it expects, or passes a value the spec forbids.

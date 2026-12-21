@@ -3,17 +3,50 @@
 -include_lib("eunit/include/eunit.hrl").
 
 agents_test() ->
-    ?assertEqual([claude], shikisha_driver:agents()),
+    ?assertEqual([claude, opencode, vibe], shikisha_driver:agents()),
     ?assertEqual(shikisha_claude, shikisha_driver:module(claude)),
+    ?assertEqual(shikisha_acp, shikisha_driver:module(opencode)),
+    ?assertEqual(shikisha_acp, shikisha_driver:module(vibe)),
     ?assertEqual(
         lists:usort([shikisha_driver:module(Agent) || Agent <- shikisha_driver:agents()]),
         lists:sort(shikisha_driver:modules())
     ).
 
-%% No driver lets an operator pick a mode that answers every request.
+%% A name from a peer is an atom, one from the sessions file a binary. Any
+%% other is no agent, and none is ever made into an atom.
+agent_test_() ->
+    [
+        ?_assertEqual({ok, vibe}, shikisha_driver:agent(vibe)),
+        ?_assertEqual({ok, opencode}, shikisha_driver:agent(~"opencode")),
+        ?_assertEqual(error, shikisha_driver:agent(~"shikisha_claude")),
+        ?_assertEqual(error, shikisha_driver:agent(shikisha_acp)),
+        ?_assertEqual(error, shikisha_driver:agent("claude")),
+        ?_assertEqual(error, shikisha_driver:agent(#{})),
+        ?_assertEqual(shikisha_proto:modes(), shikisha_driver:modes(claude)),
+        ?_assertEqual([], shikisha_driver:modes(opencode)),
+        ?_assertEqual([~"accept-edits", ~"ask"], shikisha_driver:modes(vibe)),
+        ?_assertEqual([~"accept-edits", ~"ask"], shikisha_driver:modes(~"vibe")),
+        ?_assertEqual([], shikisha_driver:modes(~"nobody")),
+        ?_assertEqual(["opencode", "acp"], shikisha_driver:command(opencode)),
+        ?_assertEqual(["vibe-acp"], shikisha_driver:command(vibe)),
+        ?_assertEqual(["claude"], shikisha_driver:command(claude))
+    ].
+
+%% No agent has a mode an operator may pick that answers requests by itself.
 modes_test_() ->
     [
-        ?_assertEqual([], [Mode || Mode <- Module:modes(), lists:member(Mode, skipping())])
+        ?_assertEqual(
+            [],
+            [Mode || Mode <- shikisha_driver:modes(Agent), lists:member(Mode, skipping())]
+        )
+     || Agent <- shikisha_driver:agents()
+    ].
+
+%% Only `claude` goes back to the mode it reported: any other agent is asked
+%% for the mode the operator picked. A new driver needs a clause here.
+follows_test_() ->
+    [
+        ?_assertEqual(Module =:= shikisha_claude, Module:follows())
      || Module <- shikisha_driver:modules()
     ].
 
@@ -24,14 +57,14 @@ never_grants_test_() ->
         fun() ->
             {Line, State} = asking(Module),
             {Events, Out, _} = Module:decode(Line, State),
-            ?assertMatch([{permission, #{id := ~"r"}, _}], Events),
+            ?assertMatch([{permission, #{id := <<_, _/binary>>}, _}], Events),
             ?assertEqual(<<>>, iolist_to_binary(Out))
         end
      || Module <- shikisha_driver:modules()
     ].
 
 skipping() ->
-    [~"bypassPermissions", ~"dontAsk", ~"auto-approve", ~"yolo"].
+    [~"bypassPermissions", ~"dontAsk", ~"auto-approve", ~"smart-approve", ~"yolo"].
 
 asking(shikisha_claude) ->
     {_, State} = shikisha_claude:open(start()),
@@ -40,7 +73,29 @@ asking(shikisha_claude) ->
         request_id => ~"r",
         request => #{subtype => can_use_tool, tool_name => ~"Bash", input => #{command => ~"ls"}}
     }),
-    {iolist_to_binary(Line), State}.
+    {iolist_to_binary(Line), State};
+asking(shikisha_acp) ->
+    {_, Opened} = shikisha_acp:open(start()),
+    Feed = fun(Json, State) ->
+        {_, _, Next} = shikisha_acp:decode(iolist_to_binary(json:encode(Json)), State),
+        Next
+    end,
+    Initialized = Feed(#{id => 1, result => #{protocolVersion => 1}}, Opened),
+    Ready = Feed(#{id => 2, result => #{sessionId => ~"s"}}, Initialized),
+    {_, Busy} = shikisha_acp:user(~"go", Ready),
+    Line = json:encode(#{
+        jsonrpc => ~"2.0",
+        id => ~"r",
+        method => ~"session/request_permission",
+        params => #{
+            toolCall => #{toolCallId => ~"t", rawInput => #{command => ~"ls"}},
+            options => [
+                #{optionId => ~"always", kind => allow_always},
+                #{optionId => ~"once", kind => allow_once}
+            ]
+        }
+    }),
+    {iolist_to_binary(Line), Busy}.
 
 start() ->
     #{cwd => ~"/work", session_id => undefined, model => ~"", mode => undefined, args => []}.

@@ -2,10 +2,11 @@
 
 -include_lib("kernel/include/file.hrl").
 
--export([beside/1, load/1, save/2, encode/1, decode/1]).
+-export([beside/1, load/1, save/2, encode/1, decode/1, opaque/1]).
 
 -type entry() :: #{
     id := shikisha_session:id(),
+    agent := shikisha_driver:agent(),
     cwd := binary(),
     session_id := binary() | undefined,
     model := binary(),
@@ -27,6 +28,9 @@
 %% A session id and a model end up as arguments of `claude`. Neither may look
 %% like a flag, whatever the file says.
 -define(SESSION_ID, ~B"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}\z").
+%% Another agent is handed its session id in a message, where it is a string
+%% and nothing else.
+-define(OPAQUE_ID, ~B"^[\x21-\x7E]{1,256}\z").
 -define(MODEL, ~B"^([A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,127})?\z").
 
 %% Sessions are saved beside the socket, so a daemon on a private socket never
@@ -110,28 +114,45 @@ json(#{session_id := Session, title := Title} = Entry) ->
 nullable(undefined) -> null;
 nullable(Session) -> Session.
 
+%% A file from before there were other agents names none: its sessions are
+%% of `claude`. A name that is no agent is no session.
 entry(#{~"id" := Id, ~"cwd" := Cwd} = Json) when
     is_integer(Id), Id > 0, Id =< ?COUNT_MAX, is_binary(Cwd)
 ->
+    case shikisha_driver:agent(maps:get(~"agent", Json, ~"claude")) of
+        {ok, Agent} -> entry(Agent, Id, Cwd, Json);
+        error -> error
+    end;
+entry(_) ->
+    error.
+
+entry(Agent, Id, Cwd, Json) ->
     Session = maps:get(~"session_id", Json, null),
     Model = maps:get(~"model", Json, ~""),
-    case named(Session, ?SESSION_ID) orelse Session =:= null of
+    case named(Session, pattern(Agent)) orelse Session =:= null of
         true ->
             {ok, #{
                 id => Id,
+                agent => Agent,
                 cwd => Cwd,
                 session_id => session(Session),
                 model => model(Model),
-                mode => mode(maps:get(~"mode", Json, ~"")),
+                mode => mode(Agent, maps:get(~"mode", Json, ~"")),
                 title => title(maps:get(~"title", Json, ~"")),
                 turns => count(maps:get(~"turns", Json, 0)),
                 cost => amount(maps:get(~"cost", Json, 0))
             }};
         false ->
             error
-    end;
-entry(_) ->
-    error.
+    end.
+
+pattern(claude) -> ?SESSION_ID;
+pattern(_Agent) -> ?OPAQUE_ID.
+
+%% Whether the session id another agent gave can be saved and read back.
+-spec opaque(term()) -> boolean().
+opaque(Id) ->
+    named(Id, ?OPAQUE_ID).
 
 named(Name, Pattern) ->
     is_binary(Name) andalso re:run(Name, Pattern, [{capture, none}]) =:= match.
@@ -146,9 +167,9 @@ model(Model) ->
     end.
 
 %% Only a mode an operator may pick comes back, so the file cannot switch a
-%% session to one that `shikisha_proto:modes/0` leaves out.
-mode(Mode) ->
-    case lists:member(Mode, shikisha_proto:modes()) of
+%% session to one that the driver of its agent leaves out.
+mode(Agent, Mode) ->
+    case lists:member(Mode, shikisha_driver:modes(Agent)) of
         true when is_binary(Mode) -> Mode;
         _ -> ~""
     end.

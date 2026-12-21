@@ -16,6 +16,7 @@
     never_attached/1,
     stop_keeps/1,
     stop_forgets/1,
+    restart_agent/1,
     restart/1,
     forgotten/1,
     fleet_restart/1,
@@ -59,6 +60,7 @@ all() ->
         never_attached,
         stop_keeps,
         stop_forgets,
+        restart_agent,
         restart,
         forgotten,
         fleet_restart,
@@ -94,6 +96,8 @@ init_per_suite(Config) ->
     Fake = filename:join([Tests, "shikisha_SUITE_data", "fake_claude"]),
     _ = application:load(shikisha),
     ok = application:set_env(shikisha, claude_cmd, ["escript", Fake]),
+    Acp = filename:join([Tests, "shikisha_SUITE_data", "fake_acp"]),
+    ok = application:set_env(shikisha, opencode_cmd, ["escript", Acp, "--resume"]),
     ok = application:set_env(shikisha, min_free_mb, 0),
     [{fake, Fake} | Config].
 
@@ -272,6 +276,27 @@ stop_keeps(Config) ->
     ok = restart(),
     {ok, Again} = shikisha_client:attach(path(Config)),
     ?assertMatch([#{id := Id, state := idle, title := ~"slow"}], call(Again, sessions)).
+
+%% The agent of a session is asked for over the socket, saved with it, and
+%% the next daemon takes the session up with the same agent.
+restart_agent(Config) ->
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    ?assertEqual({error, invalid_agent}, call(Client, {start, #{agent => nobody}})),
+    ?assertEqual(
+        {error, invalid_mode}, call(Client, {start, #{agent => opencode, mode => ~"plan"}})
+    ),
+    {ok, Id} = call(Client, {start, #{agent => opencode, cwd => dir(Config), prompt => ~"hi"}}),
+    #{agent := opencode, session_id := Session, os_pid := OsPid} = state(Client, Id, idle),
+    until(fun() -> [Agent || #{agent := Agent} <- saved(Config)] =:= [opencode] end),
+    ok = restart(),
+    until(fun() -> not alive(OsPid) end),
+    {ok, Again} = shikisha_client:attach(path(Config)),
+    ?assertMatch(
+        [#{id := Id, agent := opencode, state := idle, session_id := Session, turns := 1}],
+        call(Again, sessions)
+    ),
+    ok = call(Again, {send, Id, ~"back"}),
+    #{turns := 2, session_id := Session} = state(Again, Id, idle).
 
 stop_forgets(Config) ->
     {ok, Console} = shikisha_client:attach(path(Config)),
@@ -646,7 +671,7 @@ commands(Config) ->
             Arg,
             ~"\tawaiting_permission\tdefault\t0\t0.00\t",
             dir(Config),
-            ~"\treq-1\tBash echo hi…\tlong\n"
+            ~"\treq-1\tBash echo hi…\tlong\tclaude\n"
         ]),
         iolist_to_binary(Asking)
     ),
@@ -671,7 +696,9 @@ commands(Config) ->
     #{turns := 2} = state(Client, Id, idle),
     {ok, Idle} = command(Client, ["ls"]),
     ?assertEqual(
-        iolist_to_binary([Arg, ~"\tidle\tdefault\t2\t0.01\t", dir(Config), ~"\t-\t-\tlong\n"]),
+        iolist_to_binary([
+            Arg, ~"\tidle\tdefault\t2\t0.01\t", dir(Config), ~"\t-\t-\tlong\tclaude\n"
+        ]),
         iolist_to_binary(Idle)
     ),
     Gone = {error, ~"that session is gone"},
@@ -690,7 +717,7 @@ shell(Config) ->
     Arg = integer_to_list(Id),
     {0, Listed, <<>>} = shell(Socket, Config, ["ls"]),
     ?assertMatch(
-        [_, ~"awaiting_permission", _, _, _, _, ~"req-1", ~"Bash touch x", ~"perm\n"],
+        [_, ~"awaiting_permission", _, _, _, _, ~"req-1", ~"Bash touch x", ~"perm", ~"claude\n"],
         fields(Listed)
     ),
     ?assertEqual(
@@ -734,7 +761,7 @@ shell_locale(Config) ->
     ?assertEqual({0, <<>>, <<>>}, shell(Socket, Config, ["send", Arg, ~"日本語 ok"], Env)),
     #{title := ~"日本語 ok"} = state(Client, Id, idle),
     {0, Listed, <<>>} = shell(Socket, Config, ["ls"], Env),
-    ?assertMatch([_, ~"idle", _, _, _, _, ~"-", ~"-", ~"日本語 ok\n"], fields(Listed)).
+    ?assertMatch([_, ~"idle", _, _, _, _, ~"-", ~"-", ~"日本語 ok", ~"claude\n"], fields(Listed)).
 
 %% A daemon from another build, and one that never answers.
 shell_stranger(Config) ->
