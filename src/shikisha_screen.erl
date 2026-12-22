@@ -1315,12 +1315,14 @@ prompt(search) -> ~" search the log (enter for none)> ";
 prompt({prompt, _Dir, ~""}) -> ~" prompt (enter for none, tab picks a mode)> ";
 prompt({prompt, _Dir, Mode}) -> format(" prompt (enter for none, tab mode: ~ts)> ", [mode(Mode)]).
 
+%% A row is cleared before it is written: a row that fills the width leaves the
+%% cursor on its last column, and clearing from there erases that character.
 -spec paint([line()]) -> iodata().
 paint(Lines) ->
     paint(Lines, 1).
 
 paint([Line | Lines], Row) ->
-    [[format("\e[~b;1H", [Row]), spans(Line), ~"\e[K"] | paint(Lines, Row + 1)];
+    [[format("\e[~b;1H\e[K", [Row]), spans(Line)] | paint(Lines, Row + 1)];
 paint([], _Row) ->
     [].
 
