@@ -902,8 +902,20 @@ shell(Config) ->
             ?assertEqual({64, <<>>}, {Status, Out}),
             ?assertMatch(<<"usage: shikisha ", _/binary>>, Usage)
         end
-     || Args <- [["nonsense"], ["allow", Arg], ["send", "+1", "hi"], ["ls", <<255>>]]
+     || Args <- [
+            ["nonsense"],
+            ["allow", Arg],
+            ["send", "+1", "hi"],
+            ["ls", <<255>>],
+            ["new", dir(Config), "--mode", "plan"]
+        ]
     ],
+    {0, Opened, <<>>} = shell(Socket, Config, ["new", dir(Config), "hi"]),
+    #{title := ~"hi"} = state(Client, binary_to_integer(string:trim(Opened)), idle),
+    ?assertEqual(
+        {1, <<>>, ~"shikisha: that permission mode cannot be set from here\n"},
+        shell(Socket, Config, ["new", "--mode", "bogus", dir(Config)])
+    ),
     Nowhere = filename:join(config(dir, Config), "nowhere/sock"),
     ?assertEqual(
         {1, <<>>, ~"shikisha: no daemon is running\n"}, shell(Nowhere, Config, ["ls"])
@@ -964,7 +976,7 @@ strange(Socket, Reply) ->
     end.
 
 command(Client, Args) ->
-    {ok, Command} = shikisha_cli:command(Args),
+    {ok, Command} = shikisha_cli:command(Args, ~"/"),
     shikisha_cli:reply(Command, call(Client, shikisha_cli:request(Command))).
 
 shell(Socket, Config, Args) ->

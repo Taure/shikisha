@@ -1,6 +1,6 @@
 -module(shikisha_cli).
 
--export([command/1, request/1, reply/2, usage/0]).
+-export([command/2, request/1, reply/2, usage/0]).
 
 -type id() :: shikisha_session:id().
 -type command() ::
@@ -34,18 +34,27 @@ usage() ->
     "       shikisha allow ID REQUEST            allow that request, named as ls and show print it\n"
     "       shikisha deny ID REQUEST [REASON]    deny it, and tell the session why\n".
 
-%% What the words after `shikisha` ask for. An argument that is not text is
-%% no command: the runtime hands over one that is not UTF-8 as something else
-%% than a string.
--spec command(term()) -> {ok, command()} | usage.
-command(Args) when is_list(Args) ->
+%% What the words after `shikisha` ask for, a directory taken from `Here`
+%% when it is not absolute. An argument that is not text is no command: the
+%% runtime hands over one that is not UTF-8 as something else than a string.
+-spec command(term(), binary() | none) -> {ok, command()} | usage.
+command(Args, Here) when is_list(Args) ->
     Words = [Word || Arg <- Args, Word <- [text(Arg)], is_binary(Word)],
     case length(Words) =:= length(Args) of
-        true -> words(Words);
+        true -> placed(words(Words), Here);
         false -> usage
     end;
-command(_Args) ->
+command(_Args, _Here) ->
     usage.
+
+placed({ok, {new, #{cwd := Dir} = Opts}}, Here) ->
+    case {filename:pathtype(Dir), Here} of
+        {absolute, _} -> {ok, {new, Opts}};
+        {_, none} -> usage;
+        {_, _} -> {ok, {new, Opts#{cwd := filename:absname(Dir, Here)}}}
+    end;
+placed(Command, _Here) ->
+    Command.
 
 text(Arg) when is_list(Arg) ->
     try
@@ -72,12 +81,13 @@ words(_Words) ->
 
 opened(_Opts, [~"--mode" | _Rest]) ->
     usage;
+opened(_Opts, [_Dir, ~"--mode" | _Rest]) ->
+    usage;
 opened(Opts, [Dir | Words]) when Dir =/= <<>> ->
-    Cwd = unicode:characters_to_binary(filename:absname(Dir)),
     Given =
         case spaced(Words) of
-            blank -> Opts#{cwd => Cwd};
-            Prompt -> Opts#{cwd => Cwd, prompt => Prompt}
+            blank -> Opts#{cwd => Dir};
+            Prompt -> Opts#{cwd => Dir, prompt => Prompt}
         end,
     {ok, {new, Given}};
 opened(_Opts, _Words) ->
