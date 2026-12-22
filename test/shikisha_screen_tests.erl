@@ -1078,19 +1078,25 @@ wide_test() ->
      || Cols <- [2, 3, 7, 20]
     ].
 
+%% A row that fills the width leaves the cursor on its last column, so nothing
+%% that erases may follow its text.
+full_row_test() ->
+    Painted = iolist_to_binary(shikisha_screen:paint([[{[], ~"abcdef"}]])),
+    ?assertEqual(~"abcdef\e[0m", binary:part(Painted, byte_size(Painted), -10)).
+
 paint_test() ->
     Painted = iolist_to_binary(
         shikisha_screen:paint([[{[bold, red], ~"one"}], [{[], ~"two"}], [{[dim, reverse], ~"é"}]])
     ),
     ?assertEqual(
-        ~"\e[1;1H\e[1m\e[31mone\e[0m\e[K\e[2;1Htwo\e[0m\e[K\e[3;1H\e[2m\e[7mé\e[0m\e[K", Painted
+        ~"\e[1;1H\e[K\e[1m\e[31mone\e[0m\e[2;1H\e[Ktwo\e[0m\e[3;1H\e[K\e[2m\e[7mé\e[0m", Painted
     ),
     ?assertEqual(
-        ~"\e[1;1H\e[32m\e[33m\e[0m\e[K\e[2;1H\e[K",
+        ~"\e[1;1H\e[K\e[32m\e[33m\e[0m\e[2;1H\e[K",
         iolist_to_binary(shikisha_screen:paint([[{[green, yellow], ~""}], []]))
     ),
     ?assertEqual(
-        ~"\e[1;1Ha\e[0m\e[3m\e[4mb\e[0m\e[9m\e[36mc\e[0m\e[34m\e[35md\e[0m\e[K",
+        ~"\e[1;1H\e[Ka\e[0m\e[3m\e[4mb\e[0m\e[9m\e[36mc\e[0m\e[34m\e[35md\e[0m",
         iolist_to_binary(
             shikisha_screen:paint([
                 [
