@@ -911,7 +911,8 @@ shell(Config) ->
         ]
     ],
     {0, Opened, <<>>} = shell(Socket, Config, ["new", dir(Config), "hi"]),
-    #{title := ~"hi"} = state(Client, binary_to_integer(string:trim(Opened)), idle),
+    [Line, <<>>] = binary:split(Opened, ~"\n"),
+    #{title := ~"hi"} = state(Client, binary_to_integer(Line), idle),
     ?assertEqual(
         {1, <<>>, ~"shikisha: that permission mode cannot be set from here\n"},
         shell(Socket, Config, ["new", "--mode", "bogus", dir(Config)])
