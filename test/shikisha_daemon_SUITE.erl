@@ -832,7 +832,7 @@ limits(Config) ->
     ?assertEqual({error, {at_capacity, 1}}, call(Client, {start, #{cwd => dir(Config)}})),
     stopped(Path, Down),
     {Kept, KeptPath, KeptDown} = limited(Config, "kept", [{"SHIKISHA_MIN_FREE_MB", "lots"}]),
-    {ok, Spec} = peer:call(Kept, application, get_key, [shikisha, env]),
+    {ok, [_ | _] = Spec} = peer:call(Kept, application, get_key, [shikisha, env]),
     ?assertEqual(
         {ok, proplists:get_value(min_free_mb, Spec)},
         peer:call(Kept, application, get_env, [shikisha, min_free_mb])
