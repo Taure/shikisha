@@ -45,6 +45,7 @@
     not_a_socket/1,
     shared_directory/1,
     daemon/1,
+    limits/1,
     reload/1,
     reload_daemon/1,
     reload_slow/1,
@@ -95,6 +96,7 @@ all() ->
         not_a_socket,
         shared_directory,
         daemon,
+        limits,
         reload,
         reload_daemon,
         reload_slow,
@@ -816,6 +818,53 @@ answers(Config) ->
     #{pending := []} = state(Client, Id, idle),
     ?assertEqual({error, nothing_pending}, call(Client, {allow, Id, Second})),
     ?assertEqual({error, not_found}, call(Client, {allow, Id + 1, Second})).
+
+%% The environment sets the admission limits of a daemon, and a value that is
+%% no whole number keeps the limit it had.
+limits(Config) ->
+    ok = application:stop(shikisha),
+    {Peer, Path, Down} = limited(Config, "limits", [
+        {"SHIKISHA_MAX_SESSIONS", "1"}, {"SHIKISHA_MIN_FREE_MB", "0"}
+    ]),
+    ?assertEqual({ok, 0}, peer:call(Peer, application, get_env, [shikisha, min_free_mb])),
+    {ok, Client} = shikisha_client:attach(Path),
+    {ok, _} = call(Client, {start, #{cwd => dir(Config)}}),
+    ?assertEqual({error, {at_capacity, 1}}, call(Client, {start, #{cwd => dir(Config)}})),
+    stopped(Path, Down),
+    {Kept, KeptPath, KeptDown} = limited(Config, "kept", [{"SHIKISHA_MIN_FREE_MB", "lots"}]),
+    {ok, [_ | _] = Spec} = peer:call(Kept, application, get_key, [shikisha, env]),
+    ?assertEqual(
+        {ok, proplists:get_value(min_free_mb, Spec)},
+        peer:call(Kept, application, get_env, [shikisha, min_free_mb])
+    ),
+    stopped(KeptPath, KeptDown).
+
+limited(Config, Name, Limits) ->
+    Dir = config(dir, Config),
+    Path = Dir ++ "/" ++ Name ++ ".sock",
+    {ok, Peer, _} = peer:start(#{
+        connection => standard_io,
+        env => [
+            {"SHIKISHA_SOCKET", Path},
+            {"SHIKISHA_CLAUDE", "escript " ++ config(fake, Config)},
+            {"XDG_CACHE_HOME", Dir},
+            {"HOME", Dir}
+            | Limits
+        ],
+        args => ["-pa", ebin()]
+    }),
+    Down = monitor(process, Peer),
+    ok = peer:cast(Peer, shikisha, main, [["daemon"]]),
+    until(fun() -> exists(Path) end),
+    {Peer, Path, Down}.
+
+stopped(Path, Down) ->
+    {ok, Stopper} = shikisha_client:connect(Path),
+    _ = call(Stopper, {shutdown, forget}),
+    receive
+        {'DOWN', Down, process, _, _} -> ok
+    after 10000 -> ct:fail(daemon_stayed)
+    end.
 
 %% What a command asks the daemon and what it prints for the answer.
 commands(Config) ->
