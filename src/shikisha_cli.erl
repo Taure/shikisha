@@ -1,10 +1,11 @@
 -module(shikisha_cli).
 
--export([command/1, request/1, reply/2, usage/0]).
+-export([command/2, request/1, reply/2, usage/0]).
 
 -type id() :: shikisha_session:id().
 -type command() ::
     ls
+    | {new, shikisha_fleet:opts()}
     | {show, id()}
     | {send, id(), binary()}
     | {allow, id(), binary()}
@@ -25,24 +26,35 @@ usage() ->
     "       shikisha stop                        stop the daemon, its sessions resume at the next start\n"
     "       shikisha stop --forget               close every session for good and stop the daemon\n"
     "       shikisha reload                      load a new build into the running daemon\n"
+    "       shikisha new [--mode MODE] DIR [TEXT]\n"
+    "                                            open a session in DIR, TEXT its first prompt; prints its id\n"
     "       shikisha ls                          list the sessions, one per line\n"
     "       shikisha show ID                     print the permission request a session waits on\n"
     "       shikisha send ID TEXT                send a message to a session\n"
     "       shikisha allow ID REQUEST            allow that request, named as ls and show print it\n"
     "       shikisha deny ID REQUEST [REASON]    deny it, and tell the session why\n".
 
-%% What the words after `shikisha` ask for. An argument that is not text is
-%% no command: the runtime hands over one that is not UTF-8 as something else
-%% than a string.
--spec command(term()) -> {ok, command()} | usage.
-command(Args) when is_list(Args) ->
+%% What the words after `shikisha` ask for, a directory taken from `Here`
+%% when it is not absolute. An argument that is not text is no command: the
+%% runtime hands over one that is not UTF-8 as something else than a string.
+-spec command(term(), binary() | none) -> {ok, command()} | usage.
+command(Args, Here) when is_list(Args) ->
     Words = [Word || Arg <- Args, Word <- [text(Arg)], is_binary(Word)],
     case length(Words) =:= length(Args) of
-        true -> words(Words);
+        true -> placed(words(Words), Here);
         false -> usage
     end;
-command(_Args) ->
+command(_Args, _Here) ->
     usage.
+
+placed({ok, {new, #{cwd := Dir} = Opts}}, Here) ->
+    case {filename:pathtype(Dir), Here} of
+        {absolute, _} -> {ok, {new, Opts}};
+        {_, none} -> usage;
+        {_, _} -> {ok, {new, Opts#{cwd := filename:absname(Dir, Here)}}}
+    end;
+placed(Command, _Here) ->
+    Command.
 
 text(Arg) when is_list(Arg) ->
     try
@@ -55,12 +67,30 @@ text(_Arg) ->
 
 words([~"ls"]) ->
     {ok, ls};
+words([~"new", ~"--mode", Mode | Rest]) when Mode =/= <<>> ->
+    opened(#{mode => Mode}, Rest);
+words([~"new" | Rest]) ->
+    opened(#{}, Rest);
 words([Verb, Arg | Rest]) ->
     case id(Arg) of
         {ok, Id} -> verb(Verb, Id, Rest);
         error -> usage
     end;
 words(_Words) ->
+    usage.
+
+opened(_Opts, [~"--mode" | _Rest]) ->
+    usage;
+opened(_Opts, [_Dir, ~"--mode" | _Rest]) ->
+    usage;
+opened(Opts, [Dir | Words]) when Dir =/= <<>> ->
+    Given =
+        case spaced(Words) of
+            blank -> Opts#{cwd => Dir};
+            Prompt -> Opts#{cwd => Dir, prompt => Prompt}
+        end,
+    {ok, {new, Given}};
+opened(_Opts, _Words) ->
     usage.
 
 %% Digits only, as `ls` prints an id: no sign and no leading zero.
@@ -111,6 +141,7 @@ joined([Word | Words]) -> <<Word/binary, " ", (joined(Words))/binary>>.
 %% A command is one request from the closed set of `shikisha_conn`.
 -spec request(command()) -> shikisha_conn:request().
 request(ls) -> sessions;
+request({new, Opts}) -> {start, Opts};
 request({show, _Id}) -> sessions;
 request({send, _Id, _Text} = Send) -> Send;
 request({allow, _Id, _Request} = Allow) -> Allow;
@@ -141,7 +172,11 @@ replied({show, Id}, Sessions) when is_list(Sessions) ->
         [] ->
             {error, shikisha_screen:reason(not_found)}
     end;
-replied(Command, ok) when Command =/= ls, element(1, Command) =/= show ->
+replied({new, _Opts}, {ok, Id}) when is_integer(Id) ->
+    {ok, [integer_to_binary(Id), $\n]};
+replied(Command, ok) when
+    Command =/= ls, element(1, Command) =/= show, element(1, Command) =/= new
+->
     {ok, []};
 replied(_Command, {error, disconnected}) ->
     {error, ~"the daemon went away before it answered"};

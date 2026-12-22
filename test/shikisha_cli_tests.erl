@@ -4,9 +4,21 @@
 
 command_test_() ->
     [
-        ?_assertEqual({ok, Expected}, shikisha_cli:command(Args))
+        ?_assertEqual({ok, Expected}, shikisha_cli:command(Args, ~"/here"))
      || {Args, Expected} <- [
             {["ls"], ls},
+            {["new", "/work/app"], {new, #{cwd => ~"/work/app"}}},
+            {["new", "/work/app", " "], {new, #{cwd => ~"/work/app"}}},
+            {
+                ["new", "/work/app", "review", "#3"],
+                {new, #{cwd => ~"/work/app", prompt => ~"review #3"}}
+            },
+            {["new", "3"], {new, #{cwd => ~"/here/3"}}},
+            {["new", "a/b", "go"], {new, #{cwd => ~"/here/a/b", prompt => ~"go"}}},
+            {
+                ["new", "--mode", "auto", "/w", "go"],
+                {new, #{mode => ~"auto", cwd => ~"/w", prompt => ~"go"}}
+            },
             {["show", "3"], {show, 3}},
             {["send", "3", "hello", "there"], {send, 3, ~"hello there"}},
             {["send", "3", "a  b"], {send, 3, ~"a  b"}},
@@ -21,12 +33,19 @@ command_test_() ->
 
 usage_test_() ->
     [
-        ?_assertEqual(usage, shikisha_cli:command(Args))
+        ?_assertEqual(usage, shikisha_cli:command(Args, ~"/here"))
      || Args <- [
             [],
             ["nonsense"],
             ["ls", "-l"],
             ["ls", "3"],
+            ["new"],
+            ["new", ""],
+            ["new", "--mode"],
+            ["new", "--mode", "auto"],
+            ["new", "--mode", "", "/w"],
+            ["new", "--mode", "auto", "--mode", "plan", "/w"],
+            ["new", "/w", "--mode", "plan"],
             ["show"],
             ["show", "3", "req-1"],
             ["send"],
@@ -62,7 +81,7 @@ usage_test_() ->
 %% An argument that is not UTF-8 does not reach the runtime as a string.
 not_text_test_() ->
     [
-        ?_assertEqual(usage, shikisha_cli:command(Args))
+        ?_assertEqual(usage, shikisha_cli:command(Args, ~"/here"))
      || Args <- [
             [{error, [], <<255>>}],
             ["ls", {error, [], <<255>>}],
@@ -84,6 +103,7 @@ request_test_() ->
         ?_assertEqual(Request, shikisha_cli:request(Command))
      || {Command, Request} <- [
             {ls, sessions},
+            {{new, #{cwd => ~"/w", mode => ~"auto"}}, {start, #{cwd => ~"/w", mode => ~"auto"}}},
             {{show, 3}, sessions},
             {{send, 3, ~"hi"}, {send, 3, ~"hi"}},
             {{allow, 3, ~"r"}, {allow, 3, ~"r"}},
@@ -231,4 +251,26 @@ reply_test_() ->
                 {{send, 7, ~"hi"}, {error, {not_a_directory, 3}}}
             ]
         ]
+    ].
+
+%% Without a working directory only an absolute one names where to open.
+nowhere_test_() ->
+    [
+        ?_assertEqual(usage, shikisha_cli:command(["new", "app"], none)),
+        ?_assertEqual({ok, {new, #{cwd => ~"/w"}}}, shikisha_cli:command(["new", "/w"], none)),
+        ?_assertEqual({ok, ls}, shikisha_cli:command(["ls"], none))
+    ].
+
+new_reply_test_() ->
+    New = {new, #{cwd => ~"/w"}},
+    [
+        ?_assertEqual({ok, [~"12", $\n]}, shikisha_cli:reply(New, {ok, 12})),
+        ?_assertEqual(
+            {error, ~"/w is not a directory"},
+            shikisha_cli:reply(New, {error, {not_a_directory, ~"/w"}})
+        ),
+        ?_assertEqual(
+            {error, ~"the daemon gave an answer this build does not know"},
+            shikisha_cli:reply(New, ok)
+        )
     ].

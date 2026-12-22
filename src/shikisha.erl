@@ -135,13 +135,22 @@ main(["reload"]) ->
         {error, Message} -> answer(1, standard_error, line(Message))
     end;
 main(Args) ->
-    case shikisha_cli:command(Args) of
+    case shikisha_cli:command(Args, here()) of
         {ok, Command} ->
             run(Command);
         usage ->
             ok = io:put_chars(standard_error, shikisha_cli:usage()),
             halt(64)
     end.
+
+here() ->
+    case file:get_cwd() of
+        {ok, Dir} -> here(unicode:characters_to_binary(Dir));
+        {error, _} -> none
+    end.
+
+here(Dir) when is_binary(Dir) -> Dir;
+here(_NotText) -> none.
 
 %% A command for a script: one request to a daemon that is already there. It
 %% never starts one, and it does not wait for an answer for ever.
