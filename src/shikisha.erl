@@ -479,7 +479,7 @@ commands() ->
 %% whole number keeps the limit of the build, and the log says so.
 limits() ->
     _ = [
-        limit(Setting, Name, shikisha_admission:setting(os:getenv(Name), Least))
+        limit(Setting, Name, os:getenv(Name), Least)
      || {Setting, Name, Least} <- [
             {max_sessions, "SHIKISHA_MAX_SESSIONS", 1},
             {min_free_mb, "SHIKISHA_MIN_FREE_MB", 0}
@@ -487,12 +487,12 @@ limits() ->
     ],
     ok.
 
-limit(Setting, _Name, {ok, Value}) ->
-    application:set_env(shikisha, Setting, Value);
-limit(_Setting, _Name, unset) ->
-    ok;
-limit(_Setting, Name, invalid) ->
-    ?LOG_WARNING(#{msg => limit_ignored, variable => Name}).
+limit(Setting, Name, Text, Least) ->
+    case shikisha_admission:setting(Text, Least) of
+        {ok, Value} -> application:set_env(shikisha, Setting, Value);
+        unset -> ok;
+        invalid -> ?LOG_WARNING(#{msg => limit_ignored, variable => Name, value => Text})
+    end.
 
 request(Id, Request) ->
     case shikisha_fleet:pid(Id) of

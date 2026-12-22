@@ -25,15 +25,18 @@ check(#{}) ->
     ok.
 
 %% A limit as the environment gives it: a whole number of at least `Least`,
-%% spaces around it allowed.
+%% spaces around it allowed. A variable set to nothing counts as unset.
 -spec setting(string() | false, non_neg_integer()) -> {ok, non_neg_integer()} | unset | invalid.
 setting(false, _Least) ->
     unset;
 setting(Text, Least) ->
-    case string:to_integer(string:trim(Text)) of
-        {Value, []} when is_integer(Value), Value >= Least -> {ok, Value};
-        _ -> invalid
+    case string:trim(Text) of
+        [] -> unset;
+        Trimmed -> whole(string:to_integer(Trimmed), Least)
     end.
+
+whole({Value, []}, Least) when is_integer(Value), Value >= Least -> {ok, Value};
+whole(_Parsed, _Least) -> invalid.
 
 %% The memory a new process could have: what Linux calls available, and on
 %% macOS the pages that are free, purgeable or backed by a file. An inactive

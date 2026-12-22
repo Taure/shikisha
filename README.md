@@ -371,8 +371,10 @@ machine.
 `SHIKISHA_CLAUDE`, `SHIKISHA_OPENCODE` and `SHIKISHA_VIBE` override the three
 commands for the daemon. `SHIKISHA_MAX_SESSIONS` and `SHIKISHA_MIN_FREE_MB`
 override the two limits; a value that is not a whole number (or, for
-`max_sessions`, below 1) is ignored and logged. The daemon reads them when it
-starts, so they take effect at its next start. `SHIKISHA_MIN_FREE_MB=0` turns
+`SHIKISHA_MAX_SESSIONS`, below 1) is ignored and logged. The daemon reads them
+from the environment of the `shikisha` that starts it, so they take effect at
+its next start and a later `SHIKISHA_MAX_SESSIONS=8 shikisha new` changes
+nothing. `SHIKISHA_MIN_FREE_MB=0` turns
 the memory check off.
 
 ## Privacy

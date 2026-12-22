@@ -118,7 +118,8 @@ setting_test_() ->
             {"-1", 0, invalid},
             {"6x", 1, invalid},
             {"6.5", 1, invalid},
-            {"", 1, invalid},
+            {"", 1, unset},
+            {" \n", 1, unset},
             {"six", 1, invalid}
         ]
     ].
