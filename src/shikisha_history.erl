@@ -226,6 +226,7 @@ term(Bytes) ->
 
 entry({prompt, Line}) -> kind(prompt, line(Line, []));
 entry({detail, Line}) -> kind(detail, line(Line, []));
+entry({said, Line}) -> kind(said, line(Line, []));
 entry(Line) -> line(Line, []).
 
 kind(Kind, {ok, Line}) -> {ok, {Kind, Line}};

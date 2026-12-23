@@ -544,6 +544,28 @@ frame_header_test() ->
     [[{[bold], Bare}] | _] = shikisha_screen:frame(ui(), View, {120, 24}),
     ?assertEqual(~" shikisha  ·  0 sessions  ·  0 waiting on you", Bare).
 
+%% Only a turn nobody has read waits on the operator. One that was read is
+%% idle, and neither the header nor tab counts it.
+read_test() ->
+    Sessions = [
+        (session(1, idle))#{seen => true},
+        (session(2, idle))#{seen => false},
+        (session(3, awaiting_permission))#{seen => true}
+    ],
+    Ui = (ui())#{selected := 1},
+    [[{[bold], Header}], Read, Unread, Asking | _] =
+        shikisha_screen:frame(Ui, view(Sessions, []), {120, 24}),
+    ?assertNotEqual(nomatch, binary:match(Header, ~"3 sessions  ·  2 waiting on you")),
+    ?assertMatch([{[reverse, dim], <<"▸  1  idle "/utf8, _/binary>>}], Read),
+    ?assertMatch([{[bold, green], <<"   2  your turn "/utf8, _/binary>>}], Unread),
+    ?assertMatch([{[bold, red], <<"   3  permission "/utf8, _/binary>>}], Asking),
+    {Tabbed, []} = shikisha_screen:key(tab, Ui, Sessions),
+    ?assertMatch(#{selected := 2}, Tabbed),
+    {Again, []} = shikisha_screen:key(tab, Tabbed, Sessions),
+    ?assertMatch(#{selected := 3}, Again),
+    {Round, []} = shikisha_screen:key(tab, Again, Sessions),
+    ?assertMatch(#{selected := 2}, Round).
+
 frame_rows_test() ->
     Sessions = [
         (session(1, idle))#{since := 95, model := ~"claude-haiku-5-5", cost := 0.126},
@@ -558,7 +580,7 @@ frame_rows_test() ->
     ?assertEqual(
         [
             {
-                [green],
+                [bold, green],
                 ~"   1  your turn   ask     haiku-5-5     work              5s    0t    $0.13  title"
             }
         ],
@@ -1547,6 +1569,18 @@ band_test() ->
     ?assertEqual([{[], ~"an answer"}], Answer),
     Painted = iolist_to_binary(shikisha_screen:paint([First])),
     ?assertNotEqual(nomatch, binary:match(Painted, ~"\e[48;5;236m")).
+
+%% What the agent says is marked on the screen, and only its first line.
+said_test() ->
+    Log = [{said, [{[], ~"a reply"}]}, [{[], ~"more of it"}], [{[dim], ~"⚙ Read x"}]],
+    Sessions = [session(1)],
+    Size = {30, 12},
+    Ui = shikisha_screen:seek((ui())#{selected := 1}, view(Sessions, Log), Size),
+    Body = body(shikisha_screen:frame(Ui, view(Sessions, Log), Size)),
+    ?assertMatch(
+        [[{[bold], ~"● "}, {[], ~"a reply"}], [{[], ~"more of it"}], [{[dim], ~"⚙ Read x"}]],
+        [Row || Row <- Body, text(Row) =/= <<>>]
+    ).
 
 %% The lines of one prompt are one stop for { and }.
 prompt_lines_hop_test() ->

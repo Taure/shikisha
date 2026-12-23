@@ -27,6 +27,7 @@
     missing_command/1,
     stop_kills/1,
     budget/1,
+    read/1,
     stop_reaps/1,
     interrupt_drops/1,
     watch/1,
@@ -83,6 +84,7 @@ all() ->
         missing_command,
         stop_kills,
         budget,
+        read,
         stop_reaps,
         interrupt_drops,
         watch,
@@ -458,6 +460,22 @@ budget(_Config) ->
     Old = maps:without([held, mark], Data),
     {ok, idle, New} = shikisha_session:code_change(old, idle, Old, []),
     ?assertMatch(#{held := false, mark := {4, _}}, New).
+
+%% A turn that ends is unread until a console reads the log. A script that
+%% reads it does not count, and the next turn is unread again.
+read(_Config) ->
+    {ok, Fresh} = shikisha:start_session(#{}),
+    #{state := idle, seen := true} = info(Fresh),
+    {ok, Id} = shikisha:start_session(#{prompt => ~"hi"}),
+    #{seen := false} = state(Id, idle),
+    _ = log(Id),
+    #{seen := false} = info(Id),
+    _ = shikisha:styled(Id, 0),
+    #{seen := true} = info(Id),
+    ok = shikisha:send(Id, ~"slow"),
+    #{seen := true} = state(Id, working),
+    ok = shikisha:interrupt(Id),
+    #{seen := false} = state(Id, idle).
 
 watch(_Config) ->
     ok = shikisha:watch(),

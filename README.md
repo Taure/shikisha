@@ -70,7 +70,7 @@ _build/default/bin/shikisha
 | `x` | close the session and kill its `claude` process and what it started |
 | `r` | rename the session |
 | `o` | write the whole log into the terminal's own scrollback |
-| `tab` | jump to the next session that waits on you |
+| `tab` | jump to the next session that waits on you: a permission request, or a turn you have not read |
 | `up` `down` `j` `k` | select; while zoomed, `up` `down` scroll the log a row |
 | `pgup` `pgdn` | scroll the log a page |
 | `ctrl+u` `ctrl+d` | scroll the log half a page |
@@ -344,7 +344,14 @@ shikisha: loaded shikisha_fleet shikisha_session from /home/me/shikisha/_build/d
 
 ## What a session does
 
-- States: `working`, `awaiting_permission`, `idle` (your turn), `exited`.
+- States: `working`, `awaiting_permission`, `idle`, `exited`.
+- In the console, a session whose turn ended says `your turn` in bold green
+  until a console has shown its log; then it says `idle`, dimmed. Only
+  `your turn` and `permission` count as waiting on you, in the header and
+  for `tab`. Whether a turn was read is kept by the daemon, so it holds
+  across consoles and after you detach, but not across a daemon restart.
+- In the log, what the agent says starts with `●`; the tools it runs and
+  what they give back are dimmed.
 - A permission prompt from the CLI parks the session until you answer it.
   The prompt shows the first line of the command, at most 200 characters. A
   trailing `…` means there is more that is not shown.
