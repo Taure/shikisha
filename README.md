@@ -355,7 +355,8 @@ shikisha: loaded shikisha_fleet shikisha_session from /home/me/shikisha/_build/d
   across consoles and after you detach, but not across a daemon restart.
 - In the log, what the agent says starts with a vermilion `✦`; a tool it
   runs starts with `▸` and its name in tan, and what it gives back is
-  dimmed.
+  dimmed. What a tool with a short name was called with starts in one
+  column, so a run of calls reads down.
 - A long line wraps where a word ends, and its later rows are set in under
   the text past its mark. A word wider than the row is cut at its edge.
 - While the selected session works, the rule under its log spins, a light

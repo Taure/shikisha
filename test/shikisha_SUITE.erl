@@ -187,7 +187,7 @@ allow(_Config) ->
     ?assertEqual(
         [
             ~"> perm",
-            ~"▸ Bash touch x",
+            ~"▸ Bash  touch x",
             ~"? permission: Bash touch x",
             ~"  ⎿ allowed",
             ~"  ⎿ ok",
@@ -853,7 +853,7 @@ acp_told(_Config) ->
     {ok, Id} = shikisha:start_session(#{agent => opencode, prompt => ~"lazy"}),
     #{pending := [#{id := Request, tool := ~"bash", summary := ~"make"}]} =
         state(Id, awaiting_permission),
-    ?assert(lists:member(~"▸ bash make", log(Id))),
+    ?assert(lists:member(~"▸ bash  make", log(Id))),
     ?assertNot(said(Id, ~"bash {}")),
     ok = shikisha:allow(Id, Request),
     _ = state(Id, idle),

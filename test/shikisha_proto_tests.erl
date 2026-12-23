@@ -101,9 +101,9 @@ tool_use_test() ->
     """,
     ?assertEqual(
         {log, [
-            [{[tan], ~"▸ "}, {[bold, tan], ~"Bash"}, {[dim], ~" ls…"}],
-            [{[tan], ~"▸ "}, {[bold, tan], ~"Read"}, {[dim], ~" /tmp/a"}],
-            [{[tan], ~"▸ "}, {[bold, tan], ~"Odd"}, {[dim], ~" {\"n\":1}"}]
+            [{[tan], ~"▸ "}, {[bold, tan], ~"Bash"}, {[dim], ~"  ls…"}],
+            [{[tan], ~"▸ "}, {[bold, tan], ~"Read"}, {[dim], ~"  /tmp/a"}],
+            [{[tan], ~"▸ "}, {[bold, tan], ~"Odd"}, {[dim], ~"   {\"n\":1}"}]
         ]},
         shikisha_proto:decode(Line)
     ).
@@ -180,7 +180,7 @@ long_summary_test() ->
         })
     ),
     {log, [[{[tan], ~"▸ "}, {[bold, tan], ~"Bash"}, {[dim], Shown}]]} = shikisha_proto:decode(Line),
-    ?assertEqual(string:length(~" ") + 201, string:length(Shown)),
+    ?assertEqual(string:length(~"  ") + 201, string:length(Shown)),
     ?assertEqual(~"…", string:slice(Shown, string:length(Shown) - 1)).
 
 %% One cluster of many marks is one character, and still cut by its bytes.
@@ -607,3 +607,13 @@ asking(Questions) ->
 
 question(Text, Labels) ->
     #{~"question" => Text, ~"options" => [#{~"label" => Label} || Label <- Labels]}.
+
+%% What a tool was called with starts in one column for short names, and one
+%% space after a long one.
+called_aligned_test() ->
+    Text = fun(Tool) ->
+        iolist_to_binary([T || {_, T} <- shikisha_proto:called(Tool, #{~"command" => ~"x"})])
+    end,
+    ?assertEqual(~"▸ Bash  x", Text(~"Bash")),
+    ?assertEqual(~"▸ Write x", Text(~"Write")),
+    ?assertEqual(~"▸ WebFetch x", Text(~"WebFetch")).

@@ -220,7 +220,7 @@ details(Config) ->
     _ = state(Client, Id, idle),
     Shown = [
         [{[bold, cyan], ~"> "}, {[bold], ~"tools"}],
-        [{[tan], ~"▸ "}, {[bold, tan], ~"Bash"}, {[dim], ~" ls"}],
+        [{[tan], ~"▸ "}, {[bold, tan], ~"Bash"}, {[dim], ~"  ls"}],
         [{[dim], <<"  ⎿ a.erl…"/utf8>>}],
         [{[], ~"three files"}],
         [{[green], ~"✓ done"}]
