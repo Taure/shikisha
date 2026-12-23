@@ -493,7 +493,7 @@ late_input_test() ->
     },
     {[{log, [Written]}], [], _} = feed(update(Write), busy()),
     ?assertEqual(
-        [{[dim], <<"⏺ "/utf8>>}, {[dim], ~"Writing a.erl"}, {[dim], ~" /work/a.erl"}], Written
+        [{[sky], ~"▸ "}, {[bold, sky], ~"Writing a.erl"}, {[dim], ~" /work/a.erl"}], Written
     ),
     %% One that says nothing of what it runs is logged when it starts.
     Bare = #{sessionUpdate => tool_call, toolCallId => ~"t2", kind => ~"read"},
@@ -518,7 +518,7 @@ title_test() ->
     {[{permission, Request, _}], [], _} = feed(ask(9, #{toolCallId => ~"t1"}, options()), Called),
     ?assertMatch(#{tool := ~"bash", summary := ~"echo hi > hello.txt"}, Request),
     Named = fun(Title, Input) ->
-        {[{log, [[_, {[dim], Tool}, _]]}], [], _} = feed(
+        {[{log, [[_, {[bold, sky], Tool}, _]]}], [], _} = feed(
             update(Call#{title := Title, rawInput := Input}), busy()
         ),
         Tool

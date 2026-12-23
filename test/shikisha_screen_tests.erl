@@ -95,6 +95,35 @@ fresh_test() ->
     ),
     ?assertEqual(~"that session is writing its handoff", shikisha_screen:reason(handing_over)).
 
+%% The rule under the log of a selected session that works spins, has a light
+%% passing over "Working" and says how long the turn has run.
+working_rule_test() ->
+    Working = (session(1, working))#{since := 88},
+    Foot = fun(Beat, Info) ->
+        Frame = shikisha_screen:frame(
+            (ui())#{selected := 1, beat := Beat}, view([Info], []), {40, 12}
+        ),
+        lists:nth(length(Frame) - 1, Frame)
+    end,
+    Two = Foot(2, Working),
+    ?assertEqual(
+        [{[dim], ~"── "}, {[violet], ~"⠹"}, {[], ~" "}, {[lilac], ~"W"}, {[violet], ~"o"}],
+        lists:sublist(Two, 5)
+    ),
+    ?assertMatch(<<"── ⠹ Working · 12s ──"/utf8, _/binary>>, text(Two)),
+    ?assertEqual(40, shikisha_width:width(text(Two))),
+    ?assertEqual({[bold, glow], ~"r"}, lists:nth(6, Foot(5, Working))),
+    ?assertEqual({[violet], ~"⠏"}, lists:nth(2, Foot(19, Working))),
+    ?assertEqual([{[dim], binary:copy(~"─", 40)}], Foot(2, session(1, idle))).
+
+%% A style the console does not know, from a newer daemon, is drawn plain.
+unknown_style_test() ->
+    Painted = iolist_to_binary(shikisha_screen:paint(newer())),
+    ?assertEqual(~"\e[1;1H\e[Kx\e[0m", Painted).
+
+newer() ->
+    [[{[future], ~"x"}]].
+
 %% A session that spent its budget says so in its row and in the footer, and
 %% C renews it.
 budget_test() ->
@@ -1599,10 +1628,10 @@ said_test() ->
     Body = body(shikisha_screen:frame(Ui, view(Sessions, Log), Size)),
     ?assertMatch(
         [
-            [{[bold], ~"● "}, {[], ~"a reply"}],
+            [{[bold, violet], ~"✦ "}, {[], ~"a reply"}],
             [{[], ~"  "}, {[], ~"more of it"}],
             [{[dim], ~"⚙ Read x"}],
-            [{[bold], ~"● "}, {[], ~"another"}]
+            [{[bold, violet], ~"✦ "}, {[], ~"another"}]
         ],
         [Row || Row <- Body, text(Row) =/= <<>>]
     ).

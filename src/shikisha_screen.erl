@@ -19,6 +19,9 @@
     style/1
 ]).
 
+%% Ten braille frames of three bytes each.
+-define(SPINNER, ~"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏").
+
 -type id() :: shikisha_session:id().
 -type kind() ::
     message | {reason, binary()} | directory | search | title | {prompt, binary(), binary()}.
@@ -56,7 +59,8 @@
     bell := boolean(),
     agent := shikisha_driver:agent(),
     find := find() | none,
-    page := {binary(), pos_integer(), [line()]} | none
+    page := {binary(), pos_integer(), [line()]} | none,
+    beat := non_neg_integer()
 }.
 -type key() ::
     up
@@ -110,6 +114,10 @@
     | blue
     | magenta
     | cyan
+    | violet
+    | lilac
+    | glow
+    | sky
     | shade.
 -type span() :: {[sgr()], binary()}.
 -type line() :: [span()].
@@ -193,7 +201,8 @@ new(Cwd, Home) ->
         bell => true,
         agent => claude,
         find => none,
-        page => none
+        page => none,
+        beat => 0
     }.
 
 %% Returns the keys and what is left of a paste whose end has not been read
@@ -402,7 +411,7 @@ shaded([], _Before) ->
 
 shaded(prompt, _Before, Line) -> [{[shade | Style], Text} || {Style, Text} <- Line];
 shaded(said, said, Line) -> [{[], ~"  "} | Line];
-shaded(said, _Before, Line) -> [{[bold], ~"● "} | Line];
+shaded(said, _Before, Line) -> [{[bold, violet], ~"✦ "} | Line];
 shaded(_Kind, _Before, Line) -> Line.
 
 -spec kind(entry()) -> {text | prompt | detail | said, line()}.
@@ -990,7 +999,7 @@ frame(#{selected := Selected} = Seen, #{sessions := Sessions} = View, {Cols, Row
     Lines =
         [header(Ui, View)] ++ Listed ++
             [rule(Ui, Chosen, Cols, Body, behind(Ui, View))] ++
-            body(Ui, View, Cols, Body) ++ [rule(Cols), footer(Ui, Chosen, Cols)],
+            body(Ui, View, Cols, Body) ++ [foot(Ui, Chosen, View, Cols), footer(Ui, Chosen, Cols)],
     [banded(fit(Line, Cols), Cols) || Line <- lists:sublist(Lines, Rows)].
 
 %% A row of a band is a band up to the edge of the frame.
@@ -1159,6 +1168,26 @@ rule(_Ui, [], Cols, _Body, _Behind) ->
 
 rule(Cols) ->
     [{[dim], dashes(Cols)}].
+
+%% The rule under the log moves while the selected session works: a spinner,
+%% a light passing over the word and how long the turn has run.
+foot(#{beat := Beat}, [#{state := working, since := Since}], #{now := Now}, Cols) ->
+    Spin = binary:part(?SPINNER, Beat rem 10 * 3, 3),
+    Word = ~"Working",
+    Head = Beat rem (byte_size(Word) + 6) - 3,
+    [{[dim], ~"── "}, {[violet], Spin}, {[], ~" "}] ++ shimmer(Word, 0, Head) ++
+        [{[dim], <<(~" · ")/binary, (age(Now - Since))/binary, " ", (dashes(Cols))/binary>>}];
+foot(_Ui, _Chosen, _View, Cols) ->
+    rule(Cols).
+
+shimmer(<<Char, Rest/binary>>, At, Head) ->
+    [{glint(abs(At - Head)), <<Char>>} | shimmer(Rest, At + 1, Head)];
+shimmer(<<>>, _At, _Head) ->
+    [].
+
+glint(0) -> [bold, glow];
+glint(1) -> [lilac];
+glint(_) -> [violet].
 
 %% What a session spent of its budget, where one is set.
 budget(#{turns := Turns, usd := Usd}) ->
@@ -1444,6 +1473,10 @@ style(yellow = Style) -> {ok, Style};
 style(blue = Style) -> {ok, Style};
 style(magenta = Style) -> {ok, Style};
 style(cyan = Style) -> {ok, Style};
+style(violet = Style) -> {ok, Style};
+style(lilac = Style) -> {ok, Style};
+style(glow = Style) -> {ok, Style};
+style(sky = Style) -> {ok, Style};
 style(_) -> error.
 
 code(bold) -> ~"\e[1m";
@@ -1460,7 +1493,15 @@ code(magenta) -> ~"\e[35m";
 %% Light text on dark grey, whatever the terminal's own colours are: a
 %% colour after it in the style still sets the text.
 code(shade) -> ~"\e[48;5;236m\e[97m";
-code(cyan) -> ~"\e[36m".
+code(cyan) -> ~"\e[36m";
+%% The accents are 24-bit: violet for what the agent says, sky for the tools
+%% it runs, and lilac and glow for the light that moves over a working rule.
+code(violet) -> ~"\e[38;2;167;139;250m";
+code(lilac) -> ~"\e[38;2;196;181;253m";
+code(glow) -> ~"\e[38;2;245;243;255m";
+code(sky) -> ~"\e[38;2;125;211;252m";
+%% A style from a newer daemon is drawn plain, not a crash of the console.
+code(_Unknown) -> ~"".
 
 -spec reason(term()) -> binary().
 reason({at_capacity, Max}) ->
