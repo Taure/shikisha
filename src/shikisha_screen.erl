@@ -22,6 +22,15 @@
 %% Ten braille frames of three bytes each.
 -define(SPINNER, ~"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏").
 
+-define(WORDS_MIN, 20).
+%% A mark a line may start with, set before its text by one space.
+-define(MARK(Char),
+    (Char =:= $- orelse Char =:= $* orelse Char =:= $> orelse Char =:= $? orelse Char =:= $! orelse
+        Char =:= 16#2726 orelse Char =:= 16#2022 orelse Char =:= 16#25B8 orelse Char =:= 16#23BF orelse
+        Char =:= 16#258F orelse Char =:= 16#2502 orelse Char =:= 16#00B7 orelse Char =:= 16#25CF orelse
+        Char =:= 16#23FA)
+).
+
 -type id() :: shikisha_session:id().
 -type kind() ::
     message
@@ -121,9 +130,12 @@
     | blue
     | magenta
     | cyan
+    | accent
+    | tan
+    | ember
+    | glow
     | violet
     | lilac
-    | glow
     | sky
     | shade.
 -type span() :: {[sgr()], binary()}.
@@ -423,7 +435,7 @@ shaded([], _Before) ->
 
 shaded(prompt, _Before, Line) -> [{[shade | Style], Text} || {Style, Text} <- Line];
 shaded(said, said, Line) -> [{[], ~"  "} | Line];
-shaded(said, _Before, Line) -> [{[bold, violet], ~"✦ "} | Line];
+shaded(said, _Before, Line) -> [{[bold, accent], ~"✦ "} | Line];
 shaded(_Kind, _Before, Line) -> Line.
 
 -spec kind(entry()) -> {text | prompt | detail | said, line()}.
@@ -1008,6 +1020,12 @@ trim(Text) ->
         _ -> Text
     end.
 
+trim(Text, Where, Spaces) ->
+    case string:trim(Text, Where, Spaces) of
+        Trimmed when is_binary(Trimmed) -> Trimmed;
+        _ -> Text
+    end.
+
 after_agent(Agent) ->
     case lists:dropwhile(fun(Other) -> Other =/= Agent end, shikisha_driver:agents()) of
         [Agent, Next | _] -> Next;
@@ -1088,7 +1106,7 @@ frame(#{selected := Selected} = Seen, #{sessions := Sessions} = View, {Cols, Row
     Listed =
         case Room of
             0 -> [];
-            _ -> list(Selected, Sessions, Room, View)
+            _ -> list(Selected, Sessions, Room, View, maps:get(beat, Ui))
         end,
     Lines =
         [header(Ui, View)] ++ Listed ++
@@ -1159,18 +1177,20 @@ left(Seconds) when Seconds >= 3600 ->
 left(Seconds) ->
     format("~bm", [most(1, Seconds div 60)]).
 
-list(_Selected, [], _Room, _View) ->
+list(_Selected, [], _Room, _View, _Beat) ->
     [[{[dim], ~"  no sessions yet, press n to start one"}]];
-list(Selected, Sessions, Room, #{now := Now}) ->
+list(Selected, Sessions, Room, #{now := Now}, Beat) ->
     Ids = [Id || #{id := Id} <- Sessions],
     Skip =
         case position(Selected, Ids) of
             undefined -> 0;
             Index -> most(0, Index - Room)
         end,
-    [row(Info, Selected, Now) || Info <- lists:sublist(Sessions, Skip + 1, Room)].
+    [row(Info, Selected, Now, Beat) || Info <- lists:sublist(Sessions, Skip + 1, Room)].
 
-row(#{id := Id, state := State} = Info, Selected, Now) ->
+%% A session that works has a spinner before its state, so every one that is
+%% busy can be seen from the list.
+row(#{id := Id, state := State} = Info, Selected, Now, Beat) ->
     #{model := Model, cwd := Cwd, since := Since, turns := Turns, cost := Cost, title := Title} =
         Info,
     #{mode := Mode} = Info,
@@ -1189,7 +1209,7 @@ row(#{id := Id, state := State} = Info, Selected, Now) ->
     Text = format("~ts~3b  ~ts  ~ts  ~ts  ~ts  ~4ts  ~3bt  ~7ts  ~ts", [
         Mark,
         Id,
-        shikisha_width:pad(label(Shown), 10),
+        shikisha_width:pad(labelled(Shown, Beat), 10),
         shikisha_width:pad(mode(Mode), 6),
         shikisha_width:pad(model(Model, maps:get(agent, Info, claude)), 12),
         shikisha_width:pad(base(Cwd), 14),
@@ -1198,7 +1218,24 @@ row(#{id := Id, state := State} = Info, Selected, Now) ->
         format("$~.2f", [Cost * 1.0]),
         Title
     ]),
-    [{[reverse || Id =:= Selected] ++ colour(Shown), Text}].
+    Picked = [reverse || Id =:= Selected],
+    case Shown of
+        working ->
+            [Before, After] = binary:split(Text, spinner(Beat)),
+            [
+                {Picked ++ colour(Shown), Before},
+                {Picked ++ [bold, accent], spinner(Beat)},
+                {Picked ++ colour(Shown), After}
+            ];
+        _ ->
+            [{Picked ++ colour(Shown), Text}]
+    end.
+
+labelled(working, Beat) -> <<(spinner(Beat))/binary, " ", (label(working))/binary>>;
+labelled(Shown, _Beat) -> label(Shown).
+
+spinner(Beat) ->
+    binary:part(?SPINNER, Beat rem 10 * 3, 3).
 
 label(handoff) -> ~"handoff";
 label(held) -> ~"budget";
@@ -1266,10 +1303,10 @@ rule(Cols) ->
 %% The rule under the log moves while the selected session works: a spinner,
 %% a light passing over the word and how long the turn has run.
 foot(#{beat := Beat}, [#{state := working, since := Since}], #{now := Now}, Cols) ->
-    Spin = binary:part(?SPINNER, Beat rem 10 * 3, 3),
+    Spin = spinner(Beat),
     Word = ~"Working",
     Head = Beat rem (byte_size(Word) + 6) - 3,
-    [{[dim], ~"── "}, {[violet], Spin}, {[], ~" "}] ++ shimmer(Word, 0, Head) ++
+    [{[dim], ~"── "}, {[accent], Spin}, {[], ~" "}] ++ shimmer(Word, 0, Head) ++
         [{[dim], <<(~" · ")/binary, (age(Now - Since))/binary, " ", (dashes(Cols))/binary>>}];
 foot(_Ui, _Chosen, _View, Cols) ->
     rule(Cols).
@@ -1280,8 +1317,8 @@ shimmer(<<>>, _At, _Head) ->
     [].
 
 glint(0) -> [bold, glow];
-glint(1) -> [lilac];
-glint(_) -> [violet].
+glint(1) -> [tan];
+glint(_) -> [ember].
 
 %% What a session spent of its budget, where one is set.
 budget(#{turns := Turns, usd := Usd}) ->
@@ -1324,7 +1361,7 @@ body(Ui, View, Cols, Body) ->
 %% A question with its options numbered, as the operator answers it.
 asking(#{text := Text, header := Header, options := Options, multi := Multi}) ->
     Asked =
-        [{[bold, violet], ~"✦ "}] ++ [{[dim], <<Header/binary, "  ">>} || Header =/= <<>>] ++
+        [{[bold, accent], ~"✦ "}] ++ [{[dim], <<Header/binary, "  ">>} || Header =/= <<>>] ++
             [{[bold], Text}],
     Hint =
         case Multi of
@@ -1335,7 +1372,7 @@ asking(#{text := Text, header := Header, options := Options, multi := Multi}) ->
 
 numbered([#{label := Label, about := About} | Options], Number) ->
     Line =
-        [{[bold, sky], format("  ~b  ", [Number])}, {[bold], Label}] ++
+        [{[bold, tan], format("  ~b  ", [Number])}, {[bold], Label}] ++
             [{[dim], <<"  ", About/binary>>} || About =/= <<>>],
     [Line | numbered(Options, Number + 1)];
 numbered([], _Number) ->
@@ -1468,17 +1505,102 @@ shade([{Sgr, Text} | Spans], [{Start, Length} | Later] = Ranges, At, Style) ->
         end,
     [{(Sgr -- Style) ++ Style, Head} | shade([{Sgr, Rest} | Spans], Left, At + Bytes, Style)].
 
+%% A line wider than the row breaks at a space, the last one in the row
+%% that leaves the row at least a third full, else where the row ends. A row
+%% narrower than ?WORDS_MIN columns breaks where it ends. The rows after the
+%% first are set in under the text, past the line's indent and its mark. The
+%% indent is read from the text, not the spans, so a line that a search marks
+%% wraps into the same rows.
 wrap(Line, Cols) ->
+    Hang = hang(text(Line), Cols),
+    wrapped(Line, Cols, Hang, indent(Line, Hang)).
+
+wrapped(Line, Cols, Hang, Indent) ->
     case take(Line, Cols) of
-        {Row, []} -> [Row];
-        {[], [{Style, Text} | Spans]} -> wider(Style, shikisha_width:first(Text), Spans, Cols);
-        {Row, Rest} -> [Row | wrap(Rest, Cols)]
+        {Row, []} ->
+            [Row];
+        {[], [{Style, Text} | Spans]} ->
+            wider(Style, shikisha_width:first(Text), Spans, Cols, Hang, Indent);
+        {Row, [{Style, Text} | Spans]} when Indent =/= [], Row =:= Indent ->
+            wider(Style, shikisha_width:first(Text), Spans, Cols, Hang, Indent);
+        {Row, Rest} when Cols < ?WORDS_MIN ->
+            [Row | wrapped(Indent ++ Rest, Cols, Hang, Indent)];
+        {Row, Rest} ->
+            {Kept, Moved} = broken(Row, Rest, most(Hang + 1, Cols div 3)),
+            [Kept | wrapped(Indent ++ Moved, Cols, Hang, Indent)]
     end.
 
 %% A cluster wider than the row gets a row to itself. The terminal cuts it,
 %% and what comes after it starts on the next row where it can be read.
-wider(Style, {Cluster, Tail}, Spans, Cols) ->
-    [[{Style, Cluster}] | wrap([{Style, Tail} | Spans], Cols)].
+wider(Style, {Cluster, Tail}, Spans, Cols, Hang, Indent) ->
+    [[{Style, Cluster}] | wrapped(Indent ++ [{Style, Tail} | Spans], Cols, Hang, Indent)].
+
+%% The columns before the text: the spaces a line starts with and a mark of
+%% one column with a space after it. None when that is half the row or more.
+hang(Text, Cols) ->
+    Lead = byte_size(Text) - byte_size(trim(Text, leading, " ")),
+    <<_:Lead/binary, After/binary>> = Text,
+    Mark =
+        case After of
+            <<Char/utf8, " ", _/binary>> when ?MARK(Char) -> 2;
+            _ -> 0
+        end,
+    case Lead + Mark of
+        Hang when Hang * 2 < Cols -> Hang;
+        _ -> 0
+    end.
+
+indent(_Line, 0) ->
+    [];
+indent(Line, Hang) ->
+    Style = [shade || lists:member(shade, lists:append([Style || {Style, _} <- Line]))],
+    [{Style, binary:copy(~" ", Hang)}].
+
+%% The row up to the last space at or past column `Min`, and the rest of the
+%% line after that space. A row that ends where a word ends is kept whole.
+broken(Row, [{_, <<" ", _/binary>>} | _] = Rest, _Min) ->
+    {Row, unspaced(Rest)};
+broken(Row, Rest, Min) ->
+    case space(Row, 0, 0, Min, none) of
+        none ->
+            {Row, Rest};
+        {Index, At} ->
+            {Before, [{Style, Text} | After]} = apart(Index, Row),
+            <<Head:At/binary, " ", Tail/binary>> = Text,
+            {
+                Before ++ [{Style, Head} || Head =/= <<>>],
+                [{Style, Tail} || Tail =/= <<>>] ++ After ++ Rest
+            }
+    end.
+
+space([{_, Text} | Spans], Index, Column, Min, Found) ->
+    Here = [
+        At
+     || {At, _} <- binary:matches(Text, ~" "),
+        Column + shikisha_width:width(binary:part(Text, 0, At)) >= Min
+    ],
+    Next =
+        case lists:reverse(Here) of
+            [Last | _] -> {Index, Last};
+            [] -> Found
+        end,
+    space(Spans, Index + 1, Column + shikisha_width:width(Text), Min, Next);
+space([], _Index, _Column, _Min, Found) ->
+    Found.
+
+apart(0, Spans) ->
+    {[], Spans};
+apart(Count, [Span | Spans]) ->
+    {Before, After} = apart(Count - 1, Spans),
+    {[Span | Before], After}.
+
+unspaced([{Style, Text} | Spans]) ->
+    case trim(Text, leading, " ") of
+        <<>> -> unspaced(Spans);
+        Rest -> [{Style, Rest} | Spans]
+    end;
+unspaced([]) ->
+    [].
 
 %% Room is counted in terminal columns, so a wide character takes two.
 take([{Style, Text} | Spans], Room) when Room > 0 ->
@@ -1515,7 +1637,7 @@ footer(_Ui, [#{pending := [#{tool := ~"AskUserQuestion", input := Input} | _]}],
     is_map(Input)
 ->
     case shikisha_proto:questions(~"AskUserQuestion", Input) of
-        [#{text := Text} | _] -> [{[bold, violet], format(" a answers · d deny · ~ts", [Text])}];
+        [#{text := Text} | _] -> [{[bold, accent], format(" a answers · d deny · ~ts", [Text])}];
         none -> [{[bold, red], ~" a allow · d deny · AskUserQuestion"}]
     end;
 footer(_Ui, [#{pending := [#{tool := Tool, summary := Summary, lines := 0} | _]}], _Cols) ->
@@ -1600,6 +1722,9 @@ style(yellow = Style) -> {ok, Style};
 style(blue = Style) -> {ok, Style};
 style(magenta = Style) -> {ok, Style};
 style(cyan = Style) -> {ok, Style};
+style(accent = Style) -> {ok, Style};
+style(tan = Style) -> {ok, Style};
+style(ember = Style) -> {ok, Style};
 style(violet = Style) -> {ok, Style};
 style(lilac = Style) -> {ok, Style};
 style(glow = Style) -> {ok, Style};
@@ -1621,12 +1746,17 @@ code(magenta) -> ~"\e[35m";
 %% colour after it in the style still sets the text.
 code(shade) -> ~"\e[48;5;236m\e[97m";
 code(cyan) -> ~"\e[36m";
-%% The accents are 24-bit: violet for what the agent says, sky for the tools
-%% it runs, and lilac and glow for the light that moves over a working rule.
-code(violet) -> ~"\e[38;2;167;139;250m";
-code(lilac) -> ~"\e[38;2;196;181;253m";
-code(glow) -> ~"\e[38;2;245;243;255m";
-code(sky) -> ~"\e[38;2;125;211;252m";
+%% The accents are asobi.dev's, in 24-bit colour and never as a background:
+%% vermilion for what the agent says, tan for the tools it runs, and ember
+%% and cream for the light that moves over a working rule. `violet`, `lilac`
+%% and `sky` are the names of an earlier palette that logs on disk may hold.
+code(accent) -> ~"\e[38;2;255;111;78m";
+code(tan) -> ~"\e[38;2;209;143;90m";
+code(ember) -> ~"\e[38;2;227;139;31m";
+code(glow) -> ~"\e[38;2;251;246;236m";
+code(violet) -> code(accent);
+code(lilac) -> code(tan);
+code(sky) -> code(tan);
 %% A style from a newer daemon is drawn plain, not a crash of the console.
 code(_Unknown) -> ~"".
 

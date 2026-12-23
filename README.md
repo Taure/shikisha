@@ -353,11 +353,17 @@ shikisha: loaded shikisha_fleet shikisha_session from /home/me/shikisha/_build/d
   `your turn` and `permission` count as waiting on you, in the header and
   for `tab`. Whether a turn was read is kept by the daemon, so it holds
   across consoles and after you detach, but not across a daemon restart.
-- In the log, what the agent says starts with a violet `✦`; a tool it runs
-  starts with `▸` and its name in blue, and what it gives back is dimmed.
+- In the log, what the agent says starts with a vermilion `✦`; a tool it
+  runs starts with `▸` and its name in tan, and what it gives back is
+  dimmed. What a tool with a short name was called with starts in one
+  column, so a run of calls reads down.
+- A long line wraps where a word ends, and its later rows are set in under
+  the text past its mark. A word wider than the row is cut at its edge.
 - While the selected session works, the rule under its log spins, a light
-  passes over `Working` and it says how long the turn has run. The console
-  draws ten frames a second only then. The accents are 24-bit colours.
+  passes over `Working` and it says how long the turn has run. Every session
+  that works has a spinner before its state in the list. The console draws
+  ten frames a second only while one works. The accents are asobi.dev's, as
+  24-bit text colours; the console never paints a background.
 - A permission prompt from the CLI parks the session until you answer it.
   The prompt shows the first line of the command, at most 200 characters. A
   trailing `…` means there is more that is not shown.

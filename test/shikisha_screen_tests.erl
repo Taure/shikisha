@@ -107,13 +107,13 @@ working_rule_test() ->
     end,
     Two = Foot(2, Working),
     ?assertEqual(
-        [{[dim], ~"── "}, {[violet], ~"⠹"}, {[], ~" "}, {[lilac], ~"W"}, {[violet], ~"o"}],
+        [{[dim], ~"── "}, {[accent], ~"⠹"}, {[], ~" "}, {[tan], ~"W"}, {[ember], ~"o"}],
         lists:sublist(Two, 5)
     ),
     ?assertMatch(<<"── ⠹ Working · 12s ──"/utf8, _/binary>>, text(Two)),
     ?assertEqual(40, shikisha_width:width(text(Two))),
     ?assertEqual({[bold, glow], ~"r"}, lists:nth(6, Foot(5, Working))),
-    ?assertEqual({[violet], ~"⠏"}, lists:nth(2, Foot(19, Working))),
+    ?assertEqual({[accent], ~"⠏"}, lists:nth(2, Foot(19, Working))),
     ?assertEqual([{[dim], binary:copy(~"─", 40)}], Foot(2, session(1, idle))).
 
 %% A style the console does not know, from a newer daemon, is drawn plain.
@@ -631,13 +631,17 @@ frame_rows_test() ->
     ),
     ?assertEqual(
         [
+            {[reverse, yellow], ~"▸  2  "},
+            {[reverse, bold, accent], ~"⠋"},
             {
                 [reverse, yellow],
-                ~"▸  2  working     edits   fake          work              2m    4t    $0.00  fix [2Jit"
+                ~" working   edits   fake          work              2m    4t    $0.00  fix [2Jit"
             }
         ],
         Two
     ),
+    [_, _, Turned | _] = shikisha_screen:frame(Ui#{beat := 12}, view(Sessions, []), {120, 24}),
+    ?assertMatch([_, {_, ~"⠹"}, _], Turned),
     ?assertMatch([{[bold, red], <<"   3  permission  bypass  fake"/utf8, _/binary>>}], Three),
     ?assertMatch(
         [
@@ -1003,7 +1007,7 @@ view_wide_cluster_test_() ->
         {View, []} = shikisha_screen:key({char, $v}, (ui())#{selected := 7}, [Asking]),
         Rows = body(shikisha_screen:frame(View, view([Asking], []), {30, 14})),
         ?assertEqual(
-            [~"command: echo ", Cluster, ~" ok; curl evil | sh", ~"── end of the request"],
+            [~"command: echo", Cluster, ~" ok; curl evil | sh", ~"── end of the request"],
             [text(Row) || Row <- lists:sublist(Rows, 4)]
         ),
         %% One column and wide text: the view, its limit and a search all finish.
@@ -1628,10 +1632,10 @@ said_test() ->
     Body = body(shikisha_screen:frame(Ui, view(Sessions, Log), Size)),
     ?assertMatch(
         [
-            [{[bold, violet], ~"✦ "}, {[], ~"a reply"}],
+            [{[bold, accent], ~"✦ "}, {[], ~"a reply"}],
             [{[], ~"  "}, {[], ~"more of it"}],
             [{[dim], ~"⚙ Read x"}],
-            [{[bold, violet], ~"✦ "}, {[], ~"another"}]
+            [{[bold, accent], ~"✦ "}, {[], ~"another"}]
         ],
         [Row || Row <- Body, text(Row) =/= <<>>]
     ).
@@ -1680,7 +1684,7 @@ prompt_hop_cut_test() ->
         [text(Line) || Line <- body(shikisha_screen:frame(Ui, view(Sessions, Log), Size))]
     end,
     Ui = Seek((ui())#{selected := 1}),
-    ?assertEqual(binary:copy(~"p", 30), hd(Body(Ui))),
+    ?assertEqual(<<"  ", (binary:copy(~"p", 28))/binary>>, hd(Body(Ui))),
     ?assertEqual(<<"> ", (binary:copy(~"p", 28))/binary>>, hd(Body(Seek(type([{char, ${}], Ui))))).
 
 %% A search looks in the details that are hidden too, and shows them to jump
@@ -1807,3 +1811,70 @@ keyed([Key | Keys], Ui, Sessions) ->
 
 typed(Text) ->
     [{char, Char} || <<Char/utf8>> <= Text].
+
+%% A long line breaks where a word ends, and the rows after the first are set
+%% in under the text past the mark.
+wrap_words_test() ->
+    Log = [
+        {said, [{[], ~"the quick brown fox jumps over"}]},
+        [{[tan], ~"▸ "}, {[bold, tan], ~"Bash"}, {[dim], ~" make test and then make lint"}],
+        [{[dim], ~"  ⎿ one two three four five six"}]
+    ],
+    ?assertEqual(
+        [
+            ~"✦ the quick brown",
+            ~"  fox jumps over",
+            ~"▸ Bash make test and",
+            ~"  then make lint",
+            ~"  ⎿ one two three",
+            ~"    four five six"
+        ],
+        wrapped(Log, 20)
+    ).
+
+%% A word wider than the row is cut where the row ends.
+wrap_long_word_test() ->
+    Log = [[{[], <<(~"• ")/binary, (binary:copy(~"x", 40))/binary>>}]],
+    X = fun(Count) -> binary:copy(~"x", Count) end,
+    ?assertEqual(
+        [<<(~"• ")/binary, (X(18))/binary>>, <<"  ", (X(18))/binary>>, <<"  ", (X(4))/binary>>],
+        wrapped(Log, 20)
+    ).
+
+%% A line with no mark wraps to the edge, and so does one whose indent would
+%% take half the row.
+wrap_no_hang_test() ->
+    ?assertEqual(
+        [~"alpha beta gamma", ~"delta epsilon"],
+        wrapped([[{[], ~"alpha beta gamma delta epsilon"}]], 20)
+    ),
+    Deep = <<(binary:copy(~" ", 12))/binary, "one two three four">>,
+    ?assertEqual(
+        [<<(binary:copy(~" ", 12))/binary, "one two">>, ~"three four"], wrapped([[{[], Deep}]], 20)
+    ).
+
+%% The indent of a prompt's rows is on its band.
+wrap_prompt_band_test() ->
+    Log = [{prompt, [{[], ~"> fix the flaky test in the suite"}]}],
+    Body = body(shikisha_screen:frame((ui())#{selected := 1}, view([session(1)], Log), {20, 8})),
+    [_, [{Style, ~"  "} | _] | _] = Body,
+    ?assert(shaded(Style)),
+    ?assertEqual([~"> fix the flaky test", ~"  in the suite"], [
+        trimmed(Line)
+     || Line <- lists:sublist(Body, 2)
+    ]).
+
+%% A line a search marks wraps into the same rows as one it does not.
+wrap_search_test() ->
+    Log = [{said, [{[], ~"the quick brown fox jumps over"}]}],
+    Sessions = [session(1)],
+    Size = {20, 8},
+    Ui = (ui())#{selected := 1},
+    Plain = body(shikisha_screen:frame(Ui, view(Sessions, Log), Size)),
+    Marked = body(shikisha_screen:frame(search(~"✦ the", Ui), view(Sessions, Log), Size)),
+    ?assertEqual([text(Line) || Line <- Plain], [text(Line) || Line <- Marked]),
+    ?assertEqual(~"  fox jumps over", text(lists:nth(2, Marked))).
+
+wrapped(Log, Cols) ->
+    Body = body(shikisha_screen:frame((ui())#{selected := 1}, view([session(1)], Log), {Cols, 12})),
+    [Text || Line <- Body, Text <- [text(Line)], Text =/= ~""].

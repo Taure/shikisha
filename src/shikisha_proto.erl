@@ -46,6 +46,7 @@
 -export_type([event/0, permission/0, result/0, limit/0, question/0, option/0]).
 
 -define(COST_MAX, 1.0e9).
+-define(TOOL_COLS, 5).
 -define(QUESTIONS_MAX, 4).
 -define(OPTIONS_MAX, 8).
 -define(QUESTION_BYTES, 2000).
@@ -177,11 +178,16 @@ asked(Id, Tool, Input) ->
     },
     {permission, Permission, Detail}.
 
-%% The line of the log for a tool that is called.
+%% The line of the log for a tool that is called. What it was called with
+%% starts in one column for the tools with short names, to be read down.
 -spec called(binary(), map()) -> shikisha_screen:line().
 called(Tool, Input) ->
     Summary = summary(Input),
-    [{[sky], ~"▸ "}, {[bold, sky], binary:copy(Tool)}, {[dim], <<" ", Summary/binary>>}].
+    Gap = binary:copy(~" ", gap(?TOOL_COLS - shikisha_width:width(Tool))),
+    [{[tan], ~"▸ "}, {[bold, tan], binary:copy(Tool)}, {[dim], <<Gap/binary, Summary/binary>>}].
+
+gap(Left) when Left > 0 -> Left + 1;
+gap(_Left) -> 1.
 
 %% What the agent says, marked `said` for the console to set it apart from
 %% the tools around it; the text is as it was written.
