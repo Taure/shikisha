@@ -3,7 +3,7 @@
 
 -include_lib("kernel/include/logger.hrl").
 
--export([start_link/1, request/2]).
+-export([start_link/1, request/2, over/3]).
 -export([init/1, callback_mode/0, handle_event/4, terminate/3, code_change/4]).
 
 -type id() :: pos_integer().
@@ -38,7 +38,13 @@
     turns := non_neg_integer(),
     cost := number(),
     usage := limit() | undefined,
-    restarts := non_neg_integer()
+    restarts := non_neg_integer(),
+    held := boolean(),
+    budget := spent() | none
+}.
+%% How much of each budget that is set was spent since it was renewed.
+-type spent() :: #{
+    turns := {integer(), pos_integer()} | none, usd := {number(), pos_integer()} | none
 }.
 %% A limit as it is shown: with the seconds left until its window starts
 %% over, by the daemon's clock.
@@ -48,6 +54,8 @@
     resets := integer() | undefined,
     left := integer() | undefined
 }.
+%% A budget from the environment, in whole dollars and in turns.
+-type budget() :: #{usd := pos_integer() | none, turns := pos_integer() | none}.
 -type request() ::
     info
     | log
@@ -57,6 +65,7 @@
     | {deny, binary(), binary()}
     | {mode, binary()}
     | {title, binary()}
+    | renew
     | interrupt
     | entry.
 
@@ -125,6 +134,8 @@ init(#{id := Id, cwd := Cwd, command := Command} = Opts) ->
             turns => maps:get(turns, Opts, 0),
             cost => Cost,
             spent => Cost,
+            mark => {maps:get(turns, Opts, 0), Cost},
+            held => false,
             usage => undefined,
             restarts => 0,
             since => erlang:monotonic_time(second),
@@ -204,6 +215,8 @@ handle_event({call, From}, entry, _State, Data) ->
     {keep_state_and_data, [{reply, From, entry(Data)}]};
 handle_event({call, From}, _Request, exited, _Data) ->
     {keep_state_and_data, [{reply, From, {error, exited}}]};
+handle_event({call, From}, {send, _Text}, _State, #{held := true}) ->
+    {keep_state_and_data, [{reply, From, {error, over_budget}}]};
 handle_event({call, From}, {send, Text}, State, Data) ->
     case {shikisha_proto:valid(Text), State} of
         {false, _} -> {keep_state_and_data, [{reply, From, {error, invalid_text}}]};
@@ -236,6 +249,11 @@ handle_event({call, From}, {allow, _Other}, awaiting_permission, _Data) ->
     {keep_state_and_data, [{reply, From, {error, another_request}}]};
 handle_event({call, From}, {deny, _Other, _Message}, awaiting_permission, _Data) ->
     {keep_state_and_data, [{reply, From, {error, another_request}}]};
+handle_event({call, From}, renew, _State, #{held := true, turns := Turns, cost := Cost} = Data) ->
+    Renewed = note([{[yellow], ~"· budget renewed"}], Data#{held := false, mark := {Turns, Cost}}),
+    {keep_state, Renewed, [{reply, From, ok}]};
+handle_event({call, From}, renew, _State, _Data) ->
+    {keep_state_and_data, [{reply, From, {error, not_held}}]};
 handle_event({call, From}, {title, Text}, _State, Data) ->
     case titled(Text) of
         {ok, Title} ->
@@ -288,13 +306,19 @@ last(Data) ->
 %% Called by `shikisha_reload` with the session held still. A build that
 %% changes what `Data` holds carries the old shape over here.
 code_change(_Vsn, State, Data, _Extra) ->
-    {ok, State, limited(stored(State, measured(numbered(driven(Data)))))}.
+    {ok, State, budgeted(limited(stored(State, measured(numbered(driven(Data))))))}.
 
 %% A session from before the window of a limit was kept knows its use alone.
 limited(#{usage := Used} = Data) when is_number(Used) ->
     Data#{usage := #{window => <<>>, used => Used, resets => undefined}};
 limited(Data) ->
     Data.
+
+%% A session from before there was a budget counts from now.
+budgeted(#{held := _} = Data) ->
+    Data;
+budgeted(Data) ->
+    Data#{mark => {maps:get(turns, Data, 0), maps:get(cost, Data, 0)}, held => false}.
 
 driven(#{agent := _, driver := Driver, dstate := DState} = Data) ->
     Data#{dstate := Driver:code_change(DState)};
@@ -398,13 +422,43 @@ event({result, Result}, _State, #{turns := Turns, spent := Spent} = Data) ->
             _ -> working
         end,
     Done = Data#{turns := Turns + Ran, cost := total(Spent, Cost), restarts := 0, pending := []},
-    {next_state, Next, keep(note([Line], Done))};
+    {next_state, Next, keep(held(note([Line], Done)))};
 event({usage, Used}, _State, Data) ->
     {keep_state, Data#{usage := Used}};
 event({noise, Line}, _State, Data) ->
     {keep_state, note([{[yellow], <<"! ", Line/binary>>}], Data)};
 event(ignore, _State, _Data) ->
     keep_state_and_data.
+
+%% The budget is looked at when a turn ends, never during one: the CLI gives
+%% its turns and cost only then. A session over it takes no message until the
+%% operator renews it, which counts from there.
+held(#{held := true} = Data) ->
+    Data;
+held(#{turns := Turns, cost := Cost, mark := {Since, From}} = Data) ->
+    case over(Turns - Since, Cost - From, budget()) of
+        true ->
+            Line = format("! budget spent: ~b turns and $~.2f since it was last renewed", [
+                Turns - Since, float(Cost - From)
+            ]),
+            note([{[bold, yellow], Line}], Data#{held := true});
+        false ->
+            Data
+    end.
+
+-spec over(integer(), number(), budget()) -> boolean().
+over(Turns, _Cost, #{turns := Most}) when is_integer(Most), Turns >= Most -> true;
+over(_Turns, Cost, #{usd := Most}) when is_integer(Most), Cost >= Most -> true;
+over(_Turns, _Cost, _Budget) -> false.
+
+budget() ->
+    #{
+        usd => application:get_env(shikisha, budget_usd, none),
+        turns => application:get_env(shikisha, budget_turns, none)
+    }.
+
+format(Format, Args) ->
+    iolist_to_binary(io_lib:format(Format, Args)).
 
 %% A sum that is no amount of money is not shown: the cost stays what it was.
 total(Spent, Cost) ->
@@ -684,11 +738,16 @@ info(State, Data) ->
             turns,
             cost,
             usage,
-            restarts
+            restarts,
+            held
         ],
         Data
     ),
-    Shown#{state => State, usage => remaining(maps:get(usage, Data))}.
+    Shown#{
+        state => State,
+        usage => remaining(maps:get(usage, Data)),
+        budget => spent(Data, budget())
+    }.
 
 remaining(#{resets := At} = Usage) when is_integer(At) ->
     Usage#{left => max(0, At - os:system_time(second))};
@@ -696,3 +755,11 @@ remaining(#{} = Usage) ->
     Usage#{left => undefined};
 remaining(undefined) ->
     undefined.
+
+spent(_Data, #{turns := none, usd := none}) ->
+    none;
+spent(#{turns := Turns, cost := Cost, mark := {Since, From}}, #{turns := MostTurns, usd := MostUsd}) ->
+    #{turns => against(Turns - Since, MostTurns), usd => against(Cost - From, MostUsd)}.
+
+against(_Spent, none) -> none;
+against(Spent, Most) -> {Spent, Most}.

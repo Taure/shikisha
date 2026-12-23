@@ -18,6 +18,7 @@
     | {mode, id(), binary()}
     | {title, id(), binary()}
     | {wait, id()}
+    | {renew, id()}
     | {interrupt, id()}
     | {close, id()}
     | shutdown
@@ -26,7 +27,7 @@
 
 -export_type([request/0]).
 
--define(VERSION, 11).
+-define(VERSION, 12).
 -define(TURN_MS, 5000).
 
 -spec start_link(gen_tcp:socket()) -> pid().
@@ -168,6 +169,8 @@ handle({title, Id, Text}) when is_integer(Id) ->
     shikisha:title(Id, Text);
 handle({wait, Id}) when is_integer(Id) ->
     waits(Id);
+handle({renew, Id}) when is_integer(Id) ->
+    shikisha:renew(Id);
 handle({interrupt, Id}) when is_integer(Id) ->
     shikisha:interrupt(Id);
 handle({close, Id}) when is_integer(Id) ->

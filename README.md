@@ -53,6 +53,7 @@ _build/default/bin/shikisha
 | `shikisha send ID TEXT` | send a message to a session |
 | `shikisha title ID TEXT` | rename a session |
 | `shikisha wait ID [SECONDS]` | wait until a session waits on you, and print its state: `idle`, `awaiting_permission` or `exited`; status 1 when the time runs out |
+| `shikisha renew ID` | let a session that spent its budget go on |
 | `shikisha allow ID REQUEST` | allow that permission request |
 | `shikisha deny ID REQUEST [REASON]` | deny it, and tell the session why |
 
@@ -65,6 +66,7 @@ _build/default/bin/shikisha
 | `v` | read the whole permission request before you answer |
 | `m` | switch the permission mode: ask, edits, auto, plan |
 | `c` | interrupt the running turn |
+| `C` | renew the budget of a session that spent it |
 | `x` | close the session and kill its `claude` process and what it started |
 | `r` | rename the session |
 | `o` | write the whole log into the terminal's own scrollback |
@@ -380,6 +382,21 @@ from the environment of the `shikisha` that starts it, so they take effect at
 its next start and a later `SHIKISHA_MAX_SESSIONS=8 shikisha new` changes
 nothing. `SHIKISHA_MIN_FREE_MB=0` turns
 the memory check off.
+
+### Budget
+
+`SHIKISHA_BUDGET_TURNS` and `SHIKISHA_BUDGET_USD` (whole dollars) give every
+session a budget. Neither is set by default, so there is no budget. They are
+read when the daemon starts, like the limits above.
+
+The budget is checked when a turn ends, since that is when the CLI reports
+its turns and cost. A turn that is running is never cut short. Once a session
+has spent its budget, its row says `budget` and it takes no new message until
+you renew it with `C` in the console or `shikisha renew ID`. A message from a
+script is refused the same way. Renewing counts the budget again from that
+point.
+
+A session resumed after a daemon restart counts its budget from the restart.
 
 ## Privacy
 

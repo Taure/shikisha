@@ -28,6 +28,7 @@ command_test_() ->
             {["title", "3", "the", "parser"], {title, 3, ~"the parser"}},
             {["wait", "3"], {wait, 3, none}},
             {["wait", "3", "90"], {wait, 3, 90}},
+            {["renew", "3"], {renew, 3}},
             {["allow", "3", "req-1"], {allow, 3, ~"req-1"}},
             {["deny", "3", "req-1"], {deny, 3, ~"req-1"}},
             {["deny", "3", "req-1", "not", "now"], {deny, 3, ~"req-1", ~"not now"}}
@@ -71,6 +72,8 @@ usage_test_() ->
             ["wait", "3", "1234567"],
             ["wait", "3", "x"],
             ["wait", "3", "5", "6"],
+            ["renew"],
+            ["renew", "3", "now"],
             ["title", "3"],
             ["title", "3", " "],
             ["title", "x", "name"],

@@ -7,7 +7,9 @@
 %% it remembered.
 code_change_test() ->
     Old = #{id => 1, cwd => ~"/work", pending => []},
-    Unkept = #{history => undefined, stored => none, saving => false},
+    Unkept = #{
+        history => undefined, stored => none, saving => false, held => false, mark => {0, 0}
+    },
     ?assertEqual(
         {ok, working,
             maps:merge(
@@ -86,3 +88,15 @@ code_change_history_test() ->
     after
         application:unset_env(shikisha, socket)
     end.
+
+over_test_() ->
+    None = #{usd => none, turns => none},
+    [
+        ?_assertNot(shikisha_session:over(500, 900, None)),
+        ?_assert(shikisha_session:over(3, 0, None#{turns := 3})),
+        ?_assertNot(shikisha_session:over(2, 0, None#{turns := 3})),
+        ?_assert(shikisha_session:over(0, 10.0, None#{usd := 10})),
+        ?_assertNot(shikisha_session:over(0, 9.99, None#{usd := 10})),
+        ?_assert(shikisha_session:over(1, 10, #{usd => 10, turns => 3})),
+        ?_assert(shikisha_session:over(3, 0.5, #{usd => 10, turns => 3}))
+    ].
