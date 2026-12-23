@@ -249,6 +249,7 @@ handle_event({call, From}, {mode, Mode}, _State, #{driver := Driver, dstate := D
 handle_event({call, From}, interrupt, State, #{driver := Driver, dstate := DState} = Data) when
     State =/= idle
 ->
+    ok = shikisha_reap:dropped(maps:get(os_pid, Data)),
     {next_state, Next, Interrupted} = stepped(Driver:interrupt(DState), State, Data),
     {next_state, Next, Interrupted, [{reply, From, ok}]};
 handle_event({call, From}, interrupt, idle, _Data) ->

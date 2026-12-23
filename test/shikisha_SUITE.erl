@@ -27,6 +27,7 @@
     missing_command/1,
     stop_kills/1,
     stop_reaps/1,
+    interrupt_drops/1,
     watch/1,
     fleet_restart/1,
     driven/1,
@@ -81,6 +82,7 @@ all() ->
         missing_command,
         stop_kills,
         stop_reaps,
+        interrupt_drops,
         watch,
         fleet_restart,
         driven,
@@ -275,6 +277,25 @@ interrupt(_Config) ->
     ok = shikisha:interrupt(Id),
     _ = state(Id, idle),
     ?assertEqual(~"✗ error_during_execution", lists:last(log(Id))).
+
+%% What the CLI drops on an interrupt is stopped. What it still holds is not,
+%% and neither is the CLI.
+interrupt_drops(_Config) ->
+    {ok, Id} = shikisha:start_session(#{prompt => ~"drops"}),
+    until(fun() -> [L || <<"child ", _/binary>> = L <- log(Id)] =/= [] end),
+    [<<"child ", Pids/binary>>] = [L || <<"child ", _/binary>> = L <- log(Id)],
+    [Child, ~"kept", Kept] = binary:split(Pids, ~" ", [global]),
+    [Dropped, Held] = [binary_to_integer(Pid) || Pid <- [Child, Kept]],
+    #{state := working, os_pid := OsPid} = info(Id),
+    ?assert(alive(Dropped)),
+    ok = shikisha:interrupt(Id),
+    _ = state(Id, idle),
+    until(fun() -> not alive(Dropped) end),
+    timer:sleep(500),
+    ?assert(alive(Held)),
+    ?assert(alive(OsPid)),
+    ok = shikisha:stop_session(Id),
+    until(fun() -> not alive(Held) end).
 
 resume(_Config) ->
     {ok, Id} = shikisha:start_session(#{prompt => ~"hi"}),
