@@ -139,8 +139,10 @@ shows "any key closes this"
 $tmux send-keys Escape
 shows "a allow"
 
+# The turn ends while the console shows the session, so it is read: idle,
+# not your turn.
 $tmux send-keys a
-shows "your turn"
+shows "1  idle"
 
 $tmux send-keys q
 tries=0
