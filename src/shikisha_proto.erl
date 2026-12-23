@@ -24,13 +24,19 @@
     | {permission, permission(), [shikisha_screen:line()]}
     | {cancel, binary()}
     | {result, result()}
-    | {usage, number()}
+    | {usage, limit()}
     | {noise, binary()}
     | ignore.
 
--export_type([event/0, permission/0, result/0]).
+%% How much of a window of the account's rate limit is used, from 0 to 1,
+%% and when the window starts over, in seconds since the epoch.
+-type limit() :: #{window := binary(), used := number(), resets := integer() | undefined}.
+
+-export_type([event/0, permission/0, result/0, limit/0]).
 
 -define(COST_MAX, 1.0e9).
+-define(WINDOW_BYTES, 64).
+-define(MOMENT_MAX, (1 bsl 40)).
 -define(SUMMARY_KEYS, [
     ~"command",
     ~"file_path",
@@ -162,13 +168,21 @@ called(Tool, Input) ->
     Summary = summary(Input),
     [{[green], ~"⏺ "}, {[bold], binary:copy(Tool)}, {[], <<" ", Summary/binary>>}].
 
-usage(#{~"rateLimitType" := Window, ~"unifiedWindows" := Windows}) ->
+usage(#{~"rateLimitType" := Window, ~"unifiedWindows" := Windows} = Info) when
+    is_binary(Window), byte_size(Window) =< ?WINDOW_BYTES, is_map(Windows)
+->
     case Windows of
-        #{Window := #{~"utilization" := Used}} when is_number(Used) -> {usage, Used};
-        #{} -> ignore
+        #{Window := #{~"utilization" := Used} = Shown} when is_number(Used), Used >= 0 ->
+            At = maps:get(~"resetsAt", Shown, maps:get(~"resetsAt", Info, undefined)),
+            {usage, #{window => binary:copy(Window), used => Used, resets => moment(At)}};
+        #{} ->
+            ignore
     end;
 usage(_) ->
     ignore.
+
+moment(At) when is_integer(At), At > 0, At < ?MOMENT_MAX -> At;
+moment(_) -> undefined.
 
 %% A line that is no JSON, as text that can be shown.
 -spec noise(binary()) -> binary().

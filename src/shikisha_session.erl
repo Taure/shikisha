@@ -37,8 +37,16 @@
     pending := [shikisha_proto:permission()],
     turns := non_neg_integer(),
     cost := number(),
-    usage := number() | undefined,
+    usage := limit() | undefined,
     restarts := non_neg_integer()
+}.
+%% A limit as it is shown: with the seconds left until its window starts
+%% over, by the daemon's clock.
+-type limit() :: #{
+    window := binary(),
+    used := number(),
+    resets := integer() | undefined,
+    left := integer() | undefined
 }.
 -type request() ::
     info
@@ -280,7 +288,13 @@ last(Data) ->
 %% Called by `shikisha_reload` with the session held still. A build that
 %% changes what `Data` holds carries the old shape over here.
 code_change(_Vsn, State, Data, _Extra) ->
-    {ok, State, stored(State, measured(numbered(driven(Data))))}.
+    {ok, State, limited(stored(State, measured(numbered(driven(Data)))))}.
+
+%% A session from before the window of a limit was kept knows its use alone.
+limited(#{usage := Used} = Data) when is_number(Used) ->
+    Data#{usage := #{window => <<>>, used => Used, resets => undefined}};
+limited(Data) ->
+    Data.
 
 driven(#{agent := _, driver := Driver, dstate := DState} = Data) ->
     Data#{dstate := Driver:code_change(DState)};
@@ -674,4 +688,11 @@ info(State, Data) ->
         ],
         Data
     ),
-    Shown#{state => State}.
+    Shown#{state => State, usage => remaining(maps:get(usage, Data))}.
+
+remaining(#{resets := At} = Usage) when is_integer(At) ->
+    Usage#{left => max(0, At - os:system_time(second))};
+remaining(#{} = Usage) ->
+    Usage#{left => undefined};
+remaining(undefined) ->
+    undefined.

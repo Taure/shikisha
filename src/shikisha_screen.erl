@@ -1000,20 +1000,44 @@ layout(_Ui, Sessions, Rows) ->
 
 header(#{bell := Bell}, #{sessions := Sessions, free_mb := Free}) ->
     Waiting = length([State || #{state := State} <- Sessions, waits(State)]),
-    Used = lists:sort([Usage || #{usage := Usage} <- Sessions, is_number(Usage)]),
+    Used = lists:sort(fun most_used/2, [Usage || #{usage := #{used := _} = Usage} <- Sessions]),
     Parts =
         [
             ~" shikisha",
-            format("~b sessions", [length(Sessions)]),
+            count(length(Sessions), ~"session"),
             format("~b waiting on you", [Waiting])
         ] ++
             [format("~.1f GB free", [Free / 1024]) || is_integer(Free)] ++
-            [limit(lists:last(Used)) || Used =/= []] ++
+            [limit(hd(Used)) || Used =/= []] ++
             [~"bell off" || not Bell],
     [{[bold], join(Parts, ~"  ·  ")}].
 
-limit(Usage) when is_number(Usage) ->
-    format("limit ~b%", [round(Usage * 100)]).
+count(1, Noun) -> <<"1 ", Noun/binary>>;
+count(Count, Noun) -> format("~b ~ts", [Count, <<Noun/binary, "s">>]).
+
+most_used(#{used := One}, #{used := Other}) -> One >= Other.
+
+%% The window of the account's rate limit that the CLI reports, how much of
+%% it is used and when it starts over.
+limit(#{window := Window, used := Used} = Usage) ->
+    Part = format("~ts limit ~b%", [window(Window), round(Used * 100)]),
+    case maps:get(left, Usage, undefined) of
+        Left when is_integer(Left) -> <<Part/binary, ", resets in ", (left(Left))/binary>>;
+        _ -> Part
+    end.
+
+window(~"five_hour") -> ~"5h";
+window(~"seven_day") -> ~"week";
+window(~"seven_day_opus") -> ~"opus week";
+window(~"seven_day_sonnet") -> ~"sonnet week";
+window(_Other) -> ~"rate".
+
+left(Seconds) when Seconds >= 86400 ->
+    format("~bd ~bh", [Seconds div 86400, Seconds rem 86400 div 3600]);
+left(Seconds) when Seconds >= 3600 ->
+    format("~bh ~bm", [Seconds div 3600, Seconds rem 3600 div 60]);
+left(Seconds) ->
+    format("~bm", [most(1, Seconds div 60)]).
 
 list(_Selected, [], _Room, _View) ->
     [[{[dim], ~"  no sessions yet, press n to start one"}]];
