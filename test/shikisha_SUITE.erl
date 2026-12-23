@@ -26,6 +26,7 @@
     quiet_crash/1,
     missing_command/1,
     stop_kills/1,
+    stop_reaps/1,
     watch/1,
     fleet_restart/1,
     driven/1,
@@ -79,6 +80,7 @@ all() ->
         quiet_crash,
         missing_command,
         stop_kills,
+        stop_reaps,
         watch,
         fleet_restart,
         driven,
@@ -389,6 +391,18 @@ stop_kills(_Config) ->
     until(fun() -> not alive(OsPid) end),
     ?assertEqual({error, not_found}, info(Id)),
     ?assertEqual({error, not_found}, shikisha:stop_session(Id)).
+
+%% What the CLI started goes with it, and so does one that does not leave
+%% when asked.
+stop_reaps(_Config) ->
+    {ok, Id} = shikisha:start_session(#{prompt => ~"starts"}),
+    #{os_pid := OsPid} = state(Id, working),
+    until(fun() -> [L || <<"child ", _/binary>> = L <- log(Id)] =/= [] end),
+    [<<"child ", Pid/binary>>] = [L || <<"child ", _/binary>> = L <- log(Id)],
+    Child = binary_to_integer(Pid),
+    ?assert(alive(Child)),
+    ok = shikisha:stop_session(Id),
+    until(fun() -> not alive(OsPid) andalso not alive(Child) end).
 
 watch(_Config) ->
     ok = shikisha:watch(),

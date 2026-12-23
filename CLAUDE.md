@@ -21,6 +21,9 @@ console is a client that attaches over a unix socket and can detach.
 - `shikisha_session`: the state machine. Owns the port, the log and the
   pending permission requests, and reaches the CLI only through its driver.
   Restarts the CLI with the driver's resume arguments when it dies.
+- `shikisha_reap`: stops a CLI and the processes under it, found with `ps`
+  while the CLI still runs: `TERM` to all, `KILL` to what is left after two
+  seconds. A process is known by its pid and start time.
 - `shikisha_fleet`: registry (id to pid) and admission. Rebuilds itself from
   `shikisha_session_sup` when it restarts.
 - `shikisha_admission`: pure limits check, and the free memory from
@@ -89,8 +92,12 @@ console is a client that attaches over a unix socket and can detach.
   `two_requests`, `answers` and `answer_names_the_request_test` passing.
 - Styling is a list of atoms on a span, turned into escape codes only in
   `shikisha_screen:paint/1`. Never put an escape sequence in span text.
-- A session must never leave a `claude` process behind. `stop_kills` and the
-  live `stop` case cover this; keep them passing.
+- A session must never leave a `claude` process behind, nor a process under
+  it. A session stops its CLI only through `shikisha_reap`, which kills a
+  pid only while it has the start time it had when it was found. A process
+  the CLI started that has already left it is not found. `stop_kills`,
+  `stop_reaps`, the `shikisha_reap_tests` and the live `stop` case cover
+  this; keep them passing.
 - A change to the wire format goes into `shikisha_proto` and the fake together,
   then is confirmed with the live suite.
 - The socket is the only way into the daemon and file permissions are its only

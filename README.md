@@ -63,7 +63,7 @@ _build/default/bin/shikisha
 | `v` | read the whole permission request before you answer |
 | `m` | switch the permission mode: ask, edits, auto, plan |
 | `c` | interrupt the running turn |
-| `x` | close the session and kill its `claude` process |
+| `x` | close the session and kill its `claude` process and what it started |
 | `o` | write the whole log into the terminal's own scrollback |
 | `tab` | jump to the next session that waits on you |
 | `up` `down` `j` `k` | select; while zoomed, `up` `down` scroll the log a row |
