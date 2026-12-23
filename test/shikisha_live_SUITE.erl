@@ -138,7 +138,9 @@ restart(Config) ->
         until(fun() -> not alive(OsPid) end, 500),
         {ok, _} = application:ensure_all_started(shikisha),
         #{state := idle, session_id := Session, turns := Turns} = info(Id),
-        ?assertEqual([~"! resumed after the daemon restarted"], log(Id)),
+        %% The log written before the restart comes back from disk.
+        [~"> Remember the word: shikii. Reply with: ok" | _] = Before = log(Id),
+        ?assertEqual(~"! resumed after the daemon restarted", lists:last(Before)),
         ok = shikisha:send(Id, ~"Which word did I ask you to remember? Reply with only that word."),
         until(fun() -> maps:get(turns, info(Id)) > Turns end, 3000),
         #{session_id := Resumed} = state(Id, idle),
