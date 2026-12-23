@@ -1145,7 +1145,7 @@ budget(#{turns := Turns, usd := Usd}) ->
     Parts =
         [format("~b/~b turns", [Spent, Most]) || {Spent, Most} <- [Turns]] ++
             [format("$~.2f/$~b", [float(Spent), Most]) || {Spent, Most} <- [Usd]],
-    <<" · budget ", (join(Parts, ~", "))/binary>>;
+    <<(~" · budget ")/binary, (join(Parts, ~", "))/binary>>;
 budget(_None) ->
     <<>>.
 
