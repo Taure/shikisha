@@ -29,6 +29,7 @@
     (Part =:= ~"[" orelse Part =:= ~"[2" orelse Part =:= ~"[20" orelse Part =:= ~"[200")
 ).
 -define(TICK_MS, 1000).
+-define(SPIN_MS, 100).
 
 -spec run(pid()) -> ok.
 run(Client) ->
@@ -58,7 +59,8 @@ init(Client) ->
         unread => <<>>,
         held => none,
         seen => [],
-        kept => none
+        kept => none,
+        spin => false
     },
     {ok, render(State)}.
 
@@ -92,6 +94,8 @@ handle_info({shikisha, _Id, _Event}, #{due := false} = State) ->
     {noreply, State#{due := true}};
 handle_info(render, State) ->
     {noreply, render(State#{due := false})};
+handle_info(spin, State) ->
+    {noreply, render(State#{spin := false})};
 handle_info(tick, State) ->
     _ = erlang:send_after(?TICK_MS, self(), tick),
     {noreply, render(State)};
@@ -301,9 +305,23 @@ render(#{ui := Ui, client := Client, seen := Seen, kept := Kept} = State) ->
     Size = {dimension(io:columns(), 80), dimension(io:rows(), 24)},
     Sought = shikisha_screen:seek(Settled, View, Size),
     Bell = [?BELL || shikisha_screen:rings(Sought, Seen, Sessions)],
-    Frame = shikisha_screen:paint(shikisha_screen:frame(Sought, View, Size)),
+    Beat = erlang:system_time(millisecond) div ?SPIN_MS,
+    Frame = shikisha_screen:paint(shikisha_screen:frame(Sought#{beat := Beat}, View, Size)),
     ok = io:put_chars([Bell, ?FRAME_START, Frame, ?FRAME_END]),
-    State#{ui := Sought, seen := Sessions, kept := Log}.
+    spin(Sought, Sessions, State#{ui := Sought, seen := Sessions, kept := Log}).
+
+%% While the selected session works its rule moves, so the frame is drawn
+%% again every ?SPIN_MS, and only then.
+spin(#{selected := Selected}, Sessions, #{spin := false} = State) ->
+    case [Id || #{id := Id, state := working} <- Sessions, Id =:= Selected] of
+        [_] ->
+            _ = erlang:send_after(?SPIN_MS, self(), spin),
+            State#{spin := true};
+        [] ->
+            State
+    end;
+spin(_Ui, _Sessions, State) ->
+    State.
 
 status(Client) ->
     case shikisha_client:call(Client, status) of

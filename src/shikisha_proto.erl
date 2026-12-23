@@ -168,7 +168,7 @@ asked(Id, Tool, Input) ->
 -spec called(binary(), map()) -> shikisha_screen:line().
 called(Tool, Input) ->
     Summary = summary(Input),
-    [{[dim], ~"⏺ "}, {[dim], binary:copy(Tool)}, {[dim], <<" ", Summary/binary>>}].
+    [{[sky], ~"▸ "}, {[bold, sky], binary:copy(Tool)}, {[dim], <<" ", Summary/binary>>}].
 
 %% What the agent says, marked `said` for the console to set it apart from
 %% the tools around it; the text is as it was written.

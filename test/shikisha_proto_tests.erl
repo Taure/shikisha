@@ -101,9 +101,9 @@ tool_use_test() ->
     """,
     ?assertEqual(
         {log, [
-            [{[dim], ~"⏺ "}, {[dim], ~"Bash"}, {[dim], ~" ls…"}],
-            [{[dim], ~"⏺ "}, {[dim], ~"Read"}, {[dim], ~" /tmp/a"}],
-            [{[dim], ~"⏺ "}, {[dim], ~"Odd"}, {[dim], ~" {\"n\":1}"}]
+            [{[sky], ~"▸ "}, {[bold, sky], ~"Bash"}, {[dim], ~" ls…"}],
+            [{[sky], ~"▸ "}, {[bold, sky], ~"Read"}, {[dim], ~" /tmp/a"}],
+            [{[sky], ~"▸ "}, {[bold, sky], ~"Odd"}, {[dim], ~" {\"n\":1}"}]
         ]},
         shikisha_proto:decode(Line)
     ).
@@ -179,7 +179,7 @@ long_summary_test() ->
             }
         })
     ),
-    {log, [[{[dim], ~"⏺ "}, {[dim], ~"Bash"}, {[dim], Shown}]]} = shikisha_proto:decode(Line),
+    {log, [[{[sky], ~"▸ "}, {[bold, sky], ~"Bash"}, {[dim], Shown}]]} = shikisha_proto:decode(Line),
     ?assertEqual(string:length(~" ") + 201, string:length(Shown)),
     ?assertEqual(~"…", string:slice(Shown, string:length(Shown) - 1)).
 
