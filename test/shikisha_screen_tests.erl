@@ -107,13 +107,13 @@ working_rule_test() ->
     end,
     Two = Foot(2, Working),
     ?assertEqual(
-        [{[dim], ~"── "}, {[violet], ~"⠹"}, {[], ~" "}, {[lilac], ~"W"}, {[violet], ~"o"}],
+        [{[dim], ~"── "}, {[accent], ~"⠹"}, {[], ~" "}, {[tan], ~"W"}, {[ember], ~"o"}],
         lists:sublist(Two, 5)
     ),
     ?assertMatch(<<"── ⠹ Working · 12s ──"/utf8, _/binary>>, text(Two)),
     ?assertEqual(40, shikisha_width:width(text(Two))),
     ?assertEqual({[bold, glow], ~"r"}, lists:nth(6, Foot(5, Working))),
-    ?assertEqual({[violet], ~"⠏"}, lists:nth(2, Foot(19, Working))),
+    ?assertEqual({[accent], ~"⠏"}, lists:nth(2, Foot(19, Working))),
     ?assertEqual([{[dim], binary:copy(~"─", 40)}], Foot(2, session(1, idle))).
 
 %% A style the console does not know, from a newer daemon, is drawn plain.
@@ -1628,10 +1628,10 @@ said_test() ->
     Body = body(shikisha_screen:frame(Ui, view(Sessions, Log), Size)),
     ?assertMatch(
         [
-            [{[bold, violet], ~"✦ "}, {[], ~"a reply"}],
+            [{[bold, accent], ~"✦ "}, {[], ~"a reply"}],
             [{[], ~"  "}, {[], ~"more of it"}],
             [{[dim], ~"⚙ Read x"}],
-            [{[bold, violet], ~"✦ "}, {[], ~"another"}]
+            [{[bold, accent], ~"✦ "}, {[], ~"another"}]
         ],
         [Row || Row <- Body, text(Row) =/= <<>>]
     ).

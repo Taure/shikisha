@@ -121,9 +121,12 @@
     | blue
     | magenta
     | cyan
+    | accent
+    | tan
+    | ember
+    | glow
     | violet
     | lilac
-    | glow
     | sky
     | shade.
 -type span() :: {[sgr()], binary()}.
@@ -423,7 +426,7 @@ shaded([], _Before) ->
 
 shaded(prompt, _Before, Line) -> [{[shade | Style], Text} || {Style, Text} <- Line];
 shaded(said, said, Line) -> [{[], ~"  "} | Line];
-shaded(said, _Before, Line) -> [{[bold, violet], ~"✦ "} | Line];
+shaded(said, _Before, Line) -> [{[bold, accent], ~"✦ "} | Line];
 shaded(_Kind, _Before, Line) -> Line.
 
 -spec kind(entry()) -> {text | prompt | detail | said, line()}.
@@ -1269,7 +1272,7 @@ foot(#{beat := Beat}, [#{state := working, since := Since}], #{now := Now}, Cols
     Spin = binary:part(?SPINNER, Beat rem 10 * 3, 3),
     Word = ~"Working",
     Head = Beat rem (byte_size(Word) + 6) - 3,
-    [{[dim], ~"── "}, {[violet], Spin}, {[], ~" "}] ++ shimmer(Word, 0, Head) ++
+    [{[dim], ~"── "}, {[accent], Spin}, {[], ~" "}] ++ shimmer(Word, 0, Head) ++
         [{[dim], <<(~" · ")/binary, (age(Now - Since))/binary, " ", (dashes(Cols))/binary>>}];
 foot(_Ui, _Chosen, _View, Cols) ->
     rule(Cols).
@@ -1280,8 +1283,8 @@ shimmer(<<>>, _At, _Head) ->
     [].
 
 glint(0) -> [bold, glow];
-glint(1) -> [lilac];
-glint(_) -> [violet].
+glint(1) -> [tan];
+glint(_) -> [ember].
 
 %% What a session spent of its budget, where one is set.
 budget(#{turns := Turns, usd := Usd}) ->
@@ -1324,7 +1327,7 @@ body(Ui, View, Cols, Body) ->
 %% A question with its options numbered, as the operator answers it.
 asking(#{text := Text, header := Header, options := Options, multi := Multi}) ->
     Asked =
-        [{[bold, violet], ~"✦ "}] ++ [{[dim], <<Header/binary, "  ">>} || Header =/= <<>>] ++
+        [{[bold, accent], ~"✦ "}] ++ [{[dim], <<Header/binary, "  ">>} || Header =/= <<>>] ++
             [{[bold], Text}],
     Hint =
         case Multi of
@@ -1335,7 +1338,7 @@ asking(#{text := Text, header := Header, options := Options, multi := Multi}) ->
 
 numbered([#{label := Label, about := About} | Options], Number) ->
     Line =
-        [{[bold, sky], format("  ~b  ", [Number])}, {[bold], Label}] ++
+        [{[bold, tan], format("  ~b  ", [Number])}, {[bold], Label}] ++
             [{[dim], <<"  ", About/binary>>} || About =/= <<>>],
     [Line | numbered(Options, Number + 1)];
 numbered([], _Number) ->
@@ -1515,7 +1518,7 @@ footer(_Ui, [#{pending := [#{tool := ~"AskUserQuestion", input := Input} | _]}],
     is_map(Input)
 ->
     case shikisha_proto:questions(~"AskUserQuestion", Input) of
-        [#{text := Text} | _] -> [{[bold, violet], format(" a answers · d deny · ~ts", [Text])}];
+        [#{text := Text} | _] -> [{[bold, accent], format(" a answers · d deny · ~ts", [Text])}];
         none -> [{[bold, red], ~" a allow · d deny · AskUserQuestion"}]
     end;
 footer(_Ui, [#{pending := [#{tool := Tool, summary := Summary, lines := 0} | _]}], _Cols) ->
@@ -1600,6 +1603,9 @@ style(yellow = Style) -> {ok, Style};
 style(blue = Style) -> {ok, Style};
 style(magenta = Style) -> {ok, Style};
 style(cyan = Style) -> {ok, Style};
+style(accent = Style) -> {ok, Style};
+style(tan = Style) -> {ok, Style};
+style(ember = Style) -> {ok, Style};
 style(violet = Style) -> {ok, Style};
 style(lilac = Style) -> {ok, Style};
 style(glow = Style) -> {ok, Style};
@@ -1621,12 +1627,17 @@ code(magenta) -> ~"\e[35m";
 %% colour after it in the style still sets the text.
 code(shade) -> ~"\e[48;5;236m\e[97m";
 code(cyan) -> ~"\e[36m";
-%% The accents are 24-bit: violet for what the agent says, sky for the tools
-%% it runs, and lilac and glow for the light that moves over a working rule.
-code(violet) -> ~"\e[38;2;167;139;250m";
-code(lilac) -> ~"\e[38;2;196;181;253m";
-code(glow) -> ~"\e[38;2;245;243;255m";
-code(sky) -> ~"\e[38;2;125;211;252m";
+%% The accents are asobi.dev's, in 24-bit colour and never as a background:
+%% vermilion for what the agent says, tan for the tools it runs, and ember
+%% and cream for the light that moves over a working rule. `violet`, `lilac`
+%% and `sky` are the names of an earlier palette that logs on disk may hold.
+code(accent) -> ~"\e[38;2;255;111;78m";
+code(tan) -> ~"\e[38;2;209;143;90m";
+code(ember) -> ~"\e[38;2;227;139;31m";
+code(glow) -> ~"\e[38;2;251;246;236m";
+code(violet) -> code(accent);
+code(lilac) -> code(tan);
+code(sky) -> code(tan);
 %% A style from a newer daemon is drawn plain, not a crash of the console.
 code(_Unknown) -> ~"".
 
