@@ -82,6 +82,25 @@ handle(
 handle(
     #{
         ~"type" := ~"control_response",
+        ~"response" := #{~"request_id" := ~"req-q", ~"response" := Response}
+    },
+    _Session
+) ->
+    case Response of
+        #{~"behavior" := ~"allow", ~"updatedInput" := #{~"answers" := Answers, ~"questions" := _}} ->
+            say(
+                iolist_to_binary([
+                    "answers: "
+                    | lists:join("; ", [[Q, "=", A] || Q := A <- maps:iterator(Answers, ordered)])
+                ])
+            );
+        #{~"behavior" := ~"deny", ~"message" := Message} ->
+            say(<<"denied: ", Message/binary>>)
+    end,
+    result(~"success", false);
+handle(
+    #{
+        ~"type" := ~"control_response",
         ~"response" := #{~"request_id" := ~"req-1", ~"response" := Response}
     },
     _Session
@@ -101,6 +120,28 @@ handle(
     end,
     result(~"success", false).
 
+user(~"ask", _Session) ->
+    Input = #{
+        questions => [
+            #{
+                question => ~"Tea or coffee?",
+                header => ~"Drink",
+                multiSelect => false,
+                options => [#{label => ~"Tea", description => ~"Hot"}, #{label => ~"Coffee"}]
+            },
+            #{
+                question => ~"Which days?",
+                header => ~"Days",
+                multiSelect => true,
+                options => [#{label => ~"Mon"}, #{label => ~"Tue"}, #{label => ~"Wed"}]
+            }
+        ]
+    },
+    emit(#{
+        type => control_request,
+        request_id => ~"req-q",
+        request => #{subtype => can_use_tool, tool_name => ~"AskUserQuestion", input => Input}
+    });
 user(~"perm", _Session) ->
     Input = #{command => ~"touch x"},
     emit(#{

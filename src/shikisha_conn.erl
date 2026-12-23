@@ -13,6 +13,7 @@
     | {start, shikisha_fleet:opts()}
     | {send, id(), binary()}
     | {allow, id(), binary()}
+    | {answer, id(), binary(), map()}
     | {deny, id(), binary()}
     | {deny, id(), binary(), binary()}
     | {mode, id(), binary()}
@@ -28,7 +29,7 @@
 
 -export_type([request/0]).
 
--define(VERSION, 14).
+-define(VERSION, 15).
 -define(TURN_MS, 5000).
 
 -spec start_link(gen_tcp:socket()) -> pid().
@@ -160,6 +161,8 @@ handle({send, Id, Text}) when is_integer(Id) ->
     shikisha:send(Id, Text);
 handle({allow, Id, Request}) when is_integer(Id), is_binary(Request) ->
     shikisha:allow(Id, Request);
+handle({answer, Id, Request, Answers}) when is_integer(Id), is_binary(Request), is_map(Answers) ->
+    shikisha:answers(Id, Request, Answers);
 handle({deny, Id, Request}) when is_integer(Id), is_binary(Request) ->
     shikisha:deny(Id, Request);
 handle({deny, Id, Request, Message}) when is_integer(Id), is_binary(Request) ->

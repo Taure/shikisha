@@ -903,7 +903,14 @@ answers(Config) ->
     ok = call(Client, {allow, Id, Second}),
     #{pending := []} = state(Client, Id, idle),
     ?assertEqual({error, nothing_pending}, call(Client, {allow, Id, Second})),
-    ?assertEqual({error, not_found}, call(Client, {allow, Id + 1, Second})).
+    ?assertEqual({error, not_found}, call(Client, {allow, Id + 1, Second})),
+    {ok, Asks} = call(Client, {start, #{cwd => dir(Config), prompt => ~"ask"}}),
+    #{pending := [#{id := Request}]} = state(Client, Asks, awaiting_permission),
+    Answers = #{~"Tea or coffee?" => ~"Tea", ~"Which days?" => ~"Mon"},
+    ?assertEqual({error, another_request}, call(Client, {answer, Asks, ~"req-z", Answers})),
+    ?assertEqual({error, not_answers}, call(Client, {answer, Asks, Request, #{}})),
+    ok = call(Client, {answer, Asks, Request, Answers}),
+    #{pending := []} = state(Client, Asks, idle).
 
 %% The environment sets the admission limits of a daemon, and a value that is
 %% no whole number keeps the limit it had.

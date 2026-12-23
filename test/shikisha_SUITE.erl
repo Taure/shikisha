@@ -8,6 +8,7 @@
     markdown/1,
     idle_start/1,
     allow/1,
+    questions/1,
     deny/1,
     two_requests/1,
     long_permission/1,
@@ -67,6 +68,7 @@ all() ->
         markdown,
         idle_start,
         allow,
+        questions,
         deny,
         two_requests,
         long_permission,
@@ -194,6 +196,31 @@ allow(_Config) ->
         ],
         log(Id)
     ).
+
+%% Questions are allowed with one answer to each of them. Answers that do not
+%% fit, and answers to a request that asks nothing, are refused.
+questions(_Config) ->
+    {ok, Id} = shikisha:start_session(#{prompt => ~"ask"}),
+    #{pending := [#{id := Request, tool := ~"AskUserQuestion"}]} = state(Id, awaiting_permission),
+    Tea = ~"Tea or coffee?",
+    Days = ~"Which days?",
+    Refused = [
+        #{Tea => ~"Tea"},
+        #{Tea => ~"Tea", Days => ~"Mon", ~"Lunch?" => ~"Yes"},
+        #{Tea => ~"", Days => ~"Mon"},
+        #{Tea => 1, Days => ~"Mon"},
+        #{Tea => <<255>>, Days => ~"Mon"}
+    ],
+    [?assertEqual({error, not_answers}, shikisha:answers(Id, Request, Bad)) || Bad <- Refused],
+    ?assertEqual({error, another_request}, shikisha:answers(Id, ~"req-z", #{Tea => ~"Tea"})),
+    ok = shikisha:answers(Id, Request, #{Tea => ~"Tea", Days => ~"Mon, Wed"}),
+    _ = state(Id, idle),
+    ?assert(lists:member(~"  ⎿ answered", log(Id))),
+    ?assert(lists:member(~"answers: Tea or coffee?=Tea; Which days?=Mon, Wed", log(Id))),
+    {ok, Other} = shikisha:start_session(#{prompt => ~"perm"}),
+    Bash = asked(Other),
+    ?assertEqual({error, not_answers}, shikisha:answers(Other, Bash, #{Tea => ~"Tea"})),
+    ok = shikisha:allow(Other, Bash).
 
 deny(_Config) ->
     {ok, Id} = shikisha:start_session(#{prompt => ~"perm"}),

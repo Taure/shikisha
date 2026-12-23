@@ -1,6 +1,7 @@
 -module(shikisha_proto).
 
 -export([decode/1, valid/1, modes/0, user/1, allow/1, deny/2, interrupt/1, mode/2, full/1]).
+-export([questions/2, answered/3]).
 -export([
     asked/3, called/2, said/1, says/1, gave/2, gave/3, summary/1, noise/1, brief/1, cost/1, cut/2
 ]).
@@ -12,6 +13,14 @@
     summary := binary(),
     lines := non_neg_integer()
 }.
+%% A question of the CLI's `AskUserQuestion` tool, as a console shows it.
+-type question() :: #{
+    text := binary(),
+    header := binary(),
+    options := [option()],
+    multi := boolean()
+}.
+-type option() :: #{label := binary(), about := binary()}.
 -type result() :: #{
     ok := boolean(),
     cost := number(),
@@ -34,9 +43,13 @@
 %% and when the window starts over, in seconds since the epoch.
 -type limit() :: #{window := binary(), used := number(), resets := integer() | undefined}.
 
--export_type([event/0, permission/0, result/0, limit/0]).
+-export_type([event/0, permission/0, result/0, limit/0, question/0, option/0]).
 
 -define(COST_MAX, 1.0e9).
+-define(QUESTIONS_MAX, 4).
+-define(OPTIONS_MAX, 8).
+-define(QUESTION_BYTES, 2000).
+-define(ANSWER_BYTES, 4000).
 -define(WINDOW_BYTES, 64).
 -define(MOMENT_MAX, (1 bsl 40)).
 -define(SUMMARY_KEYS, [
@@ -435,3 +448,92 @@ pieces(Line, Left) ->
 
 counted(Line) ->
     max(1, (string:length(Line) + ?DETAIL_WIDTH - 1) div ?DETAIL_WIDTH).
+
+%% The questions of a request for `AskUserQuestion`, or `none` for any other
+%% request and for questions a console cannot show: at most four of them, of
+%% at most eight options each, all text, no question asked twice.
+-spec questions(binary(), map()) -> [question()] | none.
+questions(~"AskUserQuestion", #{~"questions" := Questions}) when
+    is_list(Questions), Questions =/= [], length(Questions) =< ?QUESTIONS_MAX
+->
+    case asks(Questions) of
+        none ->
+            none;
+        Read ->
+            Texts = [Text || #{text := Text} <- Read],
+            case length(lists:usort(Texts)) =:= length(Texts) of
+                true -> Read;
+                false -> none
+            end
+    end;
+questions(_Tool, _Input) ->
+    none.
+
+asks([Question | Questions]) ->
+    case {ask(Question), asks(Questions)} of
+        {#{} = Read, [_ | _] = Rest} -> [Read | Rest];
+        {#{} = Read, []} -> [Read];
+        _ -> none
+    end;
+asks([]) ->
+    [].
+
+ask(#{~"question" := Text, ~"options" := Options} = Question) when
+    is_list(Options), Options =/= [], length(Options) =< ?OPTIONS_MAX
+->
+    case {readable(Text), readable(maps:get(~"header", Question, ~"")), choices(Options)} of
+        {{ok, Asked}, {ok, Header}, [_ | _] = Read} ->
+            #{
+                text => Asked,
+                header => Header,
+                options => Read,
+                multi => maps:get(~"multiSelect", Question, false) =:= true
+            };
+        _ ->
+            none
+    end;
+ask(_Question) ->
+    none.
+
+choices([#{~"label" := Label} = Option | Options]) ->
+    case {readable(Label), readable(maps:get(~"description", Option, ~"")), choices(Options)} of
+        {{ok, Text}, {ok, About}, Rest} when is_list(Rest) ->
+            [#{label => Text, about => About} | Rest];
+        _ ->
+            none
+    end;
+choices([]) ->
+    [];
+choices(_Options) ->
+    none.
+
+readable(Text) when is_binary(Text), byte_size(Text) =< ?QUESTION_BYTES ->
+    case valid(Text) of
+        true -> {ok, Text};
+        false -> error
+    end;
+readable(_Text) ->
+    error.
+
+%% The input of a request for `AskUserQuestion` with the operator's answers
+%% in it: one answer to each question that was asked and to nothing else.
+%% The rest of the input is left as the CLI sent it.
+-spec answered(binary(), map(), term()) -> {ok, map()} | error.
+answered(Tool, Input, Answers) when is_map(Answers) ->
+    case questions(Tool, Input) of
+        none ->
+            error;
+        Questions ->
+            Asked = lists:sort([Text || #{text := Text} <- Questions]),
+            Bad = [Answer || _ := Answer <- Answers, not answer(Answer)],
+            case lists:sort(maps:keys(Answers)) =:= Asked andalso Bad =:= [] of
+                true -> {ok, Input#{~"answers" => Answers}};
+                false -> error
+            end
+    end;
+answered(_Tool, _Input, _Answers) ->
+    error.
+
+answer(Answer) ->
+    is_binary(Answer) andalso Answer =/= <<>> andalso byte_size(Answer) =< ?ANSWER_BYTES andalso
+        valid(Answer).
