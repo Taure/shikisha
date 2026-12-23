@@ -431,7 +431,50 @@ usage_test() ->
     {"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"seven_day",
      "unifiedWindows":{"seven_day":{"utilization":0.48},"five_hour":{"utilization":0.9}}}}
     """,
-    ?assertEqual({usage, 0.48}, shikisha_proto:decode(Line)).
+    ?assertEqual(
+        {usage, #{window => ~"seven_day", used => 0.48, resets => undefined}},
+        shikisha_proto:decode(Line)
+    ).
+
+%% When the window starts over, from the window or else from the event.
+usage_resets_test() ->
+    Line = fun(Info) -> json:encode(#{type => rate_limit_event, rate_limit_info => Info}) end,
+    Windows = #{five_hour => #{utilization => 0.9, resetsAt => 1800000000}},
+    ?assertEqual(
+        {usage, #{window => ~"five_hour", used => 0.9, resets => 1800000000}},
+        shikisha_proto:decode(
+            iolist_to_binary(Line(#{rateLimitType => five_hour, unifiedWindows => Windows}))
+        )
+    ),
+    Bare = #{five_hour => #{utilization => 0.9}},
+    ?assertEqual(
+        {usage, #{window => ~"five_hour", used => 0.9, resets => 1700000000}},
+        shikisha_proto:decode(
+            iolist_to_binary(
+                Line(#{rateLimitType => five_hour, unifiedWindows => Bare, resetsAt => 1700000000})
+            )
+        )
+    ),
+    _ = [
+        ?assertMatch(
+            {usage, #{resets := undefined}},
+            shikisha_proto:decode(
+                iolist_to_binary(
+                    Line(#{rateLimitType => five_hour, unifiedWindows => Bare, resetsAt => Bad})
+                )
+            )
+        )
+     || Bad <- [-1, 0, ~"soon", 1.5, 1 bsl 41]
+    ],
+    Long = binary:copy(~"w", 65),
+    ?assertEqual(
+        ignore,
+        shikisha_proto:decode(
+            iolist_to_binary(
+                Line(#{rateLimitType => Long, unifiedWindows => #{Long => #{utilization => 0.1}}})
+            )
+        )
+    ).
 
 usage_without_window_test() ->
     Line =

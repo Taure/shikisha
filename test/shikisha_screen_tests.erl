@@ -483,14 +483,26 @@ frame_empty_test() ->
 
 frame_header_test() ->
     Sessions = [
-        (session(1, idle))#{usage := 0.2},
-        (session(2, awaiting_permission))#{usage := 0.48},
+        (session(1, idle))#{usage := limit(~"five_hour", 0.2, 600)},
+        (session(2, awaiting_permission))#{usage := limit(~"seven_day", 0.48, 192600)},
         session(3, working)
     ],
-    [[{[bold], Header}] | _] = shikisha_screen:frame(ui(), view(Sessions, []), {120, 24}),
+    [[{[bold], Header}] | _] = shikisha_screen:frame(ui(), view(Sessions, []), {140, 24}),
     ?assertEqual(
-        ~" shikisha  ·  3 sessions  ·  2 waiting on you  ·  2.0 GB free  ·  limit 48%", Header
+        ~" shikisha  ·  3 sessions  ·  2 waiting on you  ·  2.0 GB free  ·  week limit 48%, resets in 2d 5h",
+        Header
     ),
+    Limit = fun(Usage) ->
+        [[{[bold], Shown}] | _] = shikisha_screen:frame(
+            ui(), view([(session(1))#{usage := Usage}], []), {140, 24}
+        ),
+        lists:last(binary:split(Shown, ~"  ·  ", [global]))
+    end,
+    ?assertEqual(~"5h limit 90%, resets in 1h 12m", Limit(limit(~"five_hour", 0.9, 4320))),
+    ?assertEqual(~"5h limit 90%, resets in 1m", Limit(limit(~"five_hour", 0.9, 0))),
+    ?assertEqual(~"rate limit 5%", Limit(limit(~"other", 0.05, undefined))),
+    [[{[bold], One}] | _] = shikisha_screen:frame(ui(), view([session(1)], []), {120, 24}),
+    ?assertEqual(~" shikisha  ·  1 session  ·  1 waiting on you  ·  2.0 GB free", One),
     View = (view([], []))#{free_mb := undefined},
     [[{[bold], Bare}] | _] = shikisha_screen:frame(ui(), View, {120, 24}),
     ?assertEqual(~" shikisha  ·  0 sessions  ·  0 waiting on you", Bare).
@@ -1576,3 +1588,6 @@ transcript_details_test() ->
         [_, ~"> hi\e[0m", <<"  ⎿ ok…"/utf8, _/binary>>, ~"    more\e[0m", _],
         binary:split(Out, ~"\r\n", [global])
     ).
+
+limit(Window, Used, Left) ->
+    #{window => Window, used => Used, resets => undefined, left => Left}.

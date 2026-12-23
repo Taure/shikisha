@@ -44,6 +44,15 @@ code_change_test() ->
 %% A session from before its log was kept on disk keeps it from now on, in
 %% the file of its id beside the socket of the daemon, and writes it soon.
 %% One that exited for good, or that was started with arguments, keeps none.
+%% A session from before the window of a limit was kept knows its use alone.
+code_change_limit_test() ->
+    Old = #{id => 1, cwd => ~"/work", pending => [], usage => 0.4},
+    {ok, idle, New} = shikisha_session:code_change(undefined, idle, Old, reload),
+    ?assertEqual(#{window => <<>>, used => 0.4, resets => undefined}, maps:get(usage, New)),
+    Kept = #{id => 1, cwd => ~"/work", pending => [], usage => undefined},
+    {ok, idle, Same} = shikisha_session:code_change(undefined, idle, Kept, reload),
+    ?assertEqual(undefined, maps:get(usage, Same)).
+
 code_change_history_test() ->
     Old = #{
         id => 3,
