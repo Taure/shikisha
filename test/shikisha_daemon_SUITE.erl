@@ -19,6 +19,7 @@
     never_attached/1,
     stop_keeps/1,
     titled/1,
+    waits/1,
     stop_forgets/1,
     restart_agent/1,
     restart/1,
@@ -71,6 +72,7 @@ all() ->
         never_attached,
         stop_keeps,
         titled,
+        waits,
         stop_forgets,
         restart_agent,
         restart,
@@ -359,6 +361,58 @@ titled(Config) ->
     ok = call(Again, {send, Id, ~"next"}),
     _ = state(Again, Id, idle),
     ?assertMatch([#{id := Id, title := ~"the parser"}], call(Again, sessions)).
+
+%% A wait is answered when the session waits on the operator: at once when it
+%% already does, otherwise at the event that brings it there. The connection
+%% serves events meanwhile, and a session that goes is an error.
+waits(Config) ->
+    Socket = path(Config),
+    {ok, Console} = shikisha_client:attach(Socket),
+    {ok, Id} = call(Console, {start, #{cwd => dir(Config), prompt => ~"slow"}}),
+    _ = state(Console, Id, working),
+    Waited = waiter(Socket, Id),
+    receive
+        {waited, Early} -> ct:fail({answered_while_working, Early})
+    after 500 -> ok
+    end,
+    ok = call(Console, {interrupt, Id}),
+    ?assertEqual({ok, idle}, answer(Waited)),
+    ?assertEqual({ok, idle}, answer(waiter(Socket, Id))),
+    ok = call(Console, {send, Id, ~"perm"}),
+    ?assertEqual({ok, awaiting_permission}, answer(waiter(Socket, Id))),
+    {ok, Slow} = call(Console, {start, #{cwd => dir(Config), prompt => ~"slow"}}),
+    _ = state(Console, Slow, working),
+    Closed = waiter(Socket, Slow),
+    timer:sleep(200),
+    ok = call(Console, {close, Slow}),
+    ?assertEqual({error, not_found}, answer(Closed)),
+    ?assertEqual({error, not_found}, answer(waiter(Socket, Slow))),
+    Arg = integer_to_list(Id),
+    ?assertEqual({0, ~"awaiting_permission\n", <<>>}, shell(Socket, Config, ["wait", Arg])),
+    ?assertEqual({0, <<>>, <<>>}, shell(Socket, Config, ["allow", Arg, "req-1"])),
+    ?assertEqual({0, ~"idle\n", <<>>}, shell(Socket, Config, ["wait", Arg, "5"])),
+    ok = call(Console, {send, Id, ~"slow"}),
+    _ = state(Console, Id, working),
+    ?assertEqual(
+        {1, <<>>, ~"shikisha: the session was still working\n"},
+        shell(Socket, Config, ["wait", Arg, "1"])
+    ),
+    ?assertEqual(
+        {1, <<>>, ~"shikisha: that session is gone\n"}, shell(Socket, Config, ["wait", "99"])
+    ).
+
+waiter(Socket, Id) ->
+    Self = self(),
+    spawn_link(fun() ->
+        {ok, Client} = shikisha_client:attach(Socket),
+        Self ! {waited, self(), call(Client, {wait, Id})}
+    end).
+
+answer(Waiter) ->
+    receive
+        {waited, Waiter, Reply} -> Reply
+    after 10000 -> ct:fail(no_answer)
+    end.
 
 stop_keeps(Config) ->
     {ok, Console} = shikisha_client:attach(path(Config)),
