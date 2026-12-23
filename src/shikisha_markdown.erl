@@ -20,11 +20,136 @@ render(Text) ->
 
 prose([Line | Lines]) ->
     case fence(Line) of
-        nomatch -> [block(Line) | prose(Lines)];
+        nomatch -> text(Line, Lines);
         {Fence, Language} -> code(Lines, Fence, Language, code)
     end;
 prose([]) ->
     [].
+
+%% A table is a header row and a delimiter row with as many cells, then the
+%% rows after them that have a pipe.
+text(Line, [Next | Rest] = Lines) ->
+    Head = cells(Line),
+    case aligns(Next) of
+        Aligns when Aligns =/= [], length(Aligns) =:= length(Head) ->
+            {Body, After} = body(Rest, length(Aligns)),
+            table(Head, Aligns, Body) ++ prose(After);
+        _ ->
+            [block(Line) | prose(Lines)]
+    end;
+text(Line, []) ->
+    [block(Line)].
+
+body([Line | Lines] = All, Count) ->
+    case cells(Line) =/= [] andalso fence(Line) =:= nomatch of
+        true ->
+            {Body, After} = body(Lines, Count),
+            {[fit(cells(Line), Count) | Body], After};
+        false ->
+            {[], All}
+    end;
+body([], _Count) ->
+    {[], []}.
+
+fit(Cells, Count) when length(Cells) >= Count ->
+    lists:sublist(Cells, Count);
+fit(Cells, Count) ->
+    Cells ++ lists:duplicate(Count - length(Cells), <<>>).
+
+cells(Line) ->
+    Text = trim(Line, both, " \t\r"),
+    case binary:match(Text, ~"|") of
+        nomatch -> [];
+        _ -> [trim(Cell, both, " \t") || Cell <- split(edges(Text), <<>>)]
+    end.
+
+edges(<<$|, Text/binary>>) -> last(Text);
+edges(Text) -> last(Text).
+
+last(<<>>) ->
+    <<>>;
+last(Text) ->
+    Size = byte_size(Text) - 1,
+    case Text of
+        <<Inner:Size/binary, $|>> when Size =:= 0 -> Inner;
+        <<Inner:Size/binary, $|>> when binary_part(Inner, Size - 1, 1) =/= <<$\\>> -> Inner;
+        _ -> Text
+    end.
+
+split(<<$\\, $|, Rest/binary>>, Cell) -> split(Rest, <<Cell/binary, $|>>);
+split(<<$|, Rest/binary>>, Cell) -> [Cell | split(Rest, <<>>)];
+split(<<Byte, Rest/binary>>, Cell) -> split(Rest, <<Cell/binary, Byte>>);
+split(<<>>, Cell) -> [Cell].
+
+aligns(Line) ->
+    Aligns = [align(Cell) || Cell <- cells(Line)],
+    case lists:member(nomatch, Aligns) of
+        true -> [];
+        false -> Aligns
+    end.
+
+align(<<$:, Rest/binary>>) -> dashes(Rest, left, center);
+align(Cell) -> dashes(Cell, left, right).
+
+dashes(<<>>, _Plain, _Colon) ->
+    nomatch;
+dashes(Text, Plain, Colon) ->
+    Size = byte_size(Text) - 1,
+    case Text of
+        <<Dashes:Size/binary, $:>> -> only(Dashes, Colon);
+        _ -> only(Text, Plain)
+    end.
+
+only(Dashes, Align) ->
+    case Dashes =/= <<>> andalso run(Dashes, $-) =:= byte_size(Dashes) of
+        true -> Align;
+        false -> nomatch
+    end.
+
+table(Head, Aligns, Body) ->
+    Rows = [
+        [cell(Cell, Style) || Cell <- Row]
+     || {Row, Style} <- [{Head, [bold]} | [{Row, []} || Row <- Body]]
+    ],
+    Widths = widths(Rows),
+    [Header | Lines] = [row(Row, Widths, Aligns) || Row <- Rows],
+    [Header, [{[dim], ruler(Widths)}] | Lines].
+
+ruler([Width]) -> binary:copy(~"─", Width);
+ruler([Width | Widths]) -> <<(ruler([Width]))/binary, "─┼─"/utf8, (ruler(Widths))/binary>>.
+
+cell(Text, Style) when byte_size(Text) > ?INLINE_MAX ->
+    width([{Style, Text}]);
+cell(Text, Style) ->
+    width(inline(<<>>, Text, Style)).
+
+width(Spans) ->
+    {Spans, shikisha_width:width(iolist_to_binary([Text || {_, Text} <- Spans]))}.
+
+widths([Row]) ->
+    [Width || {_, Width} <- Row];
+widths([Row | Rows]) ->
+    [max(Width, Most) || {{_, Width}, Most} <- lists:zip(Row, widths(Rows))].
+
+row(Cells, Widths, Aligns) ->
+    Padded = [pad(Cell, Width, Align) || {Cell, Width, Align} <- lists:zip3(Cells, Widths, Aligns)],
+    joined(Padded).
+
+joined([Cell]) -> Cell;
+joined([Cell | Cells]) -> Cell ++ [{[dim], ~" │ "} | joined(Cells)].
+
+pad({Spans, Used}, Width, Align) ->
+    Gap = Width - Used,
+    {Before, After} =
+        case Align of
+            left -> {0, Gap};
+            right -> {Gap, 0};
+            center -> {Gap div 2, Gap - Gap div 2}
+        end,
+    blank(Before) ++ Spans ++ blank(After).
+
+blank(0) -> [];
+blank(Count) -> [{[], binary:copy(~" ", Count)}].
 
 code([Line | Lines], Fence, Language, State) ->
     case ends(Line, Fence) of

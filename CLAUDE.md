@@ -41,7 +41,8 @@ console is a client that attaches over a unix socket and can detach.
   wrote before the daemon restarted. The session writes its own a second
   after new lines and when it stops; the fleet deletes it with the session.
 - `shikisha_markdown`: pure. Turns the markdown of one assistant text block
-  into styled lines. Tables are left as written.
+  into styled lines. A table gets aligned columns; it is not cut to the
+  frame, so a row wider than the frame wraps.
 - `shikisha_highlight`: pure. Styles one line of a fenced code block by
   language: comments, strings, numbers, keywords. A lexer, not a parser.
 - `shikisha_screen`: pure. Key parsing, the key-to-action reducer and the

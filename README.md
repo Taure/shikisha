@@ -147,7 +147,8 @@ lists, quotes, rules and fenced code blocks. A code block with a language is
 syntax highlighted (Erlang, Elixir, shell, Python, Ruby, JavaScript and
 TypeScript, Go, Rust, the C family, Lua, SQL, JSON, YAML, TOML, HCL,
 Dockerfile and diffs); the highlighter knows comments, strings, numbers and
-keywords, not grammar. Tables are shown as written.
+keywords, not grammar. A table is drawn in aligned columns, with the
+alignment its delimiter row asks for.
 
 ## Permission modes
 

@@ -150,6 +150,69 @@ text_test() ->
         [iolist_to_binary([Part || {_, Part} <- Line]) || Line <- render(Text)]
     ).
 
+table_test() ->
+    ?assertEqual(
+        [
+            [{[bold], ~"Repo"}, {[], ~"     "}, {[dim], ~" │ "}, {[bold], ~"Errors"}],
+            [{[dim], ~"──────────┼───────"}],
+            [{[], ~"agent_lab"}, {[dim], ~" │ "}, {[], ~"344"}, {[], ~"   "}],
+            [{[], ~"shigoto"}, {[], ~"  "}, {[dim], ~" │ "}, {[], ~"0"}, {[], ~"     "}]
+        ],
+        render(~"| Repo | Errors |\n|---|---|\n| agent_lab | 344 |\n| shigoto | 0 |")
+    ).
+
+table_align_test() ->
+    ?assertEqual(
+        [
+            [{[], ~"  "}, {[bold], ~"n"}, {[dim], ~" │ "}, {[], ~" "}, {[bold], ~"c"}, {[], ~" "}],
+            [{[dim], ~"────┼────"}],
+            [{[], ~"  "}, {[], ~"1"}, {[dim], ~" │ "}, {[], ~"abc"}],
+            [{[], ~"100"}, {[dim], ~" │ "}, {[], ~" "}, {[], ~"d"}, {[], ~" "}]
+        ],
+        render(~"n | c\n--:|:-:\n1 | abc\n100 | d")
+    ).
+
+table_cells_test() ->
+    [_Head, _Rule, Row] = render(~"| a | b |\n| - | - |\n| `x\\|y` **z** |"),
+    ?assertEqual(
+        [{[cyan], ~"x|y"}, {[], ~" "}, {[bold], ~"z"}, {[dim], ~" │ "}, {[], ~" "}], Row
+    ),
+    ?assertEqual(
+        [[{[bold], ~"名前"}], [{[dim], ~"────"}], [{[], ~"ab"}, {[], ~"  "}]],
+        render(~"| 名前 |\n|---|\n| ab |")
+    ).
+
+table_ends_test() ->
+    ?assertEqual(
+        [
+            [{[bold], ~"a"}],
+            [{[dim], ~"─"}],
+            [{[], ~"1"}],
+            [],
+            [{[], ~"after | text"}]
+        ],
+        render(~"| a |\n|---|\n| 1 |\n\nafter | text")
+    ),
+    ?assertEqual(
+        [[{[bold], ~"a"}], [{[dim], ~"─"}], [{[], ~"after"}]],
+        render(~"| a |\n|---|\nafter")
+    ).
+
+not_table_test() ->
+    Same = fun(Text) ->
+        ?assertEqual([[{[], Line}] || Line <- binary:split(Text, ~"\n", [global])], render(Text))
+    end,
+    Same(~"| a | b |\n| c | d |"),
+    Same(~"| a | b |\n|---|"),
+    Same(~"| a |\n|-x-|"),
+    Same(~"| a |\n| : |").
+
+table_extra_cells_test() ->
+    ?assertEqual(
+        [[{[bold], ~"a"}], [{[dim], ~"─"}], [{[], ~"1"}]],
+        render(~"| a |\n|---|\n| 1 | 2 |")
+    ).
+
 render(Text) ->
     shikisha_markdown:render(Text).
 
