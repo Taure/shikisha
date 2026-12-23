@@ -58,6 +58,11 @@ handle(
     _Session
 ) ->
     emit(#{type => control_response, response => #{subtype => success, request_id => Id}}),
+    _ =
+        case get(dropping) of
+            Shell when is_integer(Shell) -> os:cmd("kill -9 " ++ integer_to_list(Shell));
+            _ -> []
+        end,
     result(~"error_during_execution", true);
 handle(
     #{
@@ -136,6 +141,22 @@ user(~"plan", _Session) ->
     result(~"success", false);
 user(~"slow", _Session) ->
     say(~"thinking");
+%% A tool whose shell is killed on an interrupt, which leaves what the shell
+%% started to another parent, and a task that stays with the CLI.
+user(~"drops", _Session) ->
+    Shell = open_port({spawn_executable, "/bin/sh"}, [
+        {args, ["-c", "sleep 300 & echo $!; wait"]}, {line, 64}, binary
+    ]),
+    {os_pid, ShellPid} = erlang:port_info(Shell, os_pid),
+    put(dropping, ShellPid),
+    Kept = open_port({spawn_executable, "/bin/sleep"}, [{args, ["301"]}]),
+    put(kept, Kept),
+    {os_pid, KeptPid} = erlang:port_info(Kept, os_pid),
+    receive
+        {Shell, {data, {eol, Child}}} ->
+            say(<<"child ", Child/binary, " kept ", (integer_to_binary(KeptPid))/binary>>)
+    after 5000 -> say(~"no child")
+    end;
 %% A child that does not leave when asked, as a server a tool started might.
 user(~"starts", _Session) ->
     Child = open_port({spawn_executable, "/bin/sh"}, [

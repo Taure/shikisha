@@ -1,11 +1,13 @@
 -module(shikisha_reap).
 
--export([stop/1, kill/1, parse/1, tree/2, left/2]).
+-export([stop/1, kill/1, dropped/1, parse/1, tree/2, left/2, dropped/3]).
 
 -define(PS, ["/bin/ps", "/usr/bin/ps"]).
 -define(PS_MAX, 4194304).
 -define(GRACE_MS, 2000).
 -define(POLL_MS, 50).
+-define(WATCH_MS, 10000).
+-define(WATCH_POLL_MS, 200).
 
 -type row() :: #{pid := non_neg_integer(), ppid := non_neg_integer(), started := binary()}.
 -type tree() :: [{non_neg_integer(), binary()}].
@@ -38,6 +40,54 @@ kill(OsPid) when is_integer(OsPid) ->
     end;
 kill(undefined) ->
     ok.
+
+%% What an interrupt can leave behind: a CLI that gives up on the tool it ran
+%% may leave that tool's processes to another parent. Those that were under
+%% the CLI when it was interrupted and are no longer under it in the next
+%% seconds are stopped as `stop/1` stops them. One that the CLI still holds,
+%% such as a task it runs in the background, is left alone.
+-spec dropped(integer() | undefined) -> ok.
+dropped(OsPid) when is_integer(OsPid) ->
+    case rows() of
+        undefined ->
+            ok;
+        Rows ->
+            case [Process || {Pid, _} = Process <- tree(OsPid, Rows), Pid =/= OsPid] of
+                [] ->
+                    ok;
+                Under ->
+                    Deadline = erlang:monotonic_time(millisecond) + ?WATCH_MS,
+                    _ = spawn(fun() -> watch(OsPid, Under, Deadline) end),
+                    ok
+            end
+    end;
+dropped(undefined) ->
+    ok.
+
+%% The processes of `Under` that are still there and no longer under the CLI.
+-spec dropped(integer(), tree(), [row()]) -> tree().
+dropped(OsPid, Under, Rows) ->
+    Held = #{Pid => true || {Pid, _} <- tree(OsPid, Rows)},
+    [Process || {Pid, _} = Process <- left(Under, Rows), not is_map_key(Pid, Held)].
+
+watch(_OsPid, [], _Deadline) ->
+    ok;
+watch(OsPid, Under, Deadline) ->
+    case erlang:monotonic_time(millisecond) >= Deadline of
+        true ->
+            ok;
+        false ->
+            timer:sleep(?WATCH_POLL_MS),
+            case rows() of
+                undefined ->
+                    ok;
+                Rows ->
+                    Dropped = dropped(OsPid, Under, Rows),
+                    ok = signal("-TERM", pids(Dropped)),
+                    ok = gone(Dropped, erlang:monotonic_time(millisecond) + ?GRACE_MS),
+                    watch(OsPid, left(Under, Rows) -- Dropped, Deadline)
+            end
+    end.
 
 %% A process is known by its pid and the time it started, so that one that
 %% left and whose pid was given to another is not killed in its place. A

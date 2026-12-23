@@ -45,6 +45,21 @@ left_test() ->
     Rows = [row(10, 1), #{pid => 11, ppid => 1, started => ~"b"}],
     ?assertEqual([{10, ~"a"}], shikisha_reap:left(Tree, Rows)).
 
+%% Under the CLI at the interrupt and no longer under it: dropped. Still under
+%% it, gone, or another process with the pid: not.
+dropped_test() ->
+    Under = [{11, ~"a"}, {12, ~"a"}, {13, ~"a"}, {14, ~"a"}],
+    Rows = [
+        row(10, 1),
+        row(11, 10),
+        row(12, 1),
+        #{pid => 14, ppid => 1, started => ~"b"}
+    ],
+    ?assertEqual([{12, ~"a"}], shikisha_reap:dropped(10, Under, Rows)),
+    ?assertEqual(
+        [{11, ~"a"}, {12, ~"a"}], shikisha_reap:dropped(10, Under, [row(11, 1), row(12, 1)])
+    ).
+
 stop_test() ->
     Port = open_port({spawn_executable, "/bin/sh"}, [
         {args, ["-c", "trap '' TERM; sleep 300 & sleep 300"]}
