@@ -26,6 +26,7 @@
     quiet_crash/1,
     missing_command/1,
     stop_kills/1,
+    budget/1,
     stop_reaps/1,
     interrupt_drops/1,
     watch/1,
@@ -81,6 +82,7 @@ all() ->
         quiet_crash,
         missing_command,
         stop_kills,
+        budget,
         stop_reaps,
         interrupt_drops,
         watch,
@@ -133,6 +135,7 @@ init_per_testcase(_Case, Config) ->
     Config.
 
 end_per_testcase(_Case, _Config) ->
+    ok = application:unset_env(shikisha, budget_turns),
     _ = [shikisha:stop_session(Id) || #{id := Id} <- shikisha:sessions()],
     until(fun() -> shikisha:sessions() =:= [] end).
 
@@ -424,6 +427,34 @@ stop_reaps(_Config) ->
     ?assert(alive(Child)),
     ok = shikisha:stop_session(Id),
     until(fun() -> not alive(OsPid) andalso not alive(Child) end).
+
+%% A session that spent its budget at the end of a turn takes no message
+%% until it is renewed, and counts from there.
+budget(_Config) ->
+    ok = application:set_env(shikisha, budget_turns, 2),
+    {ok, Id} = shikisha:start_session(#{prompt => ~"hi"}),
+    #{turns := 1, held := false} = state(Id, idle),
+    ok = shikisha:send(Id, ~"again"),
+    until(fun() -> maps:get(held, info(Id)) end),
+    #{turns := 2, state := idle} = info(Id),
+    ?assertMatch(<<"! budget spent: 2 turns and $0.01", _/binary>>, lists:last(log(Id))),
+    ?assertEqual({error, over_budget}, shikisha:send(Id, ~"more")),
+    ?assertEqual(ok, shikisha:renew(Id)),
+    ?assertEqual({error, not_held}, shikisha:renew(Id)),
+    #{held := false} = info(Id),
+    ?assertEqual(~"· budget renewed", lists:last(log(Id))),
+    ok = shikisha:send(Id, ~"more"),
+    until(fun() -> maps:get(turns, info(Id)) =:= 3 end),
+    #{held := false} = state(Id, idle),
+    ok = shikisha:send(Id, ~"last"),
+    until(fun() -> maps:get(held, info(Id)) end),
+    ?assertEqual({error, not_found}, shikisha:renew(Id + 1)),
+    %% A session from a build before the budget counts from the reload.
+    {ok, Pid} = shikisha_fleet:pid(Id),
+    {idle, #{} = Data} = sys:get_state(Pid),
+    Old = maps:without([held, mark], Data),
+    {ok, idle, New} = shikisha_session:code_change(old, idle, Old, []),
+    ?assertMatch(#{held := false, mark := {4, _}}, New).
 
 watch(_Config) ->
     ok = shikisha:watch(),

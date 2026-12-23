@@ -10,6 +10,7 @@
     | {send, id(), binary()}
     | {title, id(), binary()}
     | {wait, id(), pos_integer() | none}
+    | {renew, id()}
     | {allow, id(), binary()}
     | {deny, id(), binary()}
     | {deny, id(), binary(), binary()}.
@@ -36,6 +37,7 @@ usage() ->
     "       shikisha send ID TEXT                send a message to a session\n"
     "       shikisha title ID TEXT               rename a session\n"
     "       shikisha wait ID [SECONDS]           wait until a session waits on you; prints its state\n"
+    "       shikisha renew ID                    let a session that spent its budget go on\n"
     "       shikisha allow ID REQUEST            allow that request, named as ls and show print it\n"
     "       shikisha deny ID REQUEST [REASON]    deny it, and tell the session why\n".
 
@@ -121,6 +123,8 @@ verb(~"wait", Id, [Seconds]) ->
         {ok, Limit} -> {ok, {wait, Id, Limit}};
         _ -> usage
     end;
+verb(~"renew", Id, []) ->
+    {ok, {renew, Id}};
 verb(~"title", Id, Words) ->
     case spaced(Words) of
         blank -> usage;
@@ -170,6 +174,7 @@ request({show, _Id}) -> sessions;
 request({send, _Id, _Text} = Send) -> Send;
 request({title, _Id, _Text} = Title) -> Title;
 request({wait, Id, _Seconds}) -> {wait, Id};
+request({renew, _Id} = Renew) -> Renew;
 request({allow, _Id, _Request} = Allow) -> Allow;
 request({deny, _Id, _Request} = Deny) -> Deny;
 request({deny, _Id, _Request, _Text} = Deny) -> Deny.

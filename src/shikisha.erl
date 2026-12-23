@@ -14,6 +14,7 @@
     deny/3,
     mode/2,
     title/2,
+    renew/1,
     interrupt/1,
     watch/0
 ]).
@@ -91,6 +92,10 @@ mode(Id, Mode) ->
 -spec title(id(), binary()) -> ok | {error, atom()}.
 title(Id, Text) ->
     request(Id, {title, Text}).
+
+-spec renew(id()) -> ok | {error, atom()}.
+renew(Id) ->
+    request(Id, renew).
 
 -spec interrupt(id()) -> ok | {error, atom()}.
 interrupt(Id) ->
@@ -506,7 +511,9 @@ limits() ->
         limit(Setting, Name, os:getenv(Name), Least)
      || {Setting, Name, Least} <- [
             {max_sessions, "SHIKISHA_MAX_SESSIONS", 1},
-            {min_free_mb, "SHIKISHA_MIN_FREE_MB", 0}
+            {min_free_mb, "SHIKISHA_MIN_FREE_MB", 0},
+            {budget_usd, "SHIKISHA_BUDGET_USD", 1},
+            {budget_turns, "SHIKISHA_BUDGET_TURNS", 1}
         ]
     ],
     ok.

@@ -232,6 +232,12 @@ console is a client that attaches over a unix socket and can detach.
   new session does not write over the log of an old one with the same id. Stopping the daemon keeps it. A session
   started with `args` is never in the file: they are not saved, and a
   session resumed without them would not be the same one.
+- A budget is looked at when a turn ends and never cuts one short: the CLI
+  gives its turns and cost only in its result. A session over it refuses
+  `send` with `over_budget` until `renew`, from the console and a script
+  alike, and `renew` counts from there. The budget comes from the daemon's
+  environment and is not in the sessions file. Keep `budget` and
+  `over_test_` passing.
 - The bare `shutdown` request closes every session, as the console that
   sends it says. Only `{shutdown, keep}` keeps them.
 - Text from a caller is checked with `shikisha_proto:valid/1` before it is

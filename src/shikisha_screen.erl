@@ -84,6 +84,7 @@
     | {deny, id(), binary(), binary()}
     | {mode, id(), binary()}
     | {title, id(), binary()}
+    | {renew, id()}
     | {interrupt, id()}
     | {close, id()}
     | quit.
@@ -159,7 +160,7 @@
     {~"a  d  D", ~"allow or deny the oldest permission request; D says why"},
     {~"v", ~"read the whole request before you answer"},
     {~"m", ~"switch the permission mode: ask, edits, auto, plan"},
-    {~"c", ~"interrupt the running turn"},
+    {~"c  C", ~"interrupt the running turn; C renews a spent budget"},
     {~"r  x", ~"rename the session; x closes it and stops its claude"},
     {~"o", ~"the whole log in the terminal's own scrollback, to search and copy"},
     {~"pgup pgdn", ~"scroll a page; ctrl+u ctrl+d half of one, shift+up down a row"},
@@ -751,6 +752,8 @@ normal({char, $m}, #{selected := Id} = Ui, Sessions) ->
         Other =:= Id,
         [_ | _] = Modes <- [shikisha_driver:modes(maps:get(agent, Info, claude))]
     ]};
+normal({char, $C}, #{selected := Id} = Ui, _Sessions) ->
+    {Ui, [{renew, Id}]};
 normal({char, $c}, #{selected := Id} = Ui, _Sessions) ->
     {Ui, [{interrupt, Id}]};
 normal({char, $r}, #{selected := Id} = Ui, Sessions) ->
@@ -1059,10 +1062,15 @@ row(#{id := Id, state := State} = Info, Selected, Now) ->
             Selected -> ~"▸";
             _ -> ~" "
         end,
+    Shown =
+        case Info of
+            #{held := true} when State =:= idle -> held;
+            _ -> State
+        end,
     Text = format("~ts~3b  ~ts  ~ts  ~ts  ~ts  ~4ts  ~3bt  ~7ts  ~ts", [
         Mark,
         Id,
-        shikisha_width:pad(label(State), 10),
+        shikisha_width:pad(label(Shown), 10),
         shikisha_width:pad(mode(Mode), 6),
         shikisha_width:pad(model(Model, maps:get(agent, Info, claude)), 12),
         shikisha_width:pad(base(Cwd), 14),
@@ -1071,8 +1079,9 @@ row(#{id := Id, state := State} = Info, Selected, Now) ->
         format("$~.2f", [Cost * 1.0]),
         Title
     ]),
-    [{[reverse || Id =:= Selected] ++ colour(State), Text}].
+    [{[reverse || Id =:= Selected] ++ colour(Shown), Text}].
 
+label(held) -> ~"budget";
 label(idle) -> ~"your turn";
 label(working) -> ~"working";
 label(awaiting_permission) -> ~"permission";
@@ -1083,6 +1092,7 @@ mode(~"acceptEdits") -> ~"edits";
 mode(~"bypassPermissions") -> ~"bypass";
 mode(Mode) -> Mode.
 
+colour(held) -> [bold, yellow];
 colour(idle) -> [green];
 colour(working) -> [yellow];
 colour(awaiting_permission) -> [bold, red];
@@ -1329,6 +1339,8 @@ footer(_Ui, [#{pending := [#{tool := Tool, summary := Summary, lines := 0} | _]}
     [{[bold, red], format(" a allow · d deny · ~ts ~ts", [Tool, Summary])}];
 footer(_Ui, [#{pending := [#{tool := Tool, summary := Summary} | _]}], _Cols) ->
     [{[bold, red], format(" a allow · d deny · v reads all of it · ~ts ~ts", [Tool, Summary])}];
+footer(_Ui, [#{held := true, pending := []}], _Cols) ->
+    [{[bold, yellow], ~" this session spent its budget · C renews it and lets it go on"}];
 footer(_Ui, _Chosen, _Cols) ->
     [{[dim], <<" ", ?HINTS/binary>>}].
 
@@ -1441,6 +1453,10 @@ reason(not_found) ->
     ~"that session is gone";
 reason(invalid_mode) ->
     ~"that permission mode cannot be set from here";
+reason(over_budget) ->
+    ~"that session spent its budget; renew it to go on";
+reason(not_held) ->
+    ~"that session has not spent its budget";
 reason(invalid_text) ->
     ~"that text is not valid UTF-8";
 reason(Other) ->

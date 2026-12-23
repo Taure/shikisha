@@ -81,6 +81,23 @@ title_test() ->
     ?assertEqual({Ui, []}, shikisha_screen:key(esc, Asking, Sessions)),
     ?assertEqual({ui(), []}, shikisha_screen:key({char, $r}, ui(), [])).
 
+%% A session that spent its budget says so in its row and in the footer, and
+%% C renews it.
+budget_test() ->
+    Held = (session(7))#{held => true},
+    Ui = (ui())#{selected := 7},
+    ?assertEqual({Ui, [{renew, 7}]}, shikisha_screen:key({char, $C}, Ui, [Held])),
+    ?assertEqual({ui(), []}, shikisha_screen:key({char, $C}, ui(), [])),
+    Frame = shikisha_screen:frame(Ui, view([Held], []), {100, 12}),
+    [Row] = [Line || Line <- Frame, binary:match(text(Line), ~"7  budget") =/= nomatch],
+    ?assertMatch([{[reverse, bold, yellow], _}], Row),
+    ?assertEqual(
+        [{[bold, yellow], ~" this session spent its budget · C renews it and lets it go on"}],
+        lists:last(Frame)
+    ),
+    Free = shikisha_screen:frame(Ui, view([session(7)], []), {100, 12}),
+    ?assertEqual([], [Line || Line <- Free, binary:match(text(Line), ~"budget") =/= nomatch]).
+
 reason_input_test() ->
     Sessions = [asking(7, ~"r", ~"Bash", #{})],
     Ui = (ui())#{selected := 7},
