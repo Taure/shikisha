@@ -1,6 +1,6 @@
 -module(shikisha_cli).
 
--export([command/2, request/1, reply/2, usage/0]).
+-export([command/2, request/1, reply/2, usage/0, patience/1]).
 
 -type id() :: shikisha_session:id().
 -type command() ::
@@ -9,6 +9,7 @@
     | {show, id()}
     | {send, id(), binary()}
     | {title, id(), binary()}
+    | {wait, id(), pos_integer() | none}
     | {allow, id(), binary()}
     | {deny, id(), binary()}
     | {deny, id(), binary(), binary()}.
@@ -16,6 +17,7 @@
 -export_type([command/0]).
 
 -define(ID_DIGITS, 9).
+-define(SECONDS_DIGITS, 6).
 -define(REQUEST_BYTES, 256).
 -define(COST_MAX, 1.0e9).
 -define(UNKNOWN, ~"the daemon gave an answer this build does not know").
@@ -33,6 +35,7 @@ usage() ->
     "       shikisha show ID                     print the permission request a session waits on\n"
     "       shikisha send ID TEXT                send a message to a session\n"
     "       shikisha title ID TEXT               rename a session\n"
+    "       shikisha wait ID [SECONDS]           wait until a session waits on you; prints its state\n"
     "       shikisha allow ID REQUEST            allow that request, named as ls and show print it\n"
     "       shikisha deny ID REQUEST [REASON]    deny it, and tell the session why\n".
 
@@ -111,6 +114,13 @@ verb(~"send", Id, Words) ->
         blank -> usage;
         Text -> {ok, {send, Id, Text}}
     end;
+verb(~"wait", Id, []) ->
+    {ok, {wait, Id, none}};
+verb(~"wait", Id, [Seconds]) ->
+    case byte_size(Seconds) =< ?SECONDS_DIGITS andalso id(Seconds) of
+        {ok, Limit} -> {ok, {wait, Id, Limit}};
+        _ -> usage
+    end;
 verb(~"title", Id, Words) ->
     case spaced(Words) of
         blank -> usage;
@@ -145,6 +155,13 @@ joined([]) -> <<>>;
 joined([Word]) -> Word;
 joined([Word | Words]) -> <<Word/binary, " ", (joined(Words))/binary>>.
 
+%% How long a command waits for the daemon's answer, in milliseconds: `wait`
+%% as long as it was told, by default for ever, and any other `Default`.
+-spec patience(command()) -> pos_integer() | infinity | default.
+patience({wait, _Id, none}) -> infinity;
+patience({wait, _Id, Seconds}) -> Seconds * 1000;
+patience(_Command) -> default.
+
 %% A command is one request from the closed set of `shikisha_conn`.
 -spec request(command()) -> shikisha_conn:request().
 request(ls) -> sessions;
@@ -152,6 +169,7 @@ request({new, Opts}) -> {start, Opts};
 request({show, _Id}) -> sessions;
 request({send, _Id, _Text} = Send) -> Send;
 request({title, _Id, _Text} = Title) -> Title;
+request({wait, Id, _Seconds}) -> {wait, Id};
 request({allow, _Id, _Request} = Allow) -> Allow;
 request({deny, _Id, _Request} = Deny) -> Deny;
 request({deny, _Id, _Request, _Text} = Deny) -> Deny.
@@ -180,10 +198,15 @@ replied({show, Id}, Sessions) when is_list(Sessions) ->
         [] ->
             {error, shikisha_screen:reason(not_found)}
     end;
+replied({wait, _Id, _Seconds}, {ok, State}) when is_atom(State) ->
+    {ok, [atom_to_binary(State), $\n]};
 replied({new, _Opts}, {ok, Id}) when is_integer(Id) ->
     {ok, [integer_to_binary(Id), $\n]};
 replied(Command, ok) when
-    Command =/= ls, element(1, Command) =/= show, element(1, Command) =/= new
+    Command =/= ls,
+    element(1, Command) =/= show,
+    element(1, Command) =/= new,
+    element(1, Command) =/= wait
 ->
     {ok, []};
 replied(_Command, {error, disconnected}) ->

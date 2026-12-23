@@ -17,6 +17,7 @@
     | {deny, id(), binary(), binary()}
     | {mode, id(), binary()}
     | {title, id(), binary()}
+    | {wait, id()}
     | {interrupt, id()}
     | {close, id()}
     | shutdown
@@ -25,7 +26,7 @@
 
 -export_type([request/0]).
 
--define(VERSION, 9).
+-define(VERSION, 10).
 -define(TURN_MS, 5000).
 
 -spec start_link(gen_tcp:socket()) -> pid().
@@ -59,9 +60,9 @@ serve(Socket) ->
     case inet:setopts(Socket, [{active, once}]) of
         ok ->
             receive
-                {tcp, Socket, Frame} -> push(Socket, {reply, handle(decode(Frame))});
-                {shikisha, Id, changed} -> push(Socket, {event, Id, settled(Id)});
-                {shikisha, Id, Event} -> push(Socket, {event, Id, Event});
+                {tcp, Socket, Frame} -> replied(Socket, handle(decode(Frame)));
+                {shikisha, Id, changed} -> push(Socket, {event, Id, settled(Id)}, waited(Id));
+                {shikisha, Id, Event} -> push(Socket, {event, Id, Event}, waited(Id));
                 {tcp_closed, Socket} -> ok;
                 {tcp_error, Socket, _Reason} -> ok
             after ?TURN_MS -> ?MODULE:serve(Socket)
@@ -79,9 +80,47 @@ settled(Id) ->
     after 0 -> changed
     end.
 
+%% A `wait` is answered when the session waits on the operator, which may
+%% be at once or at one of its later events. The connection goes on serving
+%% meanwhile and holds the id it waits for.
+replied(Socket, {waiting, Id}) ->
+    _ = put(waiting, Id),
+    ?MODULE:serve(Socket);
+replied(Socket, Reply) ->
+    push(Socket, {reply, Reply}).
+
+waited(Id) ->
+    case get(waiting) of
+        Id ->
+            case waits(Id) of
+                {waiting, Id} ->
+                    none;
+                Reply ->
+                    _ = erase(waiting),
+                    {reply, Reply}
+            end;
+        _ ->
+            none
+    end.
+
+waits(Id) ->
+    case shikisha:info(Id) of
+        #{state := State} when State =:= working -> {waiting, Id};
+        #{state := State} -> {ok, State};
+        {error, Reason} -> {error, Reason}
+    end.
+
 push(Socket, Term) ->
     case gen_tcp:send(Socket, term_to_binary(Term)) of
         ok -> ?MODULE:serve(Socket);
+        {error, _} -> ok
+    end.
+
+push(Socket, Term, none) ->
+    push(Socket, Term);
+push(Socket, Term, Reply) ->
+    case gen_tcp:send(Socket, term_to_binary(Term)) of
+        ok -> push(Socket, Reply);
         {error, _} -> ok
     end.
 
@@ -127,6 +166,8 @@ handle({mode, Id, Mode}) when is_integer(Id) ->
     shikisha:mode(Id, Mode);
 handle({title, Id, Text}) when is_integer(Id) ->
     shikisha:title(Id, Text);
+handle({wait, Id}) when is_integer(Id) ->
+    waits(Id);
 handle({interrupt, Id}) when is_integer(Id) ->
     shikisha:interrupt(Id);
 handle({close, Id}) when is_integer(Id) ->

@@ -158,7 +158,8 @@ here(Dir) when is_binary(Dir) -> Dir;
 here(_NotText) -> none.
 
 %% A command for a script: one request to a daemon that is already there. It
-%% never starts one, and it does not wait for an answer for ever.
+%% never starts one, and it does not wait for an answer for ever unless it is
+%% a `wait` without a limit.
 -spec run(shikisha_cli:command()) -> no_return().
 run(Command) ->
     ok = logger:set_primary_config(level, none),
@@ -172,9 +173,18 @@ run(Command) ->
         {answered, {fail, Reason}} -> fail(Reason);
         {answered, {ok, Output}} -> answer(0, standard_io, Output);
         {answered, {error, Message}} -> answer(1, standard_error, line(Message))
-    after patience(application:get_env(shikisha, answer_ms)) ->
-        answer(1, standard_error, line(~"the daemon did not answer"))
+    after limit(Command) ->
+        answer(1, standard_error, line(late(Command)))
     end.
+
+limit(Command) ->
+    case shikisha_cli:patience(Command) of
+        default -> patience(application:get_env(shikisha, answer_ms));
+        Limit -> Limit
+    end.
+
+late({wait, _Id, _Seconds}) -> ~"the session was still working";
+late(_Command) -> ~"the daemon did not answer".
 
 -spec asked(shikisha_cli:command(), file:filename_all()) ->
     {ok, iodata()} | {error, binary()} | {fail, term()}.

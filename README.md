@@ -52,6 +52,7 @@ _build/default/bin/shikisha
 | `shikisha show ID` | print the permission request a session waits on, all of it |
 | `shikisha send ID TEXT` | send a message to a session |
 | `shikisha title ID TEXT` | rename a session |
+| `shikisha wait ID [SECONDS]` | wait until a session waits on you, and print its state: `idle`, `awaiting_permission` or `exited`; status 1 when the time runs out |
 | `shikisha allow ID REQUEST` | allow that permission request |
 | `shikisha deny ID REQUEST [REASON]` | deny it, and tell the session why |
 

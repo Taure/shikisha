@@ -26,6 +26,8 @@ command_test_() ->
             {["send", "12", [26085, 26412]], {send, 12, ~"日本"}},
             {["send", "999999999", "hi"], {send, 999999999, ~"hi"}},
             {["title", "3", "the", "parser"], {title, 3, ~"the parser"}},
+            {["wait", "3"], {wait, 3, none}},
+            {["wait", "3", "90"], {wait, 3, 90}},
             {["allow", "3", "req-1"], {allow, 3, ~"req-1"}},
             {["deny", "3", "req-1"], {deny, 3, ~"req-1"}},
             {["deny", "3", "req-1", "not", "now"], {deny, 3, ~"req-1", ~"not now"}}
@@ -64,6 +66,11 @@ usage_test_() ->
             ["send", "1000000000", "hi"],
             ["send", "3", [16#D800]],
             ["title"],
+            ["wait"],
+            ["wait", "3", "0"],
+            ["wait", "3", "1234567"],
+            ["wait", "3", "x"],
+            ["wait", "3", "5", "6"],
             ["title", "3"],
             ["title", "3", " "],
             ["title", "x", "name"],
@@ -279,3 +286,12 @@ new_reply_test_() ->
             shikisha_cli:reply(New, ok)
         )
     ].
+
+wait_test() ->
+    ?assertEqual({wait, 3}, shikisha_cli:request({wait, 3, none})),
+    ?assertEqual(infinity, shikisha_cli:patience({wait, 3, none})),
+    ?assertEqual(90000, shikisha_cli:patience({wait, 3, 90})),
+    ?assertEqual(default, shikisha_cli:patience(ls)),
+    ?assertEqual({ok, [~"idle", $\n]}, shikisha_cli:reply({wait, 3, none}, {ok, idle})),
+    ?assertMatch({error, _}, shikisha_cli:reply({wait, 3, none}, ok)),
+    ?assertMatch({error, _}, shikisha_cli:reply({wait, 3, none}, {ok, "idle"})).
