@@ -310,11 +310,11 @@ render(#{ui := Ui, client := Client, seen := Seen, kept := Kept} = State) ->
     ok = io:put_chars([Bell, ?FRAME_START, Frame, ?FRAME_END]),
     spin(Sought, Sessions, State#{ui := Sought, seen := Sessions, kept := Log}).
 
-%% While the selected session works its rule moves, so the frame is drawn
-%% again every ?SPIN_MS, and only then.
-spin(#{selected := Selected}, Sessions, #{spin := false} = State) ->
-    case [Id || #{id := Id, state := working} <- Sessions, Id =:= Selected] of
-        [_] ->
+%% While a session works its spinner moves, so the frame is drawn again
+%% every ?SPIN_MS, and only then.
+spin(_Ui, Sessions, #{spin := false} = State) ->
+    case [Id || #{id := Id, state := working} <- Sessions] of
+        [_ | _] ->
             _ = erlang:send_after(?SPIN_MS, self(), spin),
             State#{spin := true};
         [] ->

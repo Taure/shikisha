@@ -360,8 +360,9 @@ shikisha: loaded shikisha_fleet shikisha_session from /home/me/shikisha/_build/d
 - A long line wraps where a word ends, and its later rows are set in under
   the text past its mark. A word wider than the row is cut at its edge.
 - While the selected session works, the rule under its log spins, a light
-  passes over `Working` and it says how long the turn has run. The console
-  draws ten frames a second only then. The accents are asobi.dev's, as
+  passes over `Working` and it says how long the turn has run. Every session
+  that works has a spinner before its state in the list. The console draws
+  ten frames a second only while one works. The accents are asobi.dev's, as
   24-bit text colours; the console never paints a background.
 - A permission prompt from the CLI parks the session until you answer it.
   The prompt shows the first line of the command, at most 200 characters. A

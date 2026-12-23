@@ -1106,7 +1106,7 @@ frame(#{selected := Selected} = Seen, #{sessions := Sessions} = View, {Cols, Row
     Listed =
         case Room of
             0 -> [];
-            _ -> list(Selected, Sessions, Room, View)
+            _ -> list(Selected, Sessions, Room, View, maps:get(beat, Ui))
         end,
     Lines =
         [header(Ui, View)] ++ Listed ++
@@ -1177,18 +1177,20 @@ left(Seconds) when Seconds >= 3600 ->
 left(Seconds) ->
     format("~bm", [most(1, Seconds div 60)]).
 
-list(_Selected, [], _Room, _View) ->
+list(_Selected, [], _Room, _View, _Beat) ->
     [[{[dim], ~"  no sessions yet, press n to start one"}]];
-list(Selected, Sessions, Room, #{now := Now}) ->
+list(Selected, Sessions, Room, #{now := Now}, Beat) ->
     Ids = [Id || #{id := Id} <- Sessions],
     Skip =
         case position(Selected, Ids) of
             undefined -> 0;
             Index -> most(0, Index - Room)
         end,
-    [row(Info, Selected, Now) || Info <- lists:sublist(Sessions, Skip + 1, Room)].
+    [row(Info, Selected, Now, Beat) || Info <- lists:sublist(Sessions, Skip + 1, Room)].
 
-row(#{id := Id, state := State} = Info, Selected, Now) ->
+%% A session that works has a spinner before its state, so every one that is
+%% busy can be seen from the list.
+row(#{id := Id, state := State} = Info, Selected, Now, Beat) ->
     #{model := Model, cwd := Cwd, since := Since, turns := Turns, cost := Cost, title := Title} =
         Info,
     #{mode := Mode} = Info,
@@ -1207,7 +1209,7 @@ row(#{id := Id, state := State} = Info, Selected, Now) ->
     Text = format("~ts~3b  ~ts  ~ts  ~ts  ~ts  ~4ts  ~3bt  ~7ts  ~ts", [
         Mark,
         Id,
-        shikisha_width:pad(label(Shown), 10),
+        shikisha_width:pad(labelled(Shown, Beat), 10),
         shikisha_width:pad(mode(Mode), 6),
         shikisha_width:pad(model(Model, maps:get(agent, Info, claude)), 12),
         shikisha_width:pad(base(Cwd), 14),
@@ -1216,7 +1218,24 @@ row(#{id := Id, state := State} = Info, Selected, Now) ->
         format("$~.2f", [Cost * 1.0]),
         Title
     ]),
-    [{[reverse || Id =:= Selected] ++ colour(Shown), Text}].
+    Picked = [reverse || Id =:= Selected],
+    case Shown of
+        working ->
+            [Before, After] = binary:split(Text, spinner(Beat)),
+            [
+                {Picked ++ colour(Shown), Before},
+                {Picked ++ [bold, accent], spinner(Beat)},
+                {Picked ++ colour(Shown), After}
+            ];
+        _ ->
+            [{Picked ++ colour(Shown), Text}]
+    end.
+
+labelled(working, Beat) -> <<(spinner(Beat))/binary, " ", (label(working))/binary>>;
+labelled(Shown, _Beat) -> label(Shown).
+
+spinner(Beat) ->
+    binary:part(?SPINNER, Beat rem 10 * 3, 3).
 
 label(handoff) -> ~"handoff";
 label(held) -> ~"budget";
@@ -1284,7 +1303,7 @@ rule(Cols) ->
 %% The rule under the log moves while the selected session works: a spinner,
 %% a light passing over the word and how long the turn has run.
 foot(#{beat := Beat}, [#{state := working, since := Since}], #{now := Now}, Cols) ->
-    Spin = binary:part(?SPINNER, Beat rem 10 * 3, 3),
+    Spin = spinner(Beat),
     Word = ~"Working",
     Head = Beat rem (byte_size(Word) + 6) - 3,
     [{[dim], ~"── "}, {[accent], Spin}, {[], ~" "}] ++ shimmer(Word, 0, Head) ++

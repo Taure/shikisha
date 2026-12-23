@@ -631,13 +631,17 @@ frame_rows_test() ->
     ),
     ?assertEqual(
         [
+            {[reverse, yellow], ~"▸  2  "},
+            {[reverse, bold, accent], ~"⠋"},
             {
                 [reverse, yellow],
-                ~"▸  2  working     edits   fake          work              2m    4t    $0.00  fix [2Jit"
+                ~" working   edits   fake          work              2m    4t    $0.00  fix [2Jit"
             }
         ],
         Two
     ),
+    [_, _, Turned | _] = shikisha_screen:frame(Ui#{beat := 12}, view(Sessions, []), {120, 24}),
+    ?assertMatch([_, {_, ~"⠹"}, _], Turned),
     ?assertMatch([{[bold, red], <<"   3  permission  bypass  fake"/utf8, _/binary>>}], Three),
     ?assertMatch(
         [
