@@ -1,6 +1,6 @@
 -module(shikisha_admission).
 
--export([check/1, setting/2, free_mb/0, parse/1, pages/1, output/2]).
+-export([check/1, setting/2, free_mb/0, parse/1, pages/1, output/2, output/3]).
 
 -define(VM_STAT, "/usr/bin/vm_stat").
 -define(OUTPUT_MAX, 8192).
@@ -64,13 +64,17 @@ free_mb() ->
 %% in its place. One that prints too much or takes too long is killed.
 -spec output(file:filename(), [string()]) -> binary() | undefined.
 output(Program, Args) ->
+    output(Program, Args, ?OUTPUT_MAX).
+
+-spec output(file:filename(), [string()], pos_integer()) -> binary() | undefined.
+output(Program, Args, Max) ->
     case filename:pathtype(Program) of
         absolute ->
             try open_port({spawn_executable, Program}, [{args, Args}, binary, exit_status, in]) of
                 Port ->
                     %% A caller that traps exits is not told that the port closed.
                     true = unlink(Port),
-                    printed(Port, <<>>, erlang:monotonic_time(millisecond) + ?OUTPUT_MS)
+                    printed(Port, <<>>, Max, erlang:monotonic_time(millisecond) + ?OUTPUT_MS)
             catch
                 error:_ -> undefined
             end;
@@ -78,11 +82,11 @@ output(Program, Args) ->
             undefined
     end.
 
-printed(Port, Printed, _Deadline) when byte_size(Printed) > ?OUTPUT_MAX ->
+printed(Port, Printed, Max, _Deadline) when byte_size(Printed) > Max ->
     closed(Port);
-printed(Port, Printed, Deadline) ->
+printed(Port, Printed, Max, Deadline) ->
     receive
-        {Port, {data, Data}} -> printed(Port, <<Printed/binary, Data/binary>>, Deadline);
+        {Port, {data, Data}} -> printed(Port, <<Printed/binary, Data/binary>>, Max, Deadline);
         {Port, {exit_status, 0}} -> Printed;
         {Port, {exit_status, _}} -> undefined
     after left(Deadline) -> closed(Port)

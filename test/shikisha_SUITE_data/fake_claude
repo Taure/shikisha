@@ -136,6 +136,14 @@ user(~"plan", _Session) ->
     result(~"success", false);
 user(~"slow", _Session) ->
     say(~"thinking");
+%% A child that does not leave when asked, as a server a tool started might.
+user(~"starts", _Session) ->
+    Child = open_port({spawn_executable, "/bin/sh"}, [
+        {args, ["-c", "trap '' TERM; exec sleep 300"]}
+    ]),
+    put(child, Child),
+    {os_pid, Pid} = erlang:port_info(Child, os_pid),
+    say(<<"child ", (integer_to_binary(Pid))/binary>>);
 user(~"crash", _Session) ->
     halt(7);
 user(~"noise", _Session) ->

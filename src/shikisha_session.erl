@@ -172,7 +172,7 @@ handle_event(info, {Port, {exit_status, Status}}, _State, #{port := Port} = Data
 %% reads what is written to it. The CLI may still run, and is of no use.
 %% It is not asked to leave: one that stayed would run beside the next.
 handle_event(info, {'EXIT', Port, _Reason}, _State, #{port := Port, os_pid := OsPid} = Data) ->
-    ok = signal("-KILL", OsPid),
+    ok = shikisha_reap:kill(OsPid),
     exited(closed, Data);
 handle_event(info, save, _State, Data) ->
     {keep_state, saved(Data#{saving := false})};
@@ -249,12 +249,12 @@ handle_event({call, From}, _Request, _State, _Data) ->
 %% The CLI is stopped before the log is written: a slow disk does not leave
 %% it running.
 terminate(_Reason, _State, #{port := Port, os_pid := OsPid} = Data) when is_port(Port) ->
+    ok = shikisha_reap:stop(OsPid),
     try
         port_close(Port)
     catch
         error:badarg -> ok
     end,
-    ok = kill(OsPid),
     last(Data);
 terminate(_Reason, _State, Data) ->
     last(Data).
@@ -315,15 +315,6 @@ tail(Since, #{log := Log, lines := Count, first := First}) when
     };
 tail(_Since, #{log := Log, first := First}) ->
     #{first => First, from => First, lines => lists:reverse(Log)}.
-
-kill(OsPid) ->
-    signal("-TERM", OsPid).
-
-signal(Signal, OsPid) when is_integer(OsPid) ->
-    _ = os:cmd("kill " ++ Signal ++ " " ++ integer_to_list(OsPid)),
-    ok;
-signal(_Signal, undefined) ->
-    ok.
 
 %% One line of a CLI is held until its end, and not without limit: a line
 %% longer than any message is left out when it ends.

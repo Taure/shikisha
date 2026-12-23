@@ -55,6 +55,10 @@ output_test() ->
     ?assertEqual(undefined, shikisha_admission:output("/usr/bin/false", [])),
     ?assertEqual(undefined, shikisha_admission:output("/no/such/program", [])).
 
+output_max_test() ->
+    ?assertEqual(~"abc\n", shikisha_admission:output("/bin/echo", ["abc"], 4)),
+    ?assertEqual(undefined, shikisha_admission:output("/bin/echo", ["abcd"], 4)).
+
 %% A name that is not a full path would be looked for in the directory the
 %% daemon runs in, which is wherever its first console was started.
 output_full_path_test() ->
