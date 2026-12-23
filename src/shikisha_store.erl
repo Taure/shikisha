@@ -2,7 +2,7 @@
 
 -include_lib("kernel/include/file.hrl").
 
--export([beside/1, load/1, save/2, encode/1, decode/1, opaque/1]).
+-export([beside/1, load/1, save/2, encode/1, decode/1, opaque/1, short/1]).
 
 -type entry() :: #{
     id := shikisha_session:id(),
@@ -177,6 +177,7 @@ mode(Agent, Mode) ->
 title(Title) when is_binary(Title) -> short(Title);
 title(_) -> ~"".
 
+-spec short(binary()) -> binary().
 short(Title) ->
     short(Title, ?TITLE_MAX).
 

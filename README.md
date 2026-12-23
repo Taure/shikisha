@@ -51,6 +51,7 @@ _build/default/bin/shikisha
 | `shikisha ls` | list the sessions, one per line |
 | `shikisha show ID` | print the permission request a session waits on, all of it |
 | `shikisha send ID TEXT` | send a message to a session |
+| `shikisha title ID TEXT` | rename a session |
 | `shikisha allow ID REQUEST` | allow that permission request |
 | `shikisha deny ID REQUEST [REASON]` | deny it, and tell the session why |
 
@@ -64,6 +65,7 @@ _build/default/bin/shikisha
 | `m` | switch the permission mode: ask, edits, auto, plan |
 | `c` | interrupt the running turn |
 | `x` | close the session and kill its `claude` process and what it started |
+| `r` | rename the session |
 | `o` | write the whole log into the terminal's own scrollback |
 | `tab` | jump to the next session that waits on you |
 | `up` `down` `j` `k` | select; while zoomed, `up` `down` scroll the log a row |

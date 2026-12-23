@@ -25,6 +25,7 @@ command_test_() ->
             {["send", "3", "", "x"], {send, 3, ~" x"}},
             {["send", "12", [26085, 26412]], {send, 12, ~"日本"}},
             {["send", "999999999", "hi"], {send, 999999999, ~"hi"}},
+            {["title", "3", "the", "parser"], {title, 3, ~"the parser"}},
             {["allow", "3", "req-1"], {allow, 3, ~"req-1"}},
             {["deny", "3", "req-1"], {deny, 3, ~"req-1"}},
             {["deny", "3", "req-1", "not", "now"], {deny, 3, ~"req-1", ~"not now"}}
@@ -62,6 +63,10 @@ usage_test_() ->
             ["send", "", "hi"],
             ["send", "1000000000", "hi"],
             ["send", "3", [16#D800]],
+            ["title"],
+            ["title", "3"],
+            ["title", "3", " "],
+            ["title", "x", "name"],
             ["allow"],
             ["allow", "3"],
             ["allow", "3", ""],

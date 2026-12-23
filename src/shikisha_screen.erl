@@ -21,7 +21,7 @@
 
 -type id() :: shikisha_session:id().
 -type kind() ::
-    message | {reason, binary()} | directory | search | {prompt, binary(), binary()}.
+    message | {reason, binary()} | directory | search | title | {prompt, binary(), binary()}.
 -type mode() ::
     normal | help | transcript | {view, binary(), non_neg_integer()} | {input, kind(), binary()}.
 %% A search of the log. `at` counts matching lines from the newest one. `seek/3`
@@ -83,6 +83,7 @@
     | {deny, id(), binary()}
     | {deny, id(), binary(), binary()}
     | {mode, id(), binary()}
+    | {title, id(), binary()}
     | {interrupt, id()}
     | {close, id()}
     | quit.
@@ -159,7 +160,7 @@
     {~"v", ~"read the whole request before you answer"},
     {~"m", ~"switch the permission mode: ask, edits, auto, plan"},
     {~"c", ~"interrupt the running turn"},
-    {~"x", ~"close the session and stop its claude"},
+    {~"r  x", ~"rename the session; x closes it and stops its claude"},
     {~"o", ~"the whole log in the terminal's own scrollback, to search and copy"},
     {~"pgup pgdn", ~"scroll a page; ctrl+u ctrl+d half of one, shift+up down a row"},
     {~"g G", ~"the oldest line, the newest; G and end follow what arrives"},
@@ -752,6 +753,9 @@ normal({char, $m}, #{selected := Id} = Ui, Sessions) ->
     ]};
 normal({char, $c}, #{selected := Id} = Ui, _Sessions) ->
     {Ui, [{interrupt, Id}]};
+normal({char, $r}, #{selected := Id} = Ui, Sessions) ->
+    Title = hd([T || #{id := Other, title := T} <- Sessions, Other =:= Id] ++ [~""]),
+    {Ui#{mode := {input, title, Title}}, []};
 normal({char, $o}, Ui, _Sessions) ->
     {Ui#{mode := transcript}, []};
 normal({char, $x}, #{selected := Id} = Ui, _Sessions) ->
@@ -830,7 +834,7 @@ input({char, Char}, Kind, Text, Ui) ->
     {Ui#{mode := {input, Kind, <<Text/binary, Char/utf8>>}}, []};
 input({paste, Pasted}, _Kind, Text, Ui) when byte_size(Text) + byte_size(Pasted) > ?INPUT_MAX ->
     {Ui#{note := ~"that paste is too long"}, []};
-input({paste, Pasted}, Kind, Text, Ui) when Kind =:= directory; Kind =:= search ->
+input({paste, Pasted}, Kind, Text, Ui) when Kind =:= directory; Kind =:= search; Kind =:= title ->
     Line = binary:replace(Pasted, ~"\n", <<>>, [global]),
     {Ui#{mode := {input, Kind, <<Text/binary, Line/binary>>}}, []};
 input({paste, Pasted}, Kind, Text, Ui) ->
@@ -874,6 +878,13 @@ submit(search, Text, Ui) when byte_size(Text) > ?SEARCH_MAX ->
 submit(search, Text, Ui) ->
     Find = #{text => Text, at => 1, count => 0, line => undefined, jump => true},
     {Ui#{find := Find}, []};
+submit(title, Text, #{selected := Id} = Ui) when is_integer(Id) ->
+    case string:trim(Text) of
+        <<>> -> {Ui, []};
+        _ -> {Ui, [{title, Id, Text}]}
+    end;
+submit(title, _Text, Ui) ->
+    {Ui#{note := reason(not_found)}, []};
 submit(message, ~"", Ui) ->
     {Ui, []};
 submit(message, Text, #{selected := Id} = Ui) ->
@@ -1312,6 +1323,7 @@ heading(Kind, _Agent) ->
 prompt(message) -> ~" message> ";
 prompt({reason, _}) -> ~" deny, tell it why (enter for no reason)> ";
 prompt(search) -> ~" search the log (enter for none)> ";
+prompt(title) -> ~" title> ";
 prompt({prompt, _Dir, ~""}) -> ~" prompt (enter for none, tab picks a mode)> ";
 prompt({prompt, _Dir, Mode}) -> format(" prompt (enter for none, tab mode: ~ts)> ", [mode(Mode)]).
 

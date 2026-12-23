@@ -8,6 +8,7 @@
     | {new, shikisha_fleet:opts()}
     | {show, id()}
     | {send, id(), binary()}
+    | {title, id(), binary()}
     | {allow, id(), binary()}
     | {deny, id(), binary()}
     | {deny, id(), binary(), binary()}.
@@ -31,6 +32,7 @@ usage() ->
     "       shikisha ls                          list the sessions, one per line\n"
     "       shikisha show ID                     print the permission request a session waits on\n"
     "       shikisha send ID TEXT                send a message to a session\n"
+    "       shikisha title ID TEXT               rename a session\n"
     "       shikisha allow ID REQUEST            allow that request, named as ls and show print it\n"
     "       shikisha deny ID REQUEST [REASON]    deny it, and tell the session why\n".
 
@@ -109,6 +111,11 @@ verb(~"send", Id, Words) ->
         blank -> usage;
         Text -> {ok, {send, Id, Text}}
     end;
+verb(~"title", Id, Words) ->
+    case spaced(Words) of
+        blank -> usage;
+        Text -> {ok, {title, Id, Text}}
+    end;
 verb(~"allow", Id, [Request]) ->
     named(Request, {allow, Id, Request});
 verb(~"deny", Id, [Request]) ->
@@ -144,6 +151,7 @@ request(ls) -> sessions;
 request({new, Opts}) -> {start, Opts};
 request({show, _Id}) -> sessions;
 request({send, _Id, _Text} = Send) -> Send;
+request({title, _Id, _Text} = Title) -> Title;
 request({allow, _Id, _Request} = Allow) -> Allow;
 request({deny, _Id, _Request} = Deny) -> Deny;
 request({deny, _Id, _Request, _Text} = Deny) -> Deny.

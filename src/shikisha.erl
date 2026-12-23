@@ -13,6 +13,7 @@
     deny/2,
     deny/3,
     mode/2,
+    title/2,
     interrupt/1,
     watch/0
 ]).
@@ -86,6 +87,10 @@ deny(Id, Request, Message) ->
 -spec mode(id(), binary()) -> ok | {error, atom()}.
 mode(Id, Mode) ->
     request(Id, {mode, Mode}).
+
+-spec title(id(), binary()) -> ok | {error, atom()}.
+title(Id, Text) ->
+    request(Id, {title, Text}).
 
 -spec interrupt(id()) -> ok | {error, atom()}.
 interrupt(Id) ->
