@@ -16,6 +16,7 @@
     | {deny, id(), binary()}
     | {deny, id(), binary(), binary()}
     | {mode, id(), binary()}
+    | {title, id(), binary()}
     | {interrupt, id()}
     | {close, id()}
     | shutdown
@@ -24,7 +25,7 @@
 
 -export_type([request/0]).
 
--define(VERSION, 8).
+-define(VERSION, 9).
 -define(TURN_MS, 5000).
 
 -spec start_link(gen_tcp:socket()) -> pid().
@@ -124,6 +125,8 @@ handle({deny, Id, Request, Message}) when is_integer(Id), is_binary(Request) ->
     shikisha:deny(Id, Request, Message);
 handle({mode, Id, Mode}) when is_integer(Id) ->
     shikisha:mode(Id, Mode);
+handle({title, Id, Text}) when is_integer(Id) ->
+    shikisha:title(Id, Text);
 handle({interrupt, Id}) when is_integer(Id) ->
     shikisha:interrupt(Id);
 handle({close, Id}) when is_integer(Id) ->

@@ -67,6 +67,20 @@ mode_test() ->
     ?assertEqual({Ui, []}, shikisha_screen:key({char, $m}, Ui, [session(8)])),
     ?assertMatch({_, []}, shikisha_screen:key({char, $m}, ui(), [])).
 
+%% r starts from the title the session has, and a blank title is no rename.
+title_test() ->
+    Sessions = [session(7)],
+    Ui = (ui())#{selected := 7},
+    {Asking, []} = shikisha_screen:key({char, $r}, Ui, Sessions),
+    ?assertMatch(#{mode := {input, title, ~"title"}}, Asking),
+    Typed = type([{char, $s}, {paste, ~"\nof it"}], Asking),
+    ?assertMatch(#{mode := {input, title, ~"titlesof it"}}, Typed),
+    ?assertEqual({Ui, [{title, 7, ~"titlesof it"}]}, shikisha_screen:key(enter, Typed, Sessions)),
+    Blank = type([backspace || _ <- lists:seq(1, 5)] ++ [{char, $\s}], Asking),
+    ?assertEqual({Ui, []}, shikisha_screen:key(enter, Blank, Sessions)),
+    ?assertEqual({Ui, []}, shikisha_screen:key(esc, Asking, Sessions)),
+    ?assertEqual({ui(), []}, shikisha_screen:key({char, $r}, ui(), [])).
+
 reason_input_test() ->
     Sessions = [asking(7, ~"r", ~"Bash", #{})],
     Ui = (ui())#{selected := 7},

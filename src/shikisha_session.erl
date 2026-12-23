@@ -48,6 +48,7 @@
     | {allow, binary()}
     | {deny, binary(), binary()}
     | {mode, binary()}
+    | {title, binary()}
     | interrupt
     | entry.
 
@@ -227,6 +228,15 @@ handle_event({call, From}, {allow, _Other}, awaiting_permission, _Data) ->
     {keep_state_and_data, [{reply, From, {error, another_request}}]};
 handle_event({call, From}, {deny, _Other, _Message}, awaiting_permission, _Data) ->
     {keep_state_and_data, [{reply, From, {error, another_request}}]};
+handle_event({call, From}, {title, Text}, _State, Data) ->
+    case titled(Text) of
+        {ok, Title} ->
+            Titled = keep(Data#{title := Title}),
+            ok = notify(Titled),
+            {keep_state, Titled, [{reply, From, ok}]};
+        error ->
+            {keep_state_and_data, [{reply, From, {error, invalid_text}}]}
+    end;
 handle_event({call, From}, {mode, Mode}, _State, #{driver := Driver, dstate := DState} = Data) ->
     #{agent := Agent} = Data,
     case lists:member(Mode, Driver:modes(Agent)) of
@@ -468,6 +478,19 @@ spawned(apart, Command) ->
 
 start(#{cwd := Cwd, session_id := Session, model := Model, wanted := Wanted, args := Args}) ->
     #{cwd => Cwd, session_id => Session, model => Model, mode => Wanted, args => Args}.
+
+%% A title is one line of text, the first of what was given.
+titled(Text) ->
+    case shikisha_proto:valid(Text) of
+        true ->
+            [First | _] = binary:split(Text, ~"\n"),
+            case string:trim(First) of
+                Title when is_binary(Title), Title =/= <<>> -> {ok, shikisha_store:short(Title)};
+                _ -> error
+            end;
+        false ->
+            error
+    end.
 
 prompt(Text, #{title := Title, driver := Driver, dstate := DState} = Data) ->
     Sent = driven(Driver:user(Text, DState), Data),

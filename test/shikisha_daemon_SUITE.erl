@@ -18,6 +18,7 @@
     idle_exit/1,
     never_attached/1,
     stop_keeps/1,
+    titled/1,
     stop_forgets/1,
     restart_agent/1,
     restart/1,
@@ -69,6 +70,7 @@ all() ->
         idle_exit,
         never_attached,
         stop_keeps,
+        titled,
         stop_forgets,
         restart_agent,
         restart,
@@ -334,6 +336,29 @@ never_attached(Config) ->
     shikisha_server ! idle,
     ok = shikisha_server:wait(),
     ?assertNot(exists(path(Config))).
+
+%% A title is renamed over the socket, kept in the sessions file and there
+%% after a restart. It is the first line of what was sent.
+titled(Config) ->
+    {ok, Console} = shikisha_client:attach(path(Config)),
+    {ok, Id} = call(Console, {start, #{cwd => dir(Config), prompt => ~"hi"}}),
+    _ = state(Console, Id, idle),
+    ?assertEqual(ok, call(Console, {title, Id, ~"  the parser \nand more"})),
+    ?assertMatch([#{id := Id, title := ~"the parser"}], call(Console, sessions)),
+    until(fun() -> [Title || #{title := Title} <- saved(Config)] =:= [~"the parser"] end),
+    _ = [
+        ?assertEqual({error, invalid_text}, call(Console, {title, Id, Bad}))
+     || Bad <- [~"", ~"  ", ~"\nsecond", <<255>>, title]
+    ],
+    ?assertEqual({error, not_found}, call(Console, {title, Id + 1, ~"x"})),
+    ?assertEqual({ok, #{saved => 1}}, call(Console, {shutdown, keep})),
+    ok = shikisha_server:wait(),
+    ok = restart(),
+    {ok, Again} = shikisha_client:attach(path(Config)),
+    ?assertMatch([#{id := Id, title := ~"the parser"}], call(Again, sessions)),
+    ok = call(Again, {send, Id, ~"next"}),
+    _ = state(Again, Id, idle),
+    ?assertMatch([#{id := Id, title := ~"the parser"}], call(Again, sessions)).
 
 stop_keeps(Config) ->
     {ok, Console} = shikisha_client:attach(path(Config)),
