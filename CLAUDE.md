@@ -186,8 +186,9 @@ console is a client that attaches over a unix socket and can detach.
   loses its end unseen. A width from `shikisha_width` may be too large, never
   too small, and the request view says where it ends and writes long runs of
   blanks out. Keep `view_blanks_test` and `view_wide_cluster_test_` passing.
-- A log entry is a line, or a line marked `{prompt, Line}` or
-  `{detail, Line}` (`shikisha_screen:entry()`). A driver gives what a tool
+- A log entry is a line, or a line marked `{prompt, Line}`,
+  `{detail, Line}` or `{said, Line}` (`shikisha_screen:entry()`). `said`
+  starts what the agent says; the console marks it with `●`. A driver gives what a tool
   returned as detail through `shikisha_proto:gave/2`, which bounds it; the
   console hides detail until `t`. `{log, Id}` answers the lines without
   detail and without marks, as a script reads them. Every line of what the

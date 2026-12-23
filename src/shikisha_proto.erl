@@ -1,7 +1,9 @@
 -module(shikisha_proto).
 
 -export([decode/1, valid/1, modes/0, user/1, allow/1, deny/2, interrupt/1, mode/2, full/1]).
--export([asked/3, called/2, says/1, gave/2, gave/3, summary/1, noise/1, brief/1, cost/1, cut/2]).
+-export([
+    asked/3, called/2, said/1, says/1, gave/2, gave/3, summary/1, noise/1, brief/1, cost/1, cut/2
+]).
 
 -type permission() :: #{
     id := binary(),
@@ -166,7 +168,16 @@ asked(Id, Tool, Input) ->
 -spec called(binary(), map()) -> shikisha_screen:line().
 called(Tool, Input) ->
     Summary = summary(Input),
-    [{[green], ~"⏺ "}, {[bold], binary:copy(Tool)}, {[], <<" ", Summary/binary>>}].
+    [{[dim], ~"⏺ "}, {[dim], binary:copy(Tool)}, {[dim], <<" ", Summary/binary>>}].
+
+%% What the agent says. Its first line is marked `said`, for the console to
+%% set a reply apart from the tools around it; the text is as it was written.
+-spec said(binary()) -> [shikisha_screen:entry()].
+said(Text) ->
+    case shikisha_markdown:render(Text) of
+        [First | Rest] -> [{said, First} | Rest];
+        [] -> []
+    end.
 
 usage(#{~"rateLimitType" := Window, ~"unifiedWindows" := Windows} = Info) when
     is_binary(Window), byte_size(Window) =< ?WINDOW_BYTES, is_map(Windows)
@@ -204,11 +215,13 @@ cost(_) -> 0.
 indent(null) -> [];
 indent(_) -> [{[dim], ~"  │ "}].
 
+indented([], Entry) -> Entry;
 indented(Indent, {detail, Line}) -> {detail, Indent ++ Line};
+indented(Indent, {said, Line}) -> Indent ++ Line;
 indented(Indent, Line) -> Indent ++ Line.
 
 block(#{~"type" := ~"text", ~"text" := Text}) ->
-    shikisha_markdown:render(Text);
+    said(Text);
 block(#{~"type" := ~"tool_use", ~"name" := Name} = Block) ->
     [called(Name, maps:get(~"input", Block, #{}))];
 block(#{~"type" := ~"tool_result"} = Block) ->

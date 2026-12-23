@@ -8,7 +8,8 @@
     [{[], ~"échö: hi"}]
 ]).
 -define(DETAIL, {detail, [{[dim], ~"out"}]}).
--define(REST, [?DETAIL, [{[green], ~"✓ done"}]]).
+-define(SAID, {said, [{[], ~"said"}]}).
+-define(REST, [?DETAIL, ?SAID, [{[green], ~"✓ done"}]]).
 -define(ENTRIES, ?TWO ++ ?REST).
 
 paths_test() ->
@@ -46,7 +47,7 @@ decode_test_() ->
     Torn = binary:part(Good, 0, byte_size(Good) - 3),
     [
         ?_assertEqual({7, ?ENTRIES}, shikisha_history:decode(Good)),
-        ?_assertEqual({7, ?TWO ++ [?DETAIL]}, shikisha_history:decode(Torn)),
+        ?_assertEqual({7, ?TWO ++ [?DETAIL, ?SAID]}, shikisha_history:decode(Torn)),
         ?_assertEqual({0, []}, shikisha_history:decode(<<>>)),
         %% A compressed term is never written, and could inflate past any log.
         ?_assertEqual(
@@ -69,7 +70,7 @@ decode_test_() ->
     ].
 
 %% An entry is only what a console can paint: spans of known styles and
-%% binary text, plain or marked as a prompt or a detail.
+%% binary text, plain or marked as a prompt, a detail or what was said.
 invalid_entries_test_() ->
     Bad = [
         [{[blink], ~"unknown style"}],

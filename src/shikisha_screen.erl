@@ -113,8 +113,8 @@
 -type span() :: {[sgr()], binary()}.
 -type line() :: [span()].
 %% A line of a log. A prompt starts a turn; a detail is what a tool gave back,
-%% shown when details are.
--type entry() :: line() | {prompt | detail, line()}.
+%% shown when details are; `said` starts what the agent says to the operator.
+-type entry() :: line() | {prompt | detail | said, line()}.
 
 %% The log of one session as a console keeps it: the number of its oldest
 %% line, and the lines from there on.
@@ -374,7 +374,7 @@ log(#{details := Details}, #{log := Entries} = View, Cols) ->
     }.
 
 -spec visible([entry()], non_neg_integer(), boolean()) ->
-    [{non_neg_integer(), text | prompt | detail, line()}].
+    [{non_neg_integer(), text | prompt | detail | said, line()}].
 visible([Entry | Entries], Number, Details) ->
     case kind(Entry) of
         {detail, _} when not Details -> visible(Entries, Number + 1, Details);
@@ -393,11 +393,14 @@ starts([], _At, _Before) ->
 
 %% What the operator wrote is drawn on a band of its own, to be found among
 %% what the agent wrote.
+%% What the agent says starts with a mark, to be told from the tools it ran.
 shaded(prompt, Line) -> [{[shade | Style], Text} || {Style, Text} <- Line];
+shaded(said, Line) -> [{[bold], ~"● "} | Line];
 shaded(_Kind, Line) -> Line.
 
--spec kind(entry()) -> {text | prompt | detail, line()}.
+-spec kind(entry()) -> {text | prompt | detail | said, line()}.
 kind({prompt, Line}) -> {prompt, Line};
+kind({said, Line}) -> {said, Line};
 kind({detail, Line}) -> {detail, Line};
 kind(Line) -> {text, Line}.
 
@@ -926,16 +929,18 @@ step(Delta, #{selected := Selected} = Ui, Sessions) ->
     end.
 
 waiting(#{selected := Selected} = Ui, Sessions) ->
-    Waiting = [Id || #{id := Id, state := State} <- Sessions, waits(State)],
+    Waiting = [Id || #{id := Id} = Info <- Sessions, waits(Info)],
     case {[Id || Id <- Waiting, Id > Selected], Waiting} of
         {[Next | _], _} -> chosen(Next, Ui);
         {[], [First | _]} -> chosen(First, Ui);
         {[], []} -> Ui
     end.
 
-waits(idle) -> true;
-waits(awaiting_permission) -> true;
-waits(_) -> false.
+%% A session waits on the operator when it asks for permission, or when its
+%% turn ended and nobody has read it yet. One that was read is only idle.
+waits(#{state := awaiting_permission}) -> true;
+waits(#{state := idle} = Info) -> not maps:get(seen, Info, false);
+waits(_Info) -> false.
 
 position(Wanted, Ids) ->
     case [Index || {Index, Id} <- lists:enumerate(Ids), Id =:= Wanted] of
@@ -1002,7 +1007,7 @@ layout(_Ui, Sessions, Rows) ->
     {Room, most(0, Rows - Listed - 4)}.
 
 header(#{bell := Bell}, #{sessions := Sessions, free_mb := Free}) ->
-    Waiting = length([State || #{state := State} <- Sessions, waits(State)]),
+    Waiting = length([Info || Info <- Sessions, waits(Info)]),
     Used = lists:sort(fun most_used/2, [Usage || #{usage := #{used := _} = Usage} <- Sessions]),
     Parts =
         [
@@ -1065,6 +1070,7 @@ row(#{id := Id, state := State} = Info, Selected, Now) ->
     Shown =
         case Info of
             #{held := true} when State =:= idle -> held;
+            #{seen := true} when State =:= idle -> read;
             _ -> State
         end,
     Text = format("~ts~3b  ~ts  ~ts  ~ts  ~ts  ~4ts  ~3bt  ~7ts  ~ts", [
@@ -1082,6 +1088,7 @@ row(#{id := Id, state := State} = Info, Selected, Now) ->
     [{[reverse || Id =:= Selected] ++ colour(Shown), Text}].
 
 label(held) -> ~"budget";
+label(read) -> ~"idle";
 label(idle) -> ~"your turn";
 label(working) -> ~"working";
 label(awaiting_permission) -> ~"permission";
@@ -1093,7 +1100,8 @@ mode(~"bypassPermissions") -> ~"bypass";
 mode(Mode) -> Mode.
 
 colour(held) -> [bold, yellow];
-colour(idle) -> [green];
+colour(read) -> [dim];
+colour(idle) -> [bold, green];
 colour(working) -> [yellow];
 colour(awaiting_permission) -> [bold, red];
 colour(exited) -> [dim].

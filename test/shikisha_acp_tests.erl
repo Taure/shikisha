@@ -172,13 +172,13 @@ chunks_test() ->
         rawInput => #{command => ~"ls"}
     },
     {[{log, Said}, {log, [Called]}], [], Calling} = feed(update(Call), Two),
-    ?assertEqual(shikisha_markdown:render(~"**hello**"), Said),
+    ?assertEqual(shikisha_proto:said(~"**hello**"), Said),
     ?assertEqual(shikisha_proto:called(~"bash", #{~"command" => ~"ls"}), Called),
     {[], [], More} = feed(chunk(~"done"), Calling),
     {[{log, Last}, {result, #{ok := true}}], [], _} = feed(
         reply(3, #{stopReason => ~"end_turn"}), More
     ),
-    ?assertEqual(shikisha_markdown:render(~"done"), Last).
+    ?assertEqual(shikisha_proto:said(~"done"), Last).
 
 %% A message that never ends is not held for ever.
 long_test() ->
@@ -436,7 +436,7 @@ named_late_test() ->
         rawInput => #{command => ~"echo hi", cwd => ~"/work"}
     },
     {[{log, [Line]}], [], _} = feed(update(Running), Named),
-    ?assertMatch([_, _, {[], <<" echo hi", _/binary>>} | _], Line).
+    ?assertMatch([_, _, {[dim], <<" echo hi", _/binary>>} | _], Line).
 
 %% What a call runs may come after the call was named. It is logged once,
 %% when that is known, and a null leaves what was said as it was.
@@ -493,7 +493,7 @@ late_input_test() ->
     },
     {[{log, [Written]}], [], _} = feed(update(Write), busy()),
     ?assertEqual(
-        [{[green], <<"⏺ "/utf8>>}, {[bold], ~"Writing a.erl"}, {[], ~" /work/a.erl"}], Written
+        [{[dim], <<"⏺ "/utf8>>}, {[dim], ~"Writing a.erl"}, {[dim], ~" /work/a.erl"}], Written
     ),
     %% One that says nothing of what it runs is logged when it starts.
     Bare = #{sessionUpdate => tool_call, toolCallId => ~"t2", kind => ~"read"},
@@ -518,7 +518,7 @@ title_test() ->
     {[{permission, Request, _}], [], _} = feed(ask(9, #{toolCallId => ~"t1"}, options()), Called),
     ?assertMatch(#{tool := ~"bash", summary := ~"echo hi > hello.txt"}, Request),
     Named = fun(Title, Input) ->
-        {[{log, [[_, {[bold], Tool}, _]]}], [], _} = feed(
+        {[{log, [[_, {[dim], Tool}, _]]}], [], _} = feed(
             update(Call#{title := Title, rawInput := Input}), busy()
         ),
         Tool
@@ -545,9 +545,9 @@ messages_test() ->
     {[], [], One} = feed(Part(~"m1", ~"# Ti"), busy()),
     {[], [], Whole} = feed(Part(~"m1", ~"tle"), One),
     {[{log, First}], [], Next} = feed(Part(~"m2", ~"second"), Whole),
-    ?assertEqual(shikisha_markdown:render(~"# Title"), First),
+    ?assertEqual(shikisha_proto:said(~"# Title"), First),
     {[{log, Second}, {result, _}], [], _} = feed(reply(3, #{stopReason => ~"end_turn"}), Next),
-    ?assertEqual(shikisha_markdown:render(~"second"), Second).
+    ?assertEqual(shikisha_proto:said(~"second"), Second).
 
 %% What a turn cost is what the agent last said the session cost.
 cost_test() ->
@@ -609,7 +609,7 @@ resume_test() ->
     {_, Busy} = shikisha_acp:user(~"go", Loaded),
     {[], [], Said} = feed(chunk(~"new"), Busy),
     {[{log, Lines}, {result, _}], [], _} = feed(reply(3, #{stopReason => ~"end_turn"}), Said),
-    ?assertEqual(shikisha_markdown:render(~"new"), Lines).
+    ?assertEqual(shikisha_proto:said(~"new"), Lines).
 
 %% A prompt that comes while the agent takes the session up again waits
 %% until it has, and an interrupt then stops that prompt and nothing else.

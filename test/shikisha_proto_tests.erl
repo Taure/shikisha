@@ -62,7 +62,10 @@ text_test() ->
     {"type":"assistant","parent_tool_use_id":null,
      "message":{"content":[{"type":"thinking","thinking":""},{"type":"text","text":"one\ntwo"}]}}
     """,
-    ?assertEqual({log, [[{[], ~"one"}], [{[], ~"two"}]]}, shikisha_proto:decode(Line)).
+    ?assertEqual(
+        {log, [{said, [{[], ~"one"}]}, [{[], ~"two"}]]},
+        shikisha_proto:decode(Line)
+    ).
 
 markdown_test() ->
     Line =
@@ -72,7 +75,7 @@ markdown_test() ->
     """,
     ?assertEqual(
         {log, [
-            [{[bold, magenta], ~"Plan"}],
+            {said, [{[bold, magenta], ~"Plan"}]},
             [{[cyan], ~"• "}, {[bold], ~"do"}, {[], ~" "}, {[cyan], ~"it"}]
         ]},
         shikisha_proto:decode(Line)
@@ -84,7 +87,9 @@ subagent_test() ->
     {"type":"assistant","parent_tool_use_id":"toolu_1",
      "message":{"content":[{"type":"text","text":"inner"}]}}
     """,
-    ?assertEqual({log, [[{[dim], ~"  │ "}, {[], ~"inner"}]]}, shikisha_proto:decode(Line)).
+    ?assertEqual(
+        {log, [[{[dim], ~"  │ "}, {[], ~"inner"}]]}, shikisha_proto:decode(Line)
+    ).
 
 tool_use_test() ->
     Line =
@@ -96,9 +101,9 @@ tool_use_test() ->
     """,
     ?assertEqual(
         {log, [
-            [{[green], ~"⏺ "}, {[bold], ~"Bash"}, {[], ~" ls…"}],
-            [{[green], ~"⏺ "}, {[bold], ~"Read"}, {[], ~" /tmp/a"}],
-            [{[green], ~"⏺ "}, {[bold], ~"Odd"}, {[], ~" {\"n\":1}"}]
+            [{[dim], ~"⏺ "}, {[dim], ~"Bash"}, {[dim], ~" ls…"}],
+            [{[dim], ~"⏺ "}, {[dim], ~"Read"}, {[dim], ~" /tmp/a"}],
+            [{[dim], ~"⏺ "}, {[dim], ~"Odd"}, {[dim], ~" {\"n\":1}"}]
         ]},
         shikisha_proto:decode(Line)
     ).
@@ -174,7 +179,7 @@ long_summary_test() ->
             }
         })
     ),
-    {log, [[{[green], ~"⏺ "}, {[bold], ~"Bash"}, {[], Shown}]]} = shikisha_proto:decode(Line),
+    {log, [[{[dim], ~"⏺ "}, {[dim], ~"Bash"}, {[dim], Shown}]]} = shikisha_proto:decode(Line),
     ?assertEqual(string:length(~" ") + 201, string:length(Shown)),
     ?assertEqual(~"…", string:slice(Shown, string:length(Shown) - 1)).
 
@@ -189,7 +194,7 @@ marked_summary_test() ->
             }
         })
     ),
-    {log, [[_, _, {[], Shown}]]} = shikisha_proto:decode(Line),
+    {log, [[_, _, {[dim], Shown}]]} = shikisha_proto:decode(Line),
     ?assert(byte_size(Shown) =< 1 + 800 + 3),
     ?assertMatch(<<_/binary>>, unicode:characters_to_binary(Shown)),
     ?assertEqual(~"…", string:slice(Shown, string:length(Shown) - 1)).

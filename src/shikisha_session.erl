@@ -40,6 +40,7 @@
     usage := limit() | undefined,
     restarts := non_neg_integer(),
     held := boolean(),
+    seen := boolean(),
     budget := spent() | none
 }.
 %% How much of each budget that is set was spent since it was renewed.
@@ -141,7 +142,8 @@ init(#{id := Id, cwd := Cwd, command := Command} = Opts) ->
             since => erlang:monotonic_time(second),
             history => history(Opts),
             stored => none,
-            saving => false
+            saving => false,
+            seen => true
         })
     ),
     case maps:get(prompt, Opts, ~"") of
@@ -169,9 +171,11 @@ restored(#{session_id := Session} = Data) when is_binary(Session) ->
 restored(Data) ->
     Data.
 
-handle_event(enter, _Old, _State, Data) ->
+%% A turn that ends is unread until a console shows the session's log.
+handle_event(enter, Old, State, Data) ->
     notify(Data),
-    {keep_state, Data#{since := erlang:monotonic_time(second)}};
+    Seen = maps:get(seen, Data) andalso not (State =:= idle andalso Old =/= idle),
+    {keep_state, Data#{since := erlang:monotonic_time(second), seen := Seen}};
 handle_event(info, {Port, {data, {noeol, Chunk}}}, _State, #{port := Port} = Data) ->
     #{buffer := Buffer} = Data,
     {keep_state, Data#{buffer := held(Buffer, Chunk)}};
@@ -205,6 +209,10 @@ handle_event({call, From}, info, State, Data) ->
 handle_event({call, From}, log, _State, #{log := Log}) ->
     Lines = [Line || Entry <- lists:reverse(Log), Line <- plain(Entry)],
     {keep_state_and_data, [{reply, From, Lines}]};
+handle_event({call, From}, {log, Since}, _State, #{seen := false} = Data) ->
+    Seen = Data#{seen := true},
+    notify(Seen),
+    {keep_state, Seen, [{reply, From, tail(Since, Seen)}]};
 handle_event({call, From}, {log, Since}, _State, Data) ->
     {keep_state_and_data, [{reply, From, tail(Since, Data)}]};
 handle_event({call, From}, entry, exited, _Data) ->
@@ -306,7 +314,11 @@ last(Data) ->
 %% Called by `shikisha_reload` with the session held still. A build that
 %% changes what `Data` holds carries the old shape over here.
 code_change(_Vsn, State, Data, _Extra) ->
-    {ok, State, budgeted(limited(stored(State, measured(numbered(driven(Data))))))}.
+    {ok, State, attended(budgeted(limited(stored(State, measured(numbered(driven(Data)))))))}.
+
+%% A session from before turns were read or unread counts as read.
+attended(#{seen := _} = Data) -> Data;
+attended(Data) -> Data#{seen => true}.
 
 %% A session from before the window of a limit was kept knows its use alone.
 limited(#{usage := Used} = Data) when is_number(Used) ->
@@ -572,6 +584,7 @@ prompt(Text, #{title := Title, driver := Driver, dstate := DState} = Data) ->
     add([{prompt, [{[bold, cyan], ~"> "}, {[bold], Line}]} || Line <- Lines], Titled).
 
 plain({prompt, Line}) -> [Line];
+plain({said, Line}) -> [Line];
 plain({detail, _Line}) -> [];
 plain(Line) -> [Line].
 
@@ -739,7 +752,8 @@ info(State, Data) ->
             cost,
             usage,
             restarts,
-            held
+            held,
+            seen
         ],
         Data
     ),

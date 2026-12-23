@@ -8,7 +8,12 @@
 code_change_test() ->
     Old = #{id => 1, cwd => ~"/work", pending => []},
     Unkept = #{
-        history => undefined, stored => none, saving => false, held => false, mark => {0, 0}
+        history => undefined,
+        stored => none,
+        saving => false,
+        held => false,
+        mark => {0, 0},
+        seen => true
     },
     ?assertEqual(
         {ok, working,

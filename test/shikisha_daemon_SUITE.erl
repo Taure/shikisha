@@ -204,26 +204,29 @@ weighed(Config) ->
     _ = state(Client, Id, idle),
     #{first := First, lines := Lines} = call(Client, {log, Id, 0}),
     ?assert(First > 1000),
-    ?assert(lists:sum([byte_size(Text) || [{_, Text}] <- Lines]) =< 8 bsl 20),
+    Texts = [Text || Entry <- Lines, {_, Text} <- line(Entry)],
+    ?assert(length(Texts) > 1000),
+    ?assert(lists:sum([byte_size(Text) || Text <- Texts]) =< 8 bsl 20),
     ?assertEqual([{[green], ~"✓ done"}], lists:last(Lines)),
-    ?assertEqual([[{[], ~"light"}]], [Line || [{[], ~"light"}] = Line <- Lines]),
+    ?assertEqual([{said, [{[], ~"light"}]}], [Line || {said, [{[], ~"light"}]} = Line <- Lines]),
     ok = call(Client, {close, Id}).
 
 %% What a tool gave back is sent to a console as detail, and left out of the
-%% log as it is shown at first. A prompt is marked as one.
+%% log as it is shown at first. A prompt is marked as one, and so is what
+%% the agent says; a script reads neither mark.
 details(Config) ->
     {ok, Client} = shikisha_client:attach(path(Config)),
     {ok, Id} = call(Client, {start, #{cwd => dir(Config), prompt => ~"tools"}}),
     _ = state(Client, Id, idle),
     Shown = [
         [{[bold, cyan], ~"> "}, {[bold], ~"tools"}],
-        [{[green], ~"⏺ "}, {[bold], ~"Bash"}, {[], ~" ls"}],
+        [{[dim], ~"⏺ "}, {[dim], ~"Bash"}, {[dim], ~" ls"}],
         [{[dim], <<"  ⎿ a.erl…"/utf8>>}],
         [{[], ~"three files"}],
         [{[green], ~"✓ done"}]
     ],
     ?assertEqual(Shown, call(Client, {log, Id})),
-    [Prompt, Call, Summary | Rest] = Shown,
+    [Prompt, Call, Summary, Said, Done] = Shown,
     ?assertEqual(
         #{
             first => 0,
@@ -234,13 +237,17 @@ details(Config) ->
                 Summary,
                 {detail, [{[dim], ~"    a.erl"}]},
                 {detail, [{[dim], ~"    b.erl"}]},
-                {detail, [{[dim], ~"    c.erl"}]}
-                | Rest
+                {detail, [{[dim], ~"    c.erl"}]},
+                {said, Said},
+                Done
             ]
         },
         call(Client, {log, Id, 0})
     ),
     ok = call(Client, {close, Id}).
+
+line({_Kind, Line}) -> Line;
+line(Line) -> Line.
 
 events(Config) ->
     {ok, Client} = shikisha_client:attach(path(Config)),

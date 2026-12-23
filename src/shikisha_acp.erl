@@ -520,7 +520,7 @@ said(#{text := []} = State) ->
     {[], State};
 said(#{text := Text} = State) ->
     Whole = iolist_to_binary(Text),
-    {[{log, shikisha_markdown:render(Whole)}], State#{text := [], held := 0}}.
+    {[{log, shikisha_proto:said(Whole)}], State#{text := [], held := 0}}.
 
 %% A call is told in pieces: what it is first, and later updates that name
 %% only what changed. A request for permission may name the call alone. What
