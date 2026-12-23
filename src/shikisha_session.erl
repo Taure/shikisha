@@ -39,7 +39,12 @@
     cost := number(),
     usage := limit() | undefined,
     restarts := non_neg_integer(),
-    held := boolean()
+    held := boolean(),
+    budget := spent() | none
+}.
+%% How much of each budget that is set was spent since it was renewed.
+-type spent() :: #{
+    turns := {integer(), pos_integer()} | none, usd := {number(), pos_integer()} | none
 }.
 %% A limit as it is shown: with the seconds left until its window starts
 %% over, by the daemon's clock.
@@ -738,7 +743,11 @@ info(State, Data) ->
         ],
         Data
     ),
-    Shown#{state => State, usage => remaining(maps:get(usage, Data))}.
+    Shown#{
+        state => State,
+        usage => remaining(maps:get(usage, Data)),
+        budget => spent(Data, budget())
+    }.
 
 remaining(#{resets := At} = Usage) when is_integer(At) ->
     Usage#{left => max(0, At - os:system_time(second))};
@@ -746,3 +755,11 @@ remaining(#{} = Usage) ->
     Usage#{left => undefined};
 remaining(undefined) ->
     undefined.
+
+spent(_Data, #{turns := none, usd := none}) ->
+    none;
+spent(#{turns := Turns, cost := Cost, mark := {Since, From}}, #{turns := MostTurns, usd := MostUsd}) ->
+    #{turns => against(Turns - Since, MostTurns), usd => against(Cost - From, MostUsd)}.
+
+against(_Spent, none) -> none;
+against(Spent, Most) -> {Spent, Most}.

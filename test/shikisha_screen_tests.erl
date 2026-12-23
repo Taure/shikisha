@@ -95,6 +95,26 @@ budget_test() ->
         [{[bold, yellow], ~" this session spent its budget · C renews it and lets it go on"}],
         lists:last(Frame)
     ),
+    Spent = Held#{budget => #{turns => {12, 50}, usd => {3.2, 10}}},
+    Ruled = shikisha_screen:frame(Ui, view([Spent], []), {100, 12}),
+    ?assertMatch(
+        [_],
+        [
+            L
+         || L <- Ruled,
+            binary:match(text(L), ~"── 7 · /work · budget 12/50 turns, $3.20/$10 ─") =/=
+                nomatch
+        ]
+    ),
+    TurnsOnly = Held#{budget => #{turns => {1, 5}, usd => none}},
+    ?assertMatch(
+        [_],
+        [
+            L
+         || L <- shikisha_screen:frame(Ui, view([TurnsOnly], []), {100, 12}),
+            binary:match(text(L), ~"── 7 · /work · budget 1/5 turns ─") =/= nomatch
+        ]
+    ),
     Free = shikisha_screen:frame(Ui, view([session(7)], []), {100, 12}),
     ?assertEqual([], [Line || Line <- Free, binary:match(text(Line), ~"budget") =/= nomatch]).
 

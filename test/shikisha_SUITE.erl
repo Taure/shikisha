@@ -431,17 +431,20 @@ stop_reaps(_Config) ->
 %% A session that spent its budget at the end of a turn takes no message
 %% until it is renewed, and counts from there.
 budget(_Config) ->
+    {ok, Unbudgeted} = shikisha:start_session(#{}),
+    #{budget := none} = info(Unbudgeted),
+    ok = shikisha:stop_session(Unbudgeted),
     ok = application:set_env(shikisha, budget_turns, 2),
     {ok, Id} = shikisha:start_session(#{prompt => ~"hi"}),
     #{turns := 1, held := false} = state(Id, idle),
     ok = shikisha:send(Id, ~"again"),
     until(fun() -> maps:get(held, info(Id)) end),
-    #{turns := 2, state := idle} = info(Id),
+    #{turns := 2, state := idle, budget := #{turns := {2, 2}, usd := none}} = info(Id),
     ?assertMatch(<<"! budget spent: 2 turns and $0.01", _/binary>>, lists:last(log(Id))),
     ?assertEqual({error, over_budget}, shikisha:send(Id, ~"more")),
     ?assertEqual(ok, shikisha:renew(Id)),
     ?assertEqual({error, not_held}, shikisha:renew(Id)),
-    #{held := false} = info(Id),
+    #{held := false, budget := #{turns := {0, 2}}} = info(Id),
     ?assertEqual(~"· budget renewed", lists:last(log(Id))),
     ok = shikisha:send(Id, ~"more"),
     until(fun() -> maps:get(turns, info(Id)) =:= 3 end),

@@ -1131,13 +1131,23 @@ rule(#{find := #{text := Text, at := At, count := Count}}, [Chosen], Cols, _Body
     #{id := Id, cwd := Cwd} = Chosen,
     Label = format("── ~b · ~ts · search ~ts: ~ts~ts ", [Id, Cwd, Text, matches(At, Count), Behind]),
     titled(Label, Cols);
-rule(_Ui, [#{id := Id, cwd := Cwd}], Cols, _Body, Behind) ->
-    titled(format("── ~b · ~ts~ts ", [Id, Cwd, Behind]), Cols);
+rule(_Ui, [#{id := Id, cwd := Cwd} = Chosen], Cols, _Body, Behind) ->
+    Budget = budget(maps:get(budget, Chosen, none)),
+    titled(format("── ~b · ~ts~ts~ts ", [Id, Cwd, Budget, Behind]), Cols);
 rule(_Ui, [], Cols, _Body, _Behind) ->
     rule(Cols).
 
 rule(Cols) ->
     [{[dim], dashes(Cols)}].
+
+%% What a session spent of its budget, where one is set.
+budget(#{turns := Turns, usd := Usd}) ->
+    Parts =
+        [format("~b/~b turns", [Spent, Most]) || {Spent, Most} <- [Turns]] ++
+            [format("$~.2f/$~b", [float(Spent), Most]) || {Spent, Most} <- [Usd]],
+    <<" · budget ", (join(Parts, ~", "))/binary>>;
+budget(_None) ->
+    <<>>.
 
 titled(Label, Cols) ->
     [{[dim], <<Label/binary, (dashes(Cols))/binary>>}].
