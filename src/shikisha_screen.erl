@@ -85,6 +85,7 @@
     | {mode, id(), binary()}
     | {title, id(), binary()}
     | {renew, id()}
+    | {fresh, id()}
     | {interrupt, id()}
     | {close, id()}
     | quit.
@@ -113,7 +114,7 @@
 -type span() :: {[sgr()], binary()}.
 -type line() :: [span()].
 %% A line of a log. A prompt starts a turn; a detail is what a tool gave back,
-%% shown when details are; `said` starts what the agent says to the operator.
+%% shown when details are; `said` is what the agent says to the operator.
 -type entry() :: line() | {prompt | detail | said, line()}.
 
 %% The log of one session as a console keeps it: the number of its oldest
@@ -160,7 +161,7 @@
     {~"a  d  D", ~"allow or deny the oldest permission request; D says why"},
     {~"v", ~"read the whole request before you answer"},
     {~"m", ~"switch the permission mode: ask, edits, auto, plan"},
-    {~"c  C", ~"interrupt the running turn; C renews a spent budget"},
+    {~"c  C  F", ~"interrupt the turn; C renews a spent budget; F starts over"},
     {~"r  x", ~"rename the session; x closes it and stops its claude"},
     {~"o", ~"the whole log in the terminal's own scrollback, to search and copy"},
     {~"pgup pgdn", ~"scroll a page; ctrl+u ctrl+d half of one, shift+up down a row"},
@@ -367,7 +368,7 @@ log(#{details := Details}, #{log := Entries} = View, Cols) ->
         oldest => First,
         ends => First + length(Entries),
         last => length(Shown) - 1,
-        lines => list_to_tuple([shaded(Kind, Line) || {_, Kind, Line} <- Shown]),
+        lines => list_to_tuple(shaded(Shown, text)),
         numbers => list_to_tuple([Number || {Number, _, _} <- Shown]),
         prompts => starts(Shown, 0, text),
         cols => Cols
@@ -392,11 +393,17 @@ starts([], _At, _Before) ->
     [].
 
 %% What the operator wrote is drawn on a band of its own, to be found among
-%% what the agent wrote.
-%% What the agent says starts with a mark, to be told from the tools it ran.
-shaded(prompt, Line) -> [{[shade | Style], Text} || {Style, Text} <- Line];
-shaded(said, Line) -> [{[bold], ~"● "} | Line];
-shaded(_Kind, Line) -> Line.
+%% what the agent wrote. What the agent says starts with a mark and the rest
+%% of it is set under it, to be told from the tools it ran.
+shaded([{_, Kind, Line} | Shown], Before) ->
+    [shaded(Kind, Before, Line) | shaded(Shown, Kind)];
+shaded([], _Before) ->
+    [].
+
+shaded(prompt, _Before, Line) -> [{[shade | Style], Text} || {Style, Text} <- Line];
+shaded(said, said, Line) -> [{[], ~"  "} | Line];
+shaded(said, _Before, Line) -> [{[bold], ~"● "} | Line];
+shaded(_Kind, _Before, Line) -> Line.
 
 -spec kind(entry()) -> {text | prompt | detail | said, line()}.
 kind({prompt, Line}) -> {prompt, Line};
@@ -757,6 +764,8 @@ normal({char, $m}, #{selected := Id} = Ui, Sessions) ->
     ]};
 normal({char, $C}, #{selected := Id} = Ui, _Sessions) ->
     {Ui, [{renew, Id}]};
+normal({char, $F}, #{selected := Id} = Ui, _Sessions) ->
+    {Ui, [{fresh, Id}]};
 normal({char, $c}, #{selected := Id} = Ui, _Sessions) ->
     {Ui, [{interrupt, Id}]};
 normal({char, $r}, #{selected := Id} = Ui, Sessions) ->
@@ -1069,6 +1078,7 @@ row(#{id := Id, state := State} = Info, Selected, Now) ->
         end,
     Shown =
         case Info of
+            #{handoff := true} when State =:= working -> handoff;
             #{held := true} when State =:= idle -> held;
             #{seen := true} when State =:= idle -> read;
             _ -> State
@@ -1087,6 +1097,7 @@ row(#{id := Id, state := State} = Info, Selected, Now) ->
     ]),
     [{[reverse || Id =:= Selected] ++ colour(Shown), Text}].
 
+label(handoff) -> ~"handoff";
 label(held) -> ~"budget";
 label(read) -> ~"idle";
 label(idle) -> ~"your turn";
@@ -1099,6 +1110,7 @@ mode(~"acceptEdits") -> ~"edits";
 mode(~"bypassPermissions") -> ~"bypass";
 mode(Mode) -> Mode.
 
+colour(handoff) -> [yellow];
 colour(held) -> [bold, yellow];
 colour(read) -> [dim];
 colour(idle) -> [bold, green];
@@ -1475,6 +1487,10 @@ reason(over_budget) ->
     ~"that session spent its budget; renew it to go on";
 reason(not_held) ->
     ~"that session has not spent its budget";
+reason(busy) ->
+    ~"that session is at work; start over when it is your turn";
+reason(handing_over) ->
+    ~"that session is writing its handoff";
 reason(invalid_text) ->
     ~"that text is not valid UTF-8";
 reason(Other) ->

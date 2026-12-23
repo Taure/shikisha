@@ -54,6 +54,7 @@ _build/default/bin/shikisha
 | `shikisha title ID TEXT` | rename a session |
 | `shikisha wait ID [SECONDS]` | wait until a session waits on you, and print its state: `idle`, `awaiting_permission` or `exited`; status 1 when the time runs out |
 | `shikisha renew ID` | let a session that spent its budget go on |
+| `shikisha fresh ID` | start a session over from a handoff it writes |
 | `shikisha allow ID REQUEST` | allow that permission request |
 | `shikisha deny ID REQUEST [REASON]` | deny it, and tell the session why |
 
@@ -67,6 +68,7 @@ _build/default/bin/shikisha
 | `m` | switch the permission mode: ask, edits, auto, plan |
 | `c` | interrupt the running turn |
 | `C` | renew the budget of a session that spent it |
+| `F` | start the session over from a handoff it writes |
 | `x` | close the session and kill its `claude` process and what it started |
 | `r` | rename the session |
 | `o` | write the whole log into the terminal's own scrollback |
@@ -404,6 +406,25 @@ script is refused the same way. Renewing counts the budget again from that
 point.
 
 A session resumed after a daemon restart counts its budget from the restart.
+
+### Starting over
+
+A long conversation carries everything that happened in it, including where
+it went off course. `F` in the console, or `shikisha fresh ID`, starts the
+session over:
+
+1. The session is asked for a handoff: the goal, what is done, what is left,
+   what did not work and what the next session must know. Its row says
+   `handoff` while it writes it.
+2. When that turn ends, its CLI is stopped with what it started, and a new
+   conversation is opened in the same directory and mode. The handoff is its
+   first prompt.
+
+The session keeps its id, title and log; a line marks where the new
+conversation begins. Its budget counts from there. It only starts over when
+it is your turn, and the turn that writes the handoff runs even when the
+budget is spent. If that turn fails or is interrupted, the session goes on
+in the old conversation.
 
 ## Privacy
 

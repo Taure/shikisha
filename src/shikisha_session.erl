@@ -41,6 +41,7 @@
     restarts := non_neg_integer(),
     held := boolean(),
     seen := boolean(),
+    handoff := boolean(),
     budget := spent() | none
 }.
 %% How much of each budget that is set was spent since it was renewed.
@@ -67,6 +68,7 @@
     | {mode, binary()}
     | {title, binary()}
     | renew
+    | fresh
     | interrupt
     | entry.
 
@@ -90,6 +92,15 @@
 -define(BUFFER_BYTES, (16 bsl 20)).
 %% How long new lines wait before they are written to the session's file.
 -define(SAVE_AFTER, 1000).
+%% What a session is asked when it starts over, and how much of the answer
+%% the new conversation is given.
+-define(HANDOFF, <<
+    "Write a handoff for a new session that takes this work over from here, with none of "
+    "this conversation. Give the goal, what is done, what is left, what was tried and did "
+    "not work, and what the next session must know: files, commands, decisions. Write it "
+    "to that session, as its first message, and reply with the handoff only."
+>>).
+-define(HANDOFF_BYTES, 65536).
 
 -spec start_link(opts()) -> gen_statem:start_ret().
 start_link(Opts) ->
@@ -143,7 +154,8 @@ init(#{id := Id, cwd := Cwd, command := Command} = Opts) ->
             history => history(Opts),
             stored => none,
             saving => false,
-            seen => true
+            seen => true,
+            handoff => none
         })
     ),
     case maps:get(prompt, Opts, ~"") of
@@ -225,6 +237,8 @@ handle_event({call, From}, _Request, exited, _Data) ->
     {keep_state_and_data, [{reply, From, {error, exited}}]};
 handle_event({call, From}, {send, _Text}, _State, #{held := true}) ->
     {keep_state_and_data, [{reply, From, {error, over_budget}}]};
+handle_event({call, From}, {send, _Text}, _State, #{handoff := Parts}) when is_list(Parts) ->
+    {keep_state_and_data, [{reply, From, {error, handing_over}}]};
 handle_event({call, From}, {send, Text}, State, Data) ->
     case {shikisha_proto:valid(Text), State} of
         {false, _} -> {keep_state_and_data, [{reply, From, {error, invalid_text}}]};
@@ -262,6 +276,14 @@ handle_event({call, From}, renew, _State, #{held := true, turns := Turns, cost :
     {keep_state, Renewed, [{reply, From, ok}]};
 handle_event({call, From}, renew, _State, _Data) ->
     {keep_state_and_data, [{reply, From, {error, not_held}}]};
+%% Starting over asks the agent for a handoff, and the turn that writes it
+%% is let run whatever the budget says. The new conversation starts when it
+%% ends.
+handle_event({call, From}, fresh, idle, Data) ->
+    Asked = prompt(?HANDOFF, Data#{handoff := []}),
+    {next_state, working, keep(Asked), [{reply, From, ok}]};
+handle_event({call, From}, fresh, _State, _Data) ->
+    {keep_state_and_data, [{reply, From, {error, busy}}]};
 handle_event({call, From}, {title, Text}, _State, Data) ->
     case titled(Text) of
         {ok, Title} ->
@@ -284,7 +306,7 @@ handle_event({call, From}, interrupt, State, #{driver := Driver, dstate := DStat
     State =/= idle
 ->
     ok = shikisha_reap:dropped(maps:get(os_pid, Data)),
-    {next_state, Next, Interrupted} = stepped(Driver:interrupt(DState), State, Data),
+    {next_state, Next, Interrupted} = stepped(Driver:interrupt(DState), State, given_up(Data)),
     {next_state, Next, Interrupted, [{reply, From, ok}]};
 handle_event({call, From}, interrupt, idle, _Data) ->
     {keep_state_and_data, [{reply, From, {error, idle}}]};
@@ -314,7 +336,12 @@ last(Data) ->
 %% Called by `shikisha_reload` with the session held still. A build that
 %% changes what `Data` holds carries the old shape over here.
 code_change(_Vsn, State, Data, _Extra) ->
-    {ok, State, attended(budgeted(limited(stored(State, measured(numbered(driven(Data)))))))}.
+    {ok, State,
+        handing(attended(budgeted(limited(stored(State, measured(numbered(driven(Data))))))))}.
+
+%% A session from before it could start over has no handoff asked.
+handing(#{handoff := _} = Data) -> Data;
+handing(Data) -> Data#{handoff => none}.
 
 %% A session from before turns were read or unread counts as read.
 attended(#{seen := _} = Data) -> Data;
@@ -406,7 +433,7 @@ event({init, Session, Model, Mode}, _State, Data) ->
 event({mode, Mode}, _State, Data) ->
     {keep_state, keep(moded(Mode, Data))};
 event({log, Lines}, _State, Data) ->
-    {keep_state, add(Lines, Data)};
+    {keep_state, add(Lines, handed(Lines, Data))};
 event({permission, #{tool := Tool, summary := Summary} = Request, Detail}, _State, Data) ->
     #{pending := Pending} = Data,
     Line = [
@@ -434,13 +461,63 @@ event({result, Result}, _State, #{turns := Turns, spent := Spent} = Data) ->
             _ -> working
         end,
     Done = Data#{turns := Turns + Ran, cost := total(Spent, Cost), restarts := 0, pending := []},
-    {next_state, Next, keep(held(note([Line], Done)))};
+    turned({Ok, Next}, keep(held(note([Line], Done))));
 event({usage, Used}, _State, Data) ->
     {keep_state, Data#{usage := Used}};
 event({noise, Line}, _State, Data) ->
     {keep_state, note([{[yellow], <<"! ", Line/binary>>}], Data)};
 event(ignore, _State, _Data) ->
     keep_state_and_data.
+
+%% What the agent says while it writes a handoff is the handoff, as much of
+%% it as is given to the new conversation.
+handed(Lines, #{handoff := Parts} = Data) when is_list(Parts) ->
+    case iolist_size(Parts) > ?HANDOFF_BYTES of
+        true ->
+            Data;
+        false ->
+            Said = [[Text || {_, Text} <- Line] ++ [$\n] || {said, Line} <- Lines],
+            Data#{handoff := [Parts | Said]}
+    end;
+handed(_Lines, Data) ->
+    Data.
+
+%% A session that wrote its handoff starts over from it. One that did not,
+%% or that has more to do, goes on as it was.
+turned({true, idle}, #{handoff := Parts} = Data) when is_list(Parts) ->
+    Handoff = string:trim(shikisha_proto:cut(iolist_to_binary(Parts), ?HANDOFF_BYTES)),
+    case is_binary(Handoff) andalso Handoff =/= <<>> andalso shikisha_proto:valid(Handoff) of
+        true -> started(Handoff, Data);
+        false -> {next_state, idle, given_up(Data)}
+    end;
+turned({_Ok, Next}, Data) ->
+    {next_state, Next, given_up(Data)}.
+
+given_up(#{handoff := Parts} = Data) when is_list(Parts) ->
+    note([{[yellow], ~"! no handoff, the conversation goes on"}], Data#{handoff := none});
+given_up(Data) ->
+    Data.
+
+%% A new conversation in the same session: the CLI that held the old one is
+%% stopped with what it started, and the budget counts from here.
+started(Handoff, #{port := Port, os_pid := OsPid, turns := Turns, cost := Cost} = Data) ->
+    ok = shikisha_reap:stop(OsPid),
+    try
+        port_close(Port)
+    catch
+        error:badarg -> ok
+    end,
+    New = Data#{
+        session_id := undefined,
+        restarts := 0,
+        pending := [],
+        spent := Cost,
+        mark := {Turns, Cost},
+        held := false,
+        handoff := none
+    },
+    Line = {[bold, yellow], ~"── a new conversation, from the handoff ──"},
+    {next_state, working, keep(prompt(Handoff, note([Line], open(New))))}.
 
 %% The budget is looked at when a turn ends, never during one: the CLI gives
 %% its turns and cost only then. A session over it takes no message until the
@@ -514,7 +591,7 @@ exited(Status, #{session_id := Session, restarts := Restarts, id := Id} = Data) 
     ?LOG_WARNING(#{msg => session_resumed, id => Id, status => Status, restarts => Restarts + 1}),
     Line = <<"! ", (left(Status, Data))/binary, ", resumed">>,
     #{cost := Cost} = Data,
-    Resumed = open(Data#{restarts := Restarts + 1, pending := [], spent := Cost}),
+    Resumed = open(Data#{restarts := Restarts + 1, pending := [], spent := Cost, handoff := none}),
     {next_state, idle, note([{[yellow], Line}], Resumed)};
 exited(Status, #{id := Id} = Data) ->
     ?LOG_NOTICE(#{msg => session_exited, id => Id, status => Status}),
@@ -759,6 +836,7 @@ info(State, Data) ->
     ),
     Shown#{
         state => State,
+        handoff => is_list(maps:get(handoff, Data)),
         usage => remaining(maps:get(usage, Data)),
         budget => spent(Data, budget())
     }.

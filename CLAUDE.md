@@ -20,7 +20,9 @@ console is a client that attaches over a unix socket and can detach.
   the requests it has open.
 - `shikisha_session`: the state machine. Owns the port, the log and the
   pending permission requests, and reaches the CLI only through its driver.
-  Restarts the CLI with the driver's resume arguments when it dies.
+  Restarts the CLI with the driver's resume arguments when it dies. Starts
+  over on `fresh`: the agent writes a handoff, and a new conversation is
+  opened with it as the first prompt.
 - `shikisha_reap`: stops a CLI and the processes under it, found with `ps`
   while the CLI still runs: `TERM` to all, `KILL` to what is left after two
   seconds. A process is known by its pid and start time. On an interrupt
@@ -99,7 +101,7 @@ console is a client that attaches over a unix socket and can detach.
   pid only while it has the start time it had when it was found. A process
   the CLI started that has already left it is not found, except one it
   drops on an interrupt: what the CLI still holds is never touched there.
-  `stop_kills`, `stop_reaps`, `interrupt_drops`, the `shikisha_reap_tests`
+  `stop_kills`, `stop_reaps`, `interrupt_drops`, `fresh`, the `shikisha_reap_tests`
   and the live `stop` and `interrupt` cases cover this; keep them passing.
 - A change to the wire format goes into `shikisha_proto` and the fake together,
   then is confirmed with the live suite.
@@ -188,7 +190,7 @@ console is a client that attaches over a unix socket and can detach.
   blanks out. Keep `view_blanks_test` and `view_wide_cluster_test_` passing.
 - A log entry is a line, or a line marked `{prompt, Line}`,
   `{detail, Line}` or `{said, Line}` (`shikisha_screen:entry()`). `said`
-  starts what the agent says; the console marks it with `●`. A driver gives what a tool
+  is what the agent says; the console marks the first line of it with `●`. A driver gives what a tool
   returned as detail through `shikisha_proto:gave/2`, which bounds it; the
   console hides detail until `t`. `{log, Id}` answers the lines without
   detail and without marks, as a script reads them. Every line of what the

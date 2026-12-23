@@ -81,6 +81,20 @@ title_test() ->
     ?assertEqual({Ui, []}, shikisha_screen:key(esc, Asking, Sessions)),
     ?assertEqual({ui(), []}, shikisha_screen:key({char, $r}, ui(), [])).
 
+%% F starts the selected session over, and a session that writes its
+%% handoff says so in its row.
+fresh_test() ->
+    Ui = (ui())#{selected := 7},
+    ?assertEqual({Ui, [{fresh, 7}]}, shikisha_screen:key({char, $F}, Ui, [session(7)])),
+    ?assertEqual({ui(), []}, shikisha_screen:key({char, $F}, ui(), [])),
+    Handing = (session(7))#{state := working, handoff => true},
+    Frame = shikisha_screen:frame(Ui, view([Handing], []), {100, 12}),
+    ?assertMatch(
+        [[{[reverse, yellow], _}]],
+        [Line || Line <- Frame, binary:match(text(Line), ~"7  handoff") =/= nomatch]
+    ),
+    ?assertEqual(~"that session is writing its handoff", shikisha_screen:reason(handing_over)).
+
 %% A session that spent its budget says so in its row and in the footer, and
 %% C renews it.
 budget_test() ->
@@ -1570,15 +1584,26 @@ band_test() ->
     Painted = iolist_to_binary(shikisha_screen:paint([First])),
     ?assertNotEqual(nomatch, binary:match(Painted, ~"\e[48;5;236m")).
 
-%% What the agent says is marked on the screen, and only its first line.
+%% What the agent says is marked on the screen at its first line, and the
+%% rest of it is set under the mark.
 said_test() ->
-    Log = [{said, [{[], ~"a reply"}]}, [{[], ~"more of it"}], [{[dim], ~"⚙ Read x"}]],
+    Log = [
+        {said, [{[], ~"a reply"}]},
+        {said, [{[], ~"more of it"}]},
+        [{[dim], ~"⚙ Read x"}],
+        {said, [{[], ~"another"}]}
+    ],
     Sessions = [session(1)],
     Size = {30, 12},
     Ui = shikisha_screen:seek((ui())#{selected := 1}, view(Sessions, Log), Size),
     Body = body(shikisha_screen:frame(Ui, view(Sessions, Log), Size)),
     ?assertMatch(
-        [[{[bold], ~"● "}, {[], ~"a reply"}], [{[], ~"more of it"}], [{[dim], ~"⚙ Read x"}]],
+        [
+            [{[bold], ~"● "}, {[], ~"a reply"}],
+            [{[], ~"  "}, {[], ~"more of it"}],
+            [{[dim], ~"⚙ Read x"}],
+            [{[bold], ~"● "}, {[], ~"another"}]
+        ],
         [Row || Row <- Body, text(Row) =/= <<>>]
     ).
 

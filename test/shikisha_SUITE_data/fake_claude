@@ -236,6 +236,9 @@ user(~"heavy", _Session) ->
 user(~"big", _Session) ->
     say(binary:copy(~"x", 200000)),
     result(~"success", false);
+user(<<"Write a handoff", _/binary>>, _Session) ->
+    say(~"goal: the handoff\n\nleft: **all** of it"),
+    result(~"success", false);
 user(Text, _Session) ->
     say(<<"echo: ", Text/binary>>),
     result(~"success", false).

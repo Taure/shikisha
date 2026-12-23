@@ -63,7 +63,7 @@ text_test() ->
      "message":{"content":[{"type":"thinking","thinking":""},{"type":"text","text":"one\ntwo"}]}}
     """,
     ?assertEqual(
-        {log, [{said, [{[], ~"one"}]}, [{[], ~"two"}]]},
+        {log, [{said, [{[], ~"one"}]}, {said, [{[], ~"two"}]}]},
         shikisha_proto:decode(Line)
     ).
 
@@ -76,7 +76,7 @@ markdown_test() ->
     ?assertEqual(
         {log, [
             {said, [{[bold, magenta], ~"Plan"}]},
-            [{[cyan], ~"• "}, {[bold], ~"do"}, {[], ~" "}, {[cyan], ~"it"}]
+            {said, [{[cyan], ~"• "}, {[bold], ~"do"}, {[], ~" "}, {[cyan], ~"it"}]}
         ]},
         shikisha_proto:decode(Line)
     ).
