@@ -38,7 +38,7 @@ jobs:
       # later one.
       - uses: Taure/erlang-ci@v2.5.0
         with:
-          otp-version: '28'
+          otp-version: '29.2.1'
       - name: Build
         run: rebar3 escriptize
       - name: Check that it starts
