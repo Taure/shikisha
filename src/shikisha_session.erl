@@ -64,6 +64,7 @@
     | {log, non_neg_integer()}
     | {send, binary()}
     | {allow, binary()}
+    | {answer, binary(), map()}
     | {deny, binary(), binary()}
     | {mode, binary()}
     | {title, binary()}
@@ -267,6 +268,24 @@ handle_event(
         false ->
             {keep_state_and_data, [{reply, From, {error, invalid_text}}]}
     end;
+%% An answer to questions is an allow of the request that asked them, with
+%% the operator's answers put in its input and nothing else changed.
+handle_event(
+    {call, From},
+    {answer, Id, Answers},
+    awaiting_permission,
+    #{pending := [#{id := Id, tool := Tool, input := Input} = Request | _]} = Data
+) ->
+    #{driver := Driver, dstate := DState} = Data,
+    case shikisha_proto:answered(Tool, Input, Answers) of
+        {ok, Answered} ->
+            Allowed = driven(Driver:allow(Request#{input := Answered}, DState), Data),
+            answered({[green], ~"  ⎿ answered"}, From, Allowed);
+        error ->
+            {keep_state_and_data, [{reply, From, {error, not_answers}}]}
+    end;
+handle_event({call, From}, {answer, _Other, _Answers}, awaiting_permission, _Data) ->
+    {keep_state_and_data, [{reply, From, {error, another_request}}]};
 handle_event({call, From}, {allow, _Other}, awaiting_permission, _Data) ->
     {keep_state_and_data, [{reply, From, {error, another_request}}]};
 handle_event({call, From}, {deny, _Other, _Message}, awaiting_permission, _Data) ->

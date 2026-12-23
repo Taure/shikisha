@@ -1716,3 +1716,94 @@ transcript_details_test() ->
 
 limit(Window, Used, Left) ->
     #{window => Window, used => Used, resets => undefined, left => Left}.
+
+%% `a` on a request that asks questions asks the operator each one: a
+%% number picks an option, several where more than one may be picked, and
+%% anything else is the operator's own answer.
+answers_test() ->
+    Sessions = [asking_session()],
+    Ui = (ui())#{selected := 1},
+    {Asking, []} = shikisha_screen:key({char, $a}, Ui, Sessions),
+    ?assertMatch(#{mode := {input, {answer, ~"req-q", [_, _], #{}}, ~""}}, Asking),
+    {Second, []} = keyed(typed(~"1") ++ [enter], Asking, Sessions),
+    ?assertMatch(
+        #{mode := {input, {answer, ~"req-q", [#{text := ~"Which days?"}], _}, ~""}}, Second
+    ),
+    ?assertMatch(
+        {_, [{answer, 1, ~"req-q", #{~"Tea or coffee?" := ~"Tea", ~"Which days?" := ~"Mon, Wed"}}]},
+        keyed(typed(~"1, 3") ++ [enter], Second, Sessions)
+    ),
+    ?assertMatch(
+        {_, [{answer, 1, ~"req-q", #{~"Tea or coffee?" := ~"green tea", ~"Which days?" := ~"Thu"}}]},
+        keyed(typed(~"green tea") ++ [enter] ++ typed(~"Thu") ++ [enter], Asking, Sessions)
+    ),
+    {_, [{answer, 1, _, #{~"Which days?" := ~"Tue"}}]} =
+        keyed(typed(~"2") ++ [enter] ++ typed(~"2") ++ [enter], Asking, Sessions).
+
+answers_refused_test() ->
+    Sessions = [asking_session()],
+    {Asking, []} = shikisha_screen:key({char, $a}, (ui())#{selected := 1}, Sessions),
+    Stays = fun(Text) ->
+        {Kept, []} = keyed(typed(Text) ++ [enter], Asking, Sessions),
+        ?assertMatch(#{mode := {input, {answer, _, [_, _], #{}}, _}}, Kept),
+        ?assertEqual(~"type the number of an option, or your own answer", maps:get(note, Kept))
+    end,
+    Stays(~""),
+    Stays(~"  "),
+    Stays(~"3"),
+    Stays(~"0"),
+    Stays(~"1,2"),
+    {Normal, []} = shikisha_screen:key(esc, Asking, Sessions),
+    ?assertMatch(#{mode := normal}, Normal).
+
+answers_shown_test() ->
+    Sessions = [asking_session()],
+    Ui = (ui())#{selected := 1},
+    Texts = fun(U) ->
+        [text(Line) || Line <- shikisha_screen:frame(U, view(Sessions, []), {80, 24})]
+    end,
+    ?assert(lists:member(~" a answers · d deny · Tea or coffee?", Texts(Ui))),
+    {Asking, []} = shikisha_screen:key({char, $a}, Ui, Sessions),
+    Shown = Texts(Asking),
+    ?assert(lists:member(~"✦ Drink  Tea or coffee?", Shown)),
+    ?assert(lists:member(~"  1  Tea  Hot", Shown)),
+    ?assert(lists:member(~"  2  Coffee", Shown)),
+    ?assert(lists:member(~" answer 1 of 2> ▏", Shown)),
+    Gone = shikisha_screen:settle(Asking, [session(1, idle)]),
+    ?assertMatch(#{mode := normal, note := ~"the questions you were answering are gone"}, Gone),
+    {Viewed, []} = shikisha_screen:key({char, $v}, Ui, Sessions),
+    ?assertMatch(
+        {#{mode := {input, {answer, ~"req-q", _, _}, _}}, []},
+        shikisha_screen:key({char, $a}, Viewed, Sessions)
+    ).
+
+asking_session() ->
+    Input = #{
+        ~"questions" => [
+            #{
+                ~"question" => ~"Tea or coffee?",
+                ~"header" => ~"Drink",
+                ~"options" => [
+                    #{~"label" => ~"Tea", ~"description" => ~"Hot"}, #{~"label" => ~"Coffee"}
+                ]
+            },
+            #{
+                ~"question" => ~"Which days?",
+                ~"multiSelect" => true,
+                ~"options" => [#{~"label" => ~"Mon"}, #{~"label" => ~"Tue"}, #{~"label" => ~"Wed"}]
+            }
+        ]
+    },
+    Request = #{
+        id => ~"req-q", tool => ~"AskUserQuestion", input => Input, summary => ~"", lines => 0
+    },
+    (session(1, awaiting_permission))#{pending := [Request]}.
+
+keyed([Key], Ui, Sessions) ->
+    shikisha_screen:key(Key, Ui, Sessions);
+keyed([Key | Keys], Ui, Sessions) ->
+    {Next, _} = shikisha_screen:key(Key, Ui, Sessions),
+    keyed(Keys, Next, Sessions).
+
+typed(Text) ->
+    [{char, Char} || <<Char/utf8>> <= Text].

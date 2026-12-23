@@ -95,6 +95,13 @@ console is a client that attaches over a unix socket and can detach.
   the socket, in the console and in the shell, and only the oldest request
   of a session is answered. Never add a way to answer "whatever waits". Keep
   `two_requests`, `answers` and `answer_names_the_request_test` passing.
+- Questions of `AskUserQuestion` are answered by allowing that request with
+  the operator's answers in its `answers` field and nothing else changed.
+  `shikisha_proto:questions/2` reads them trusting nothing (at most four,
+  eight options each, text only) and `shikisha_proto:answered/3` takes only
+  one answer to each question asked. The session checks it, not the
+  console. Keep `questions`, `questions_refused_test`, `answered_test` and
+  the live `questions` passing.
 - Styling is a list of atoms on a span, turned into escape codes only in
   `shikisha_screen:paint/1`. Never put an escape sequence in span text.
 - A session must never leave a `claude` process behind, nor a process under

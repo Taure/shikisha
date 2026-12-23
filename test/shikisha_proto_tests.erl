@@ -538,3 +538,72 @@ wire(Encoded) ->
     ?assertEqual($\n, binary:last(Line)),
     ?assertEqual(1, length(binary:matches(Line, ~"\n"))),
     json:decode(Line).
+
+questions_test() ->
+    Input = asking([question(~"Tea or coffee?", [~"Tea", ~"Coffee"])]),
+    ?assertEqual(
+        [
+            #{
+                text => ~"Tea or coffee?",
+                header => ~"",
+                multi => false,
+                options => [#{label => ~"Tea", about => ~""}, #{label => ~"Coffee", about => ~""}]
+            }
+        ],
+        shikisha_proto:questions(~"AskUserQuestion", Input)
+    ),
+    [#{header := ~"Drink", multi := true, options := [#{about := ~"Hot"} | _]}] =
+        shikisha_proto:questions(
+            ~"AskUserQuestion",
+            asking([
+                (question(~"Q", [~"Tea"]))#{
+                    ~"header" => ~"Drink",
+                    ~"multiSelect" => true,
+                    ~"options" => [#{~"label" => ~"Tea", ~"description" => ~"Hot"}]
+                }
+            ])
+        ),
+    ?assertEqual(none, shikisha_proto:questions(~"Bash", Input)).
+
+questions_refused_test() ->
+    None = fun(Input) ->
+        ?assertEqual(none, shikisha_proto:questions(~"AskUserQuestion", Input))
+    end,
+    None(#{}),
+    None(asking([])),
+    None(asking([question(~"Q", [~"A"]) || _ <- lists:seq(1, 5)])),
+    None(asking([question(~"Q", [~"A"]), question(~"Q", [~"B"])])),
+    None(asking([question(~"Q", [integer_to_binary(N) || N <- lists:seq(1, 9)])])),
+    None(asking([question(~"Q", [])])),
+    None(asking([question(<<255>>, [~"A"])])),
+    None(asking([question(~"Q", [<<255>>])])),
+    None(asking([question(binary:copy(~"q", 2001), [~"A"])])),
+    None(asking([#{~"question" => 1, ~"options" => [#{~"label" => ~"A"}]}])),
+    None(asking([#{~"question" => ~"Q", ~"options" => [#{~"label" => 7}]}])),
+    None(asking([#{~"question" => ~"Q", ~"options" => [nope]}])),
+    None(#{~"questions" => nope}).
+
+answered_test() ->
+    Input = asking([question(~"A?", [~"x"]), question(~"B?", [~"y"])]),
+    Answers = #{~"A?" => ~"x", ~"B?" => ~"my own"},
+    ?assertEqual(
+        {ok, Input#{~"answers" => Answers}},
+        shikisha_proto:answered(~"AskUserQuestion", Input, Answers)
+    ),
+    Error = fun(Tool, Given) ->
+        ?assertEqual(error, shikisha_proto:answered(Tool, Input, Given))
+    end,
+    Error(~"Bash", Answers),
+    Error(~"AskUserQuestion", #{~"A?" => ~"x"}),
+    Error(~"AskUserQuestion", Answers#{~"C?" => ~"z"}),
+    Error(~"AskUserQuestion", Answers#{~"A?" => ~""}),
+    Error(~"AskUserQuestion", Answers#{~"A?" => binary:copy(~"x", 4001)}),
+    Error(~"AskUserQuestion", Answers#{~"A?" => <<255>>}),
+    Error(~"AskUserQuestion", Answers#{~"A?" => 1}),
+    Error(~"AskUserQuestion", [Answers]).
+
+asking(Questions) ->
+    #{~"questions" => Questions}.
+
+question(Text, Labels) ->
+    #{~"question" => Text, ~"options" => [#{~"label" => Label} || Label <- Labels]}.

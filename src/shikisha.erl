@@ -10,6 +10,7 @@
     styled/2,
     send/2,
     allow/2,
+    answers/3,
     deny/2,
     deny/3,
     mode/2,
@@ -77,6 +78,13 @@ send(Id, Text) ->
 -spec allow(id(), binary()) -> ok | {error, atom()}.
 allow(Id, Request) ->
     request(Id, {allow, Request}).
+
+%% Answers the questions of a request for `AskUserQuestion`: one answer to
+%% each question, keyed by the question's text. Only the oldest request is
+%% answered, as with `allow/2`.
+-spec answers(id(), binary(), map()) -> ok | {error, atom()}.
+answers(Id, Request, Answers) ->
+    request(Id, {answer, Request, Answers}).
 
 -spec deny(id(), binary()) -> ok | {error, atom()}.
 deny(Id, Request) ->

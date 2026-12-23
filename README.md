@@ -361,6 +361,11 @@ shikisha: loaded shikisha_fleet shikisha_session from /home/me/shikisha/_build/d
 - A permission prompt from the CLI parks the session until you answer it.
   The prompt shows the first line of the command, at most 200 characters. A
   trailing `…` means there is more that is not shown.
+- When the agent asks you questions (Claude's `AskUserQuestion`), `a`
+  answers them one at a time: each question is shown with its options
+  numbered. Type a number, several like `1,3` where the question takes more
+  than one, or your own answer. The session is allowed with your answers;
+  `d` denies it as any request.
 - If `claude` dies with a non-zero status the session starts it again with
   `--resume`, up to three times in a row, and keeps its log and its
   permission mode. Another agent is started again the same way and asked to

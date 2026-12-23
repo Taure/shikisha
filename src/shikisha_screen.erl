@@ -24,7 +24,13 @@
 
 -type id() :: shikisha_session:id().
 -type kind() ::
-    message | {reason, binary()} | directory | search | title | {prompt, binary(), binary()}.
+    message
+    | {reason, binary()}
+    | directory
+    | search
+    | title
+    | {prompt, binary(), binary()}
+    | {answer, binary(), [shikisha_proto:question()], #{binary() => binary()}}.
 -type mode() ::
     normal | help | transcript | {view, binary(), non_neg_integer()} | {input, kind(), binary()}.
 %% A search of the log. `at` counts matching lines from the newest one. `seek/3`
@@ -84,6 +90,7 @@
     {start, shikisha_fleet:opts()}
     | {send, id(), binary()}
     | {allow, id(), binary()}
+    | {answer, id(), binary(), #{binary() => binary()}}
     | {deny, id(), binary()}
     | {deny, id(), binary(), binary()}
     | {mode, id(), binary()}
@@ -316,6 +323,11 @@ viewing(#{mode := {view, Request, _}} = Ui, Sessions) ->
     case pending(Ui, Sessions) of
         [#{id := Request}] -> Ui;
         _ -> Ui#{mode := normal, page := none, note := ~"the request you were reading is gone"}
+    end;
+viewing(#{mode := {input, {answer, Request, _, _}, _}} = Ui, Sessions) ->
+    case pending(Ui, Sessions) of
+        [#{id := Request}] -> Ui#{page := none};
+        _ -> Ui#{mode := normal, page := none, note := ~"the questions you were answering are gone"}
     end;
 viewing(Ui, _Sessions) ->
     Ui#{page := none}.
@@ -691,8 +703,12 @@ key(_Key, #{mode := transcript} = Ui, _Sessions) ->
     {Ui#{mode := normal}, []};
 key(Key, #{mode := {view, Request, Scroll}} = Ui, Sessions) ->
     case pending(Ui, Sessions) of
-        [#{id := Request}] -> view(Key, Request, Scroll, Ui#{note := ~""});
-        _ -> {Ui#{mode := normal, note := ~"that request changed, read it again"}, []}
+        [#{id := Request}] when Key =:= {char, $a}, is_integer(map_get(selected, Ui)) ->
+            allow(map_get(selected, Ui), Request, Ui#{mode := normal, note := ~""}, Sessions);
+        [#{id := Request}] ->
+            view(Key, Request, Scroll, Ui#{note := ~""});
+        _ ->
+            {Ui#{mode := normal, note := ~"that request changed, read it again"}, []}
     end;
 key(Key, #{mode := {input, Kind, Text}} = Ui, _Sessions) ->
     input(Key, Kind, Text, Ui).
@@ -757,7 +773,7 @@ normal(enter, Ui, _Sessions) ->
 normal({char, $i}, Ui, _Sessions) ->
     {Ui#{mode := {input, message, ~""}}, []};
 normal({char, $a}, #{selected := Id} = Ui, Sessions) ->
-    asked(Ui, Sessions, fun(Request) -> {Ui, [{allow, Id, Request}]} end);
+    asked(Ui, Sessions, fun(Request) -> allow(Id, Request, Ui, Sessions) end);
 normal({char, $d}, #{selected := Id} = Ui, Sessions) ->
     asked(Ui, Sessions, fun(Request) -> {Ui, [{deny, Id, Request}]} end);
 normal({char, $D}, Ui, Sessions) ->
@@ -815,6 +831,22 @@ asked(Ui, Sessions, Answer) ->
     case pending(Ui, Sessions) of
         [#{id := Request}] when is_binary(Request) -> Answer(Request);
         _ -> {Ui#{note := reason(nothing_pending)}, []}
+    end.
+
+%% A request that asks questions is allowed with answers: `a` asks the
+%% operator each one in turn. Any other request is allowed as it is.
+allow(Id, Request, Ui, Sessions) ->
+    case questions(Ui, Sessions) of
+        [_ | _] = Questions -> {Ui#{mode := {input, {answer, Request, Questions, #{}}, ~""}}, []};
+        none -> {Ui, [{allow, Id, Request}]}
+    end.
+
+questions(Ui, Sessions) ->
+    case pending(Ui, Sessions) of
+        [#{tool := Tool, input := Input}] when is_binary(Tool), is_map(Input) ->
+            shikisha_proto:questions(Tool, Input);
+        _ ->
+            none
     end.
 
 match(_Step, #{find := none} = Ui) ->
@@ -895,6 +927,27 @@ submit({reason, Request}, Text, #{selected := Id} = Ui) when is_integer(Id) ->
     {Ui, [{deny, Id, Request, Text}]};
 submit({reason, _Request}, _Text, Ui) ->
     {Ui#{note := reason(not_found)}, []};
+submit({answer, Request, [Question | Rest], Answers}, Text, #{selected := Id} = Ui) when
+    is_integer(Id)
+->
+    #{text := Asked} = Question,
+    case choice(trim(Text), Question) of
+        none ->
+            Note = ~"type the number of an option, or your own answer",
+            {
+                Ui#{
+                    mode := {input, {answer, Request, [Question | Rest], Answers}, Text},
+                    note := Note
+                },
+                []
+            };
+        Answer when Rest =:= [] ->
+            {Ui, [{answer, Id, Request, Answers#{Asked => Answer}}]};
+        Answer ->
+            {Ui#{mode := {input, {answer, Request, Rest, Answers#{Asked => Answer}}, ~""}}, []}
+    end;
+submit({answer, _Request, _Questions, _Answers}, _Text, Ui) ->
+    {Ui#{note := reason(not_found)}, []};
 submit(search, ~"", Ui) ->
     {Ui#{find := none}, []};
 submit(search, Text, Ui) when byte_size(Text) > ?SEARCH_MAX ->
@@ -913,6 +966,47 @@ submit(message, ~"", Ui) ->
     {Ui, []};
 submit(message, Text, #{selected := Id} = Ui) ->
     {Ui#{scroll := follow, move := 0}, [{send, Id, Text}]}.
+
+%% What was typed for a question: the label of the option with that number,
+%% the labels of several numbers where more than one may be picked, or the
+%% text itself as the operator's own answer.
+choice(<<>>, _Question) ->
+    none;
+choice(Text, #{options := Options, multi := Multi}) ->
+    Picks = [Pick || Pick <- string:lexemes(Text, [$,, $\s]), is_binary(Pick)],
+    Picked = [Label || Pick <- Picks, Label <- [label(Pick, Options)], is_binary(Label)],
+    case {Picked, length(Picked) =:= length(Picks), Multi, numbers(Picks)} of
+        {[Label], true, _, _} -> Label;
+        {[_, _ | _], true, true, _} -> join(Picked, ~", ");
+        {_, _, _, true} -> none;
+        _ -> Text
+    end.
+
+numbers(Picks) ->
+    [Pick || Pick <- Picks, not number(Pick)] =:= [].
+
+number(Pick) ->
+    case string:to_integer(Pick) of
+        {Number, <<>>} when is_integer(Number) -> true;
+        _ -> false
+    end.
+
+label(Pick, Options) ->
+    case string:to_integer(Pick) of
+        {Number, <<>>} when is_integer(Number), Number >= 1, Number =< length(Options) ->
+            option(Number, Options);
+        _ ->
+            none
+    end.
+
+option(1, [#{label := Label} | _]) -> Label;
+option(Number, [_ | Options]) -> option(Number - 1, Options).
+
+trim(Text) ->
+    case string:trim(Text) of
+        Trimmed when is_binary(Trimmed) -> Trimmed;
+        _ -> Text
+    end.
 
 after_agent(Agent) ->
     case lists:dropwhile(fun(Other) -> Other =/= Agent end, shikisha_driver:agents()) of
@@ -1213,6 +1307,9 @@ body(#{mode := help}, _View, _Cols, Body) ->
      || {Key, Text} <- ?KEYS
     ],
     filled(lists:sublist(Keys, Body), Body);
+body(#{mode := {input, {answer, _, [Question | _], _}, _}}, _View, Cols, Body) ->
+    Rows = [Row || Line <- asking(Question), Row <- wrap(Line, most(2, Cols))],
+    filled(lists:sublist(Rows, Body), Body);
 body(#{mode := {view, _, Scroll}} = Ui, _View, _Cols, Body) ->
     Rows = page(Ui),
     filled(lists:sublist(lists:nthtail(least(Scroll, length(Rows)), Rows), Body), Body);
@@ -1223,6 +1320,26 @@ body(Ui, View, Cols, Body) ->
     Rows = rows(Older, most(2, Cols), Body + Skip, marker(Ui), Below, []),
     Kept = lists:sublist(Rows, most(0, length(Rows) - Skip)),
     filled(lists:nthtail(most(0, length(Kept) - Body), Kept), Body).
+
+%% A question with its options numbered, as the operator answers it.
+asking(#{text := Text, header := Header, options := Options, multi := Multi}) ->
+    Asked =
+        [{[bold, violet], ~"✦ "}] ++ [{[dim], <<Header/binary, "  ">>} || Header =/= <<>>] ++
+            [{[bold], Text}],
+    Hint =
+        case Multi of
+            true -> ~"  type a number, several like 1,3, or your own answer";
+            false -> ~"  type a number or your own answer"
+        end,
+    [Asked, []] ++ numbered(Options, 1) ++ [[], [{[dim], Hint}]].
+
+numbered([#{label := Label, about := About} | Options], Number) ->
+    Line =
+        [{[bold, sky], format("  ~b  ", [Number])}, {[bold], Label}] ++
+            [{[dim], <<"  ", About/binary>>} || About =/= <<>>],
+    [Line | numbered(Options, Number + 1)];
+numbered([], _Number) ->
+    [].
 
 %% How many lines shown are below the one at the bottom of the body, and how
 %% many rows of that one are hidden below it.
@@ -1394,6 +1511,13 @@ footer(#{mode := {view, _, _}}, _Chosen, _Cols) ->
     ];
 footer(#{note := Note}, _Chosen, _Cols) when Note =/= ~"" ->
     [{[yellow], <<" ", Note/binary>>}];
+footer(_Ui, [#{pending := [#{tool := ~"AskUserQuestion", input := Input} | _]}], _Cols) when
+    is_map(Input)
+->
+    case shikisha_proto:questions(~"AskUserQuestion", Input) of
+        [#{text := Text} | _] -> [{[bold, violet], format(" a answers · d deny · ~ts", [Text])}];
+        none -> [{[bold, red], ~" a allow · d deny · AskUserQuestion"}]
+    end;
 footer(_Ui, [#{pending := [#{tool := Tool, summary := Summary, lines := 0} | _]}], _Cols) ->
     [{[bold, red], format(" a allow · d deny · ~ts ~ts", [Tool, Summary])}];
 footer(_Ui, [#{pending := [#{tool := Tool, summary := Summary} | _]}], _Cols) ->
@@ -1412,6 +1536,9 @@ heading({prompt, _Dir, _Mode} = Kind, Agent) ->
         [] -> format(" prompt for ~s (enter for none)> ", [Agent]);
         _ -> prompt(Kind)
     end;
+heading({answer, _Request, Questions, Answers}, _Agent) ->
+    Done = map_size(Answers),
+    format(" answer ~b of ~b> ", [Done + 1, Done + length(Questions)]);
 heading(Kind, _Agent) ->
     prompt(Kind).
 
@@ -1514,6 +1641,8 @@ reason({not_found, Name}) ->
     format("~ts was not found on the PATH", [Name]);
 reason(nothing_pending) ->
     ~"no permission request is waiting";
+reason(not_answers) ->
+    ~"those answers do not fit the questions, answer them again";
 reason(another_request) ->
     ~"that is not the request that is waiting now, read it again";
 reason(idle) ->

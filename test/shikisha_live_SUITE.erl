@@ -3,10 +3,10 @@
 -include_lib("stdlib/include/assert.hrl").
 
 -export([all/0, init_per_suite/1, end_per_suite/1, end_per_testcase/2]).
--export([permission/1, deny/1, mode/1, interrupt/1, stop/1, resume/1, restart/1]).
+-export([permission/1, questions/1, deny/1, mode/1, interrupt/1, stop/1, resume/1, restart/1]).
 
 all() ->
-    [permission, deny, mode, interrupt, stop, resume, restart].
+    [permission, questions, deny, mode, interrupt, stop, resume, restart].
 
 init_per_suite(Config) ->
     case os:getenv("SHIKISHA_LIVE") of
@@ -46,6 +46,23 @@ permission(Config) ->
     ]),
     ?assert(Third > First),
     ?assert(More > Turns).
+
+%% The CLI reads the operator's answers from the input that is allowed.
+questions(Config) ->
+    {ok, Id} = start(
+        dir(Config),
+        ~"Use the AskUserQuestion tool to ask me one question, Pick a colour, with the options Red and Blue. Then reply with only the colour I picked, in capitals."
+    ),
+    #{pending := [#{id := Request, tool := Tool, input := Input}]} = state(Id, awaiting_permission),
+    [#{text := Asked}] = shikisha_proto:questions(Tool, Input),
+    ok = shikisha:answers(Id, Request, #{Asked => ~"Blue"}),
+    _ = state(Id, idle),
+    Log = log(Id),
+    ct:pal("~ts", [lists:join(~"\n", Log)]),
+    ?assertNotEqual([], [
+        Line
+     || Line <- Log, is_binary(Line), binary:match(Line, ~"BLUE") =/= nomatch
+    ]).
 
 deny(Config) ->
     Dir = dir(Config),
