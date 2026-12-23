@@ -356,6 +356,8 @@ shikisha: loaded shikisha_fleet shikisha_session from /home/me/shikisha/_build/d
 - In the log, what the agent says starts with a vermilion `✦`; a tool it
   runs starts with `▸` and its name in tan, and what it gives back is
   dimmed.
+- A long line wraps where a word ends, and its later rows are set in under
+  the text past its mark. A word wider than the row is cut at its edge.
 - While the selected session works, the rule under its log spins, a light
   passes over `Working` and it says how long the turn has run. The console
   draws ten frames a second only then. The accents are asobi.dev's, as

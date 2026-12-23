@@ -22,6 +22,15 @@
 %% Ten braille frames of three bytes each.
 -define(SPINNER, ~"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏").
 
+-define(WORDS_MIN, 20).
+%% A mark a line may start with, set before its text by one space.
+-define(MARK(Char),
+    (Char =:= $- orelse Char =:= $* orelse Char =:= $> orelse Char =:= $? orelse Char =:= $! orelse
+        Char =:= 16#2726 orelse Char =:= 16#2022 orelse Char =:= 16#25B8 orelse Char =:= 16#23BF orelse
+        Char =:= 16#258F orelse Char =:= 16#2502 orelse Char =:= 16#00B7 orelse Char =:= 16#25CF orelse
+        Char =:= 16#23FA)
+).
+
 -type id() :: shikisha_session:id().
 -type kind() ::
     message
@@ -1011,6 +1020,12 @@ trim(Text) ->
         _ -> Text
     end.
 
+trim(Text, Where, Spaces) ->
+    case string:trim(Text, Where, Spaces) of
+        Trimmed when is_binary(Trimmed) -> Trimmed;
+        _ -> Text
+    end.
+
 after_agent(Agent) ->
     case lists:dropwhile(fun(Other) -> Other =/= Agent end, shikisha_driver:agents()) of
         [Agent, Next | _] -> Next;
@@ -1471,17 +1486,102 @@ shade([{Sgr, Text} | Spans], [{Start, Length} | Later] = Ranges, At, Style) ->
         end,
     [{(Sgr -- Style) ++ Style, Head} | shade([{Sgr, Rest} | Spans], Left, At + Bytes, Style)].
 
+%% A line wider than the row breaks at a space, the last one in the row
+%% that leaves the row at least a third full, else where the row ends. A row
+%% narrower than ?WORDS_MIN columns breaks where it ends. The rows after the
+%% first are set in under the text, past the line's indent and its mark. The
+%% indent is read from the text, not the spans, so a line that a search marks
+%% wraps into the same rows.
 wrap(Line, Cols) ->
+    Hang = hang(text(Line), Cols),
+    wrapped(Line, Cols, Hang, indent(Line, Hang)).
+
+wrapped(Line, Cols, Hang, Indent) ->
     case take(Line, Cols) of
-        {Row, []} -> [Row];
-        {[], [{Style, Text} | Spans]} -> wider(Style, shikisha_width:first(Text), Spans, Cols);
-        {Row, Rest} -> [Row | wrap(Rest, Cols)]
+        {Row, []} ->
+            [Row];
+        {[], [{Style, Text} | Spans]} ->
+            wider(Style, shikisha_width:first(Text), Spans, Cols, Hang, Indent);
+        {Row, [{Style, Text} | Spans]} when Indent =/= [], Row =:= Indent ->
+            wider(Style, shikisha_width:first(Text), Spans, Cols, Hang, Indent);
+        {Row, Rest} when Cols < ?WORDS_MIN ->
+            [Row | wrapped(Indent ++ Rest, Cols, Hang, Indent)];
+        {Row, Rest} ->
+            {Kept, Moved} = broken(Row, Rest, most(Hang + 1, Cols div 3)),
+            [Kept | wrapped(Indent ++ Moved, Cols, Hang, Indent)]
     end.
 
 %% A cluster wider than the row gets a row to itself. The terminal cuts it,
 %% and what comes after it starts on the next row where it can be read.
-wider(Style, {Cluster, Tail}, Spans, Cols) ->
-    [[{Style, Cluster}] | wrap([{Style, Tail} | Spans], Cols)].
+wider(Style, {Cluster, Tail}, Spans, Cols, Hang, Indent) ->
+    [[{Style, Cluster}] | wrapped(Indent ++ [{Style, Tail} | Spans], Cols, Hang, Indent)].
+
+%% The columns before the text: the spaces a line starts with and a mark of
+%% one column with a space after it. None when that is half the row or more.
+hang(Text, Cols) ->
+    Lead = byte_size(Text) - byte_size(trim(Text, leading, " ")),
+    <<_:Lead/binary, After/binary>> = Text,
+    Mark =
+        case After of
+            <<Char/utf8, " ", _/binary>> when ?MARK(Char) -> 2;
+            _ -> 0
+        end,
+    case Lead + Mark of
+        Hang when Hang * 2 < Cols -> Hang;
+        _ -> 0
+    end.
+
+indent(_Line, 0) ->
+    [];
+indent(Line, Hang) ->
+    Style = [shade || lists:member(shade, lists:append([Style || {Style, _} <- Line]))],
+    [{Style, binary:copy(~" ", Hang)}].
+
+%% The row up to the last space at or past column `Min`, and the rest of the
+%% line after that space. A row that ends where a word ends is kept whole.
+broken(Row, [{_, <<" ", _/binary>>} | _] = Rest, _Min) ->
+    {Row, unspaced(Rest)};
+broken(Row, Rest, Min) ->
+    case space(Row, 0, 0, Min, none) of
+        none ->
+            {Row, Rest};
+        {Index, At} ->
+            {Before, [{Style, Text} | After]} = apart(Index, Row),
+            <<Head:At/binary, " ", Tail/binary>> = Text,
+            {
+                Before ++ [{Style, Head} || Head =/= <<>>],
+                [{Style, Tail} || Tail =/= <<>>] ++ After ++ Rest
+            }
+    end.
+
+space([{_, Text} | Spans], Index, Column, Min, Found) ->
+    Here = [
+        At
+     || {At, _} <- binary:matches(Text, ~" "),
+        Column + shikisha_width:width(binary:part(Text, 0, At)) >= Min
+    ],
+    Next =
+        case lists:reverse(Here) of
+            [Last | _] -> {Index, Last};
+            [] -> Found
+        end,
+    space(Spans, Index + 1, Column + shikisha_width:width(Text), Min, Next);
+space([], _Index, _Column, _Min, Found) ->
+    Found.
+
+apart(0, Spans) ->
+    {[], Spans};
+apart(Count, [Span | Spans]) ->
+    {Before, After} = apart(Count - 1, Spans),
+    {[Span | Before], After}.
+
+unspaced([{Style, Text} | Spans]) ->
+    case trim(Text, leading, " ") of
+        <<>> -> unspaced(Spans);
+        Rest -> [{Style, Rest} | Spans]
+    end;
+unspaced([]) ->
+    [].
 
 %% Room is counted in terminal columns, so a wide character takes two.
 take([{Style, Text} | Spans], Room) when Room > 0 ->
