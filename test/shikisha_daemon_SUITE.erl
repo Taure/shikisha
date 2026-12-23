@@ -172,7 +172,7 @@ numbered(Config) ->
     _ = state(Client, Id, idle),
     #{first := 15001, from := 15001, lines := Lines} = call(Client, {log, Id, 0}),
     ?assertEqual(10001, length(Lines)),
-    ?assertEqual([{[], ~"25000"}], lists:nth(10000, Lines)),
+    ?assertEqual({said, [{[], ~"25000"}]}, lists:nth(10000, Lines)),
     ?assertEqual(
         #{first => 15001, from => 25001, lines => [[{[green], ~"✓ done"}]]},
         call(Client, {log, Id, 25001})

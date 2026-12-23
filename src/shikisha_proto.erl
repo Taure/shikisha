@@ -170,14 +170,11 @@ called(Tool, Input) ->
     Summary = summary(Input),
     [{[dim], ~"⏺ "}, {[dim], binary:copy(Tool)}, {[dim], <<" ", Summary/binary>>}].
 
-%% What the agent says. Its first line is marked `said`, for the console to
-%% set a reply apart from the tools around it; the text is as it was written.
+%% What the agent says, marked `said` for the console to set it apart from
+%% the tools around it; the text is as it was written.
 -spec said(binary()) -> [shikisha_screen:entry()].
 said(Text) ->
-    case shikisha_markdown:render(Text) of
-        [First | Rest] -> [{said, First} | Rest];
-        [] -> []
-    end.
+    [{said, Line} || Line <- shikisha_markdown:render(Text)].
 
 usage(#{~"rateLimitType" := Window, ~"unifiedWindows" := Windows} = Info) when
     is_binary(Window), byte_size(Window) =< ?WINDOW_BYTES, is_map(Windows)

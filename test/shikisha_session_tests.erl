@@ -13,7 +13,8 @@ code_change_test() ->
         saving => false,
         held => false,
         mark => {0, 0},
-        seen => true
+        seen => true,
+        handoff => none
     },
     ?assertEqual(
         {ok, working,

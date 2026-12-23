@@ -28,6 +28,8 @@
     stop_kills/1,
     budget/1,
     read/1,
+    fresh/1,
+    fresh_given_up/1,
     stop_reaps/1,
     interrupt_drops/1,
     watch/1,
@@ -85,6 +87,8 @@ all() ->
         stop_kills,
         budget,
         read,
+        fresh,
+        fresh_given_up,
         stop_reaps,
         interrupt_drops,
         watch,
@@ -460,6 +464,48 @@ budget(_Config) ->
     Old = maps:without([held, mark], Data),
     {ok, idle, New} = shikisha_session:code_change(old, idle, Old, []),
     ?assertMatch(#{held := false, mark := {4, _}}, New).
+
+%% Starting over asks for a handoff, stops the CLI that held the old
+%% conversation, and gives the handoff to a new one as its first prompt.
+fresh(_Config) ->
+    {ok, Id} = shikisha:start_session(#{prompt => ~"hi"}),
+    #{os_pid := Old, model := ~"fake"} = state(Id, idle),
+    ok = shikisha:send(Id, ~"slow"),
+    ?assertEqual({error, busy}, shikisha:fresh(Id)),
+    ok = shikisha:interrupt(Id),
+    _ = state(Id, idle),
+    ?assertEqual(ok, shikisha:fresh(Id)),
+    until(fun() -> said(Id, ~"> left: all of it") end),
+    #{os_pid := New, model := ~"fake", handoff := false} = state(Id, idle),
+    ?assertNotEqual(Old, New),
+    ?assertNot(alive(Old)),
+    {Before, [Divider | After]} = lists:splitwith(
+        fun(Line) when is_binary(Line) -> binary:match(Line, ~"──") =:= nomatch end, log(Id)
+    ),
+    ?assertMatch(<<"── a new conversation"/utf8, _/binary>>, Divider),
+    ?assertMatch([~"> goal: the handoff", ~"> ", ~"> left: all of it" | _], After),
+    ?assertMatch([<<"> Write a handoff", _/binary>> | _], [
+        Line
+     || <<"> Write", _/binary>> = Line <- Before
+    ]),
+    ?assertEqual({error, not_found}, shikisha:fresh(Id + 1)),
+    ok = shikisha:stop_session(Id).
+
+%% While a handoff is written the session takes no message, and one that is
+%% interrupted gives the handoff up and goes on as it was.
+fresh_given_up(_Config) ->
+    {ok, Id} = shikisha:start_session(#{prompt => ~"slow"}),
+    #{os_pid := OsPid} = state(Id, working),
+    {ok, Pid} = shikisha_fleet:pid(Id),
+    _ = sys:replace_state(Pid, fun({State, #{} = Data}) -> {State, Data#{handoff := []}} end),
+    #{handoff := true} = info(Id),
+    ?assertEqual({error, handing_over}, shikisha:send(Id, ~"more")),
+    ok = shikisha:interrupt(Id),
+    #{handoff := false, os_pid := OsPid} = state(Id, idle),
+    ?assert(said(Id, ~"! no handoff, the conversation goes on")),
+    ok = shikisha:send(Id, ~"more"),
+    until(fun() -> said(Id, ~"echo: more") end),
+    ok = shikisha:stop_session(Id).
 
 %% A turn that ends is unread until a console reads the log. A script that
 %% reads it does not count, and the next turn is unread again.

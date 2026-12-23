@@ -15,6 +15,7 @@
     mode/2,
     title/2,
     renew/1,
+    fresh/1,
     interrupt/1,
     watch/0
 ]).
@@ -96,6 +97,10 @@ title(Id, Text) ->
 -spec renew(id()) -> ok | {error, atom()}.
 renew(Id) ->
     request(Id, renew).
+
+-spec fresh(id()) -> ok | {error, atom()}.
+fresh(Id) ->
+    request(Id, fresh).
 
 -spec interrupt(id()) -> ok | {error, atom()}.
 interrupt(Id) ->
