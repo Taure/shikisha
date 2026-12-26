@@ -147,11 +147,19 @@ calls the registry that is starting it.
 One view lists what waits on the operator, oldest first:
 
 - permission requests of any session, flow or not;
-- flows at the gate, with the last verdict and the round;
-- flows that hit the round limit or the budget.
+- turns that ended and were not read;
+- flows at the gate, with the reason and the round. A flow out of rounds
+  is one of them.
 
-On a flow at the gate: approve, reject, or send it back with a note, which
-becomes the next round's input. The inbox replaces watching sessions.
+Built: `w` in the console. `enter` goes to a session, where its request is
+answered as always. On a flow at the gate: `a` approves, `x` rejects, `s`
+sends it back with a note, which becomes the next round's input. An entry
+is picked by what it is, a request of a session or a flow, never by its
+place in the list, so a key acts on the entry the operator saw. The header
+counts the inbox, the window title says how many wait, and the bell rings
+when a flow comes to its gate or fails, as it does for a session. `status`
+carries the flows, each asked for its state with a limit of half a second:
+one busy longer is left out of that frame.
 
 ## Commands
 
@@ -224,7 +232,7 @@ touches:
 4. `build` flows. Done: a worktree beside the repository, a report and a
    diff for the reviewer, and a ship step after approve. `review` flows are
    still to come.
-5. The inbox view in the console.
+5. The inbox view in the console. Done.
 6. The OTLP exporter.
 
 From item 3 on, the work is planned with `shikisha flow plan` itself.

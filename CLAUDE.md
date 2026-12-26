@@ -201,6 +201,11 @@ console is a client that attaches over a unix socket and can detach.
   `view_test` passing. The read that brings the console back from the
   scrollback is that key alone, and what was typed while the log was out is
   dropped; the console smoke test presses Alt+a there.
+- An entry of the inbox (`w`) is picked by what it is, `{request, Id}`,
+  `{turn, Id}` or `{gate, Flow}`, and a key there acts only on the entry
+  picked in the last frame. A session's request is answered in that
+  session's view, never from the inbox. Keep `inbox_test` and
+  `inbox_pick_test` passing.
 - The request view is of one request, named by its id in the mode. It closes
   when that request is no longer the oldest of the selected session, and a
   key pressed before it closed answers nothing. Keep

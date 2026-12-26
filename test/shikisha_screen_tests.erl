@@ -813,6 +813,113 @@ flow_test() ->
     ),
     ?assertEqual({ui(), []}, shikisha_screen:key({char, $h}, ui(), Sessions)).
 
+%% The inbox lists requests and finished turns, the oldest first, then the
+%% flows at their gate.
+inbox_test() ->
+    Asking = (asking(3, ~"r", ~"Bash", #{}))#{since := 90},
+    Done = (session(5))#{since := 95},
+    Read = (session(6))#{seen => true},
+    Flows = [flow(2, at_gate), flow(4, authoring), (flow(8, at_gate))#{cwd := ~"/w\e[2J"}],
+    View = (view([Done, Asking, Read], []))#{flows => Flows},
+    Ui = shikisha_screen:seek(ui(), View, {80, 24}),
+    ?assertEqual(4, shikisha_screen:waiting(Ui)),
+    ?assertMatch(
+        [
+            #{key := {request, 3}, text := ~"3 asks: Bash summary"},
+            #{key := {turn, 5}},
+            #{
+                key := {gate, 2},
+                text := ~"flow 2 at its gate: plan, the reviewer accepted it, round 1"
+            },
+            #{key := {gate, 8}}
+        ],
+        maps:get(inbox, Ui)
+    ),
+    ?assertMatch(#{pick := {request, 3}}, Ui),
+    [Header | _] = shikisha_screen:frame(Ui, View, {80, 24}),
+    ?assertMatch({match, _}, re:run(text(Header), ~"4 waiting on you")),
+    {Open, []} = shikisha_screen:key({char, $w}, Ui, []),
+    ?assertMatch(#{mode := inbox}, Open),
+    Frame = shikisha_screen:frame(Open, View, {80, 24}),
+    [Rule, First | _] = lists:dropwhile(
+        fun(Line) -> binary:match(text(Line), ~"── waiting on you: 4 ") =:= nomatch end, Frame
+    ),
+    ?assertMatch(<<"── waiting on you: 4 "/utf8, _/binary>>, text(Rule)),
+    ?assertMatch([{[reverse, bold], ~" 3 asks: Bash summary "} | _], First),
+    ?assertEqual(
+        ~" enter goes to it · up down pick · esc back", text(lists:last(Frame))
+    ),
+    ?assertNot(lists:any(fun(Line) -> binary:match(text(Line), ~"\e") =/= nomatch end, Frame)),
+    {Gone, []} = shikisha_screen:key(enter, Open, []),
+    ?assertMatch(#{mode := normal, selected := 3}, Gone),
+    ?assertMatch({#{mode := normal}, []}, shikisha_screen:key(esc, Open, [])),
+    ?assertMatch({#{mode := normal}, []}, shikisha_screen:key({char, $q}, Open, [])),
+    ?assertMatch({#{mode := inbox}, []}, shikisha_screen:key({char, $a}, Open, [])),
+    Gate = type([down, down], Open),
+    ?assertMatch(#{pick := {gate, 2}}, Gate),
+    ?assertMatch(#{pick := {gate, 8}}, type([down, down, down], Gate)),
+    ?assertMatch(#{pick := {request, 3}}, type([up, up, up], Gate)),
+    ?assertMatch(
+        ~" a approve · x reject · s send back with a note · up down pick · esc back",
+        text(lists:last(shikisha_screen:frame(Gate, View, {80, 24})))
+    ),
+    ?assertMatch({_, [{decide, 2, approve}]}, shikisha_screen:key({char, $a}, Gate, [])),
+    ?assertMatch({_, []}, shikisha_screen:key(enter, Gate, [])),
+    {Rejecting, []} = shikisha_screen:key({char, $x}, Gate, []),
+    ?assertMatch(#{mode := {input, {flow_reject, 2}, ~""}}, Rejecting),
+    ?assertMatch(
+        {#{mode := inbox}, [{decide, 2, {reject, ~""}}]},
+        shikisha_screen:key(enter, Rejecting, [])
+    ),
+    ?assertMatch({#{mode := inbox}, []}, shikisha_screen:key(esc, Rejecting, [])),
+    {Back, []} = shikisha_screen:key({char, $s}, Gate, []),
+    ?assertMatch(
+        {#{mode := {input, {flow_back, 2}, ~""}, note := ~"say what to change"}, []},
+        shikisha_screen:key(enter, Back, [])
+    ),
+    ?assertMatch(
+        {#{mode := inbox}, [{decide, 2, {back, ~"more tests"}}]},
+        shikisha_screen:key(enter, type([{paste, ~"more tests"}], Back), [])
+    ).
+
+%% The entry that was picked stays picked while it waits, and a gone one
+%% gives way to the first.
+inbox_pick_test() ->
+    View = (view([], []))#{flows => [flow(2, at_gate), flow(4, at_gate)]},
+    Ui = type([down], (shikisha_screen:seek(ui(), View, {80, 24}))#{mode := inbox}),
+    ?assertMatch(#{pick := {gate, 4}}, shikisha_screen:seek(Ui, View, {80, 24})),
+    Fewer = (view([], []))#{flows => [flow(2, at_gate)]},
+    ?assertMatch(#{pick := {gate, 2}}, shikisha_screen:seek(Ui, Fewer, {80, 24})),
+    Empty = shikisha_screen:seek(Ui, view([], []), {80, 24}),
+    ?assertMatch(#{pick := none, inbox := []}, Empty),
+    [_, _, _, Nothing | _] = shikisha_screen:frame(Empty, view([], []), {80, 24}),
+    ?assertEqual(~"  nothing waits on you", text(Nothing)),
+    ?assertMatch({#{mode := inbox}, []}, shikisha_screen:key({char, $a}, Empty, [])).
+
+called_test() ->
+    ?assert(shikisha_screen:called([flow(2, reviewing)], [flow(2, at_gate)])),
+    ?assert(shikisha_screen:called([flow(2, authoring)], [flow(2, failed)])),
+    ?assertNot(shikisha_screen:called([flow(2, at_gate)], [flow(2, at_gate)])),
+    ?assertNot(shikisha_screen:called([], [flow(2, at_gate)])),
+    ?assertNot(shikisha_screen:called([flow(2, at_gate)], [flow(2, done)])).
+
+flow(Id, State) ->
+    #{
+        id => Id,
+        kind => plan,
+        state => State,
+        round => 1,
+        reason => accepted,
+        cwd => ~"/w",
+        dir => ~"/w/.shikisha/flows/x",
+        author => opencode,
+        reviewer => vibe,
+        sessions => #{},
+        from => none,
+        branch => none,
+        pr => none
+    }.
+
 help_test() ->
     Sessions = [session(7, awaiting_permission)],
     Ui = (ui())#{selected := 7},

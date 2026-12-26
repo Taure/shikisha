@@ -1092,6 +1092,11 @@ shell_flow(Config) ->
         ],
         fields(string:trim(Listed))
     ),
+    %% A console's status carries the flows, for its inbox.
+    {ok, Console} = shikisha_client:attach(Socket),
+    Flow = binary_to_integer(Id),
+    ?assertMatch(#{flows := [#{id := Flow, state := at_gate}]}, call(Console, status)),
+    ok = shikisha_client:close(Console),
     ?assertEqual(
         {1, <<>>, ~"shikisha: author and reviewer are of the same model family\n"},
         shell(Socket, Config, [

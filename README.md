@@ -72,6 +72,7 @@ _build/default/bin/shikisha
 | `n` | new session: directory, then an optional first prompt; `tab` at the directory picks the agent |
 | `f` | new flow: directory, then the task |
 | `h` | hand the selected session's talk to a flow: it writes `spec.md`, the flow plans from it |
+| `w` | what waits on you: permission requests, finished turns, flows at their gate; `a` approves a flow, `x` rejects it, `s` sends it back with a note |
 | `i` or `enter` | send a message to the selected session |
 | `a` / `d` | allow or deny the oldest permission request |
 | `D` | deny and tell the session why |
