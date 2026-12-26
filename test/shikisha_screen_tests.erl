@@ -948,6 +948,31 @@ called_test() ->
     ?assertNot(shikisha_screen:called([], [flow(2, at_gate)])),
     ?assertNot(shikisha_screen:called([flow(2, at_gate)], [flow(2, done)])).
 
+%% A gate says what the flow has taken, when the daemon says it.
+gate_spent_test_() ->
+    Text = fun(Spent) ->
+        View = (view([], []))#{flows => [maps:merge(flow(2, at_gate), Spent)]},
+        [#{text := Line}] = maps:get(inbox, shikisha_screen:seek(ui(), View, {80, 24})),
+        Line
+    end,
+    Plain = ~"flow 2 at its gate: plan, the reviewer accepted it, round 1",
+    [
+        ?_assertEqual(
+            <<Plain/binary, ", 4 turns, $0.12, 45s">>,
+            Text(#{turns => 4, cost => 0.123, seconds => 45})
+        ),
+        ?_assertEqual(
+            <<Plain/binary, ", 9 turns, $1.00, 12m">>,
+            Text(#{turns => 9, cost => 1, seconds => 754})
+        ),
+        ?_assertEqual(
+            <<Plain/binary, ", 9 turns, $1.00, 2h05m">>,
+            Text(#{turns => 9, cost => 1, seconds => 7500})
+        ),
+        ?_assertEqual(Plain, Text(#{turns => -1, cost => 1, seconds => 1})),
+        ?_assertEqual(Plain, Text(#{turns => 1, cost => ~"1", seconds => 1}))
+    ].
+
 flow(Id, State) ->
     #{
         id => Id,

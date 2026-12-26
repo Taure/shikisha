@@ -2,7 +2,9 @@
 
 -include_lib("kernel/include/file.hrl").
 
--export([beside/1, load/1, save/2, encode/1, decode/1, opaque/1, short/1]).
+-export([
+    beside/1, load/1, save/2, replace/2, encode/1, decode/1, opaque/1, short/1, count/1, amount/1
+]).
 
 -type entry() :: #{
     id := shikisha_session:id(),
@@ -63,21 +65,26 @@ load(File) ->
 %% is made anew and private before anything is written to it.
 -spec save(file:filename_all(), [entry()]) -> ok | {error, term()}.
 save(File, Entries) ->
+    replace(File, encode(Entries)).
+
+%% `File` holds `Bytes`, or what it held before.
+-spec replace(file:filename_all(), iodata()) -> ok | {error, term()}.
+replace(File, Bytes) ->
     Temporary = <<(path(File))/binary, ".tmp">>,
     _ = file:delete(Temporary),
     maybe
         {ok, Device} ?= file:open(Temporary, [write, exclusive, raw, binary]),
-        ok ?= written(Device, Temporary, Entries),
+        ok ?= written(Device, Temporary, Bytes),
         ok ?= file:rename(Temporary, File)
     else
         {error, Reason} -> {error, Reason}
     end.
 
-written(Device, Temporary, Entries) ->
+written(Device, Temporary, Bytes) ->
     try
         maybe
             ok ?= file:change_mode(Temporary, 8#600),
-            ok ?= file:write(Device, encode(Entries)),
+            ok ?= file:write(Device, Bytes),
             file:sync(Device)
         end
     after
@@ -190,9 +197,11 @@ short(Title, Max) ->
 
 %% Numbers are shown and added to. One that is out of any real range is not
 %% carried into a session.
+-spec count(term()) -> non_neg_integer().
 count(Count) when is_integer(Count), Count >= 0, Count =< ?COUNT_MAX -> Count;
 count(_) -> 0.
 
+-spec amount(term()) -> number().
 amount(Amount) when is_number(Amount), Amount >= 0, Amount =< ?COST_MAX -> Amount;
 amount(_) -> 0.
 

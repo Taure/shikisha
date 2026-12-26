@@ -23,6 +23,8 @@
     stop_forgets/1,
     restart_agent/1,
     restart/1,
+    flow_restart/1,
+    flow_resume_step/1,
     forgotten/1,
     fleet_restart/1,
     not_restored/1,
@@ -77,6 +79,8 @@ all() ->
         stop_forgets,
         restart_agent,
         restart,
+        flow_restart,
+        flow_resume_step,
         forgotten,
         fleet_restart,
         not_restored,
@@ -550,6 +554,56 @@ restart(Config) ->
     ?assertEqual(nomatch, binary:match(Stored, ~"kumiba")),
     ?assertEqual(nomatch, binary:match(Stored, ~"echo")),
     ?assertEqual(8#600, access(shikisha_store:beside(path(Config)))).
+
+%% A flow at its gate is saved beside the socket and is at its gate again
+%% after the daemon restarts, with its sessions and files, and the next flow
+%% gets the next id.
+flow_restart(Config) ->
+    Repo = repo(Config),
+    {ok, Flow} = shikisha:start_flow(#{cwd => Repo, task => ~"add x"}),
+    #{sessions := Sessions, files := Files} = flow(Flow, at_gate),
+    until(fun() ->
+        [{Id, State} || #{id := Id, state := State} <- flows_saved(Config)] =:= [{Flow, at_gate}]
+    end),
+    ok = restart(),
+    #{state := at_gate, round := 1, sessions := Sessions, files := Files} = shikisha:flow(Flow),
+    {ok, Next} = shikisha:start_flow(#{cwd => Repo, task => ~"add y"}),
+    ?assertEqual(Flow + 1, Next),
+    _ = flow(Next, at_gate),
+    ok = shikisha:decide(Flow, approve),
+    #{turns := Turns, cost := Cost, seconds := Seconds} = flow(Flow, done),
+    ?assert(Turns >= 2),
+    ?assert(Cost > 0),
+    ?assert(is_integer(Seconds) andalso Seconds >= 0),
+    until(fun() -> [Id || #{id := Id} <- flows_saved(Config)] =:= [Next] end).
+
+%% A flow saved while its reviewer was at work gives the reviewer the same
+%% prompt again once the session is back, and goes on to its gate.
+flow_resume_step(Config) ->
+    Repo = repo(Config),
+    {ok, Flow} = shikisha:start_flow(#{cwd => Repo, task => ~"add x"}),
+    #{dir := Dir, sessions := #{reviewer := Reviewer}} = flow(Flow, at_gate),
+    #{turns := Turns} = shikisha:info(Reviewer),
+    ok = application:stop(shikisha),
+    Saved = shikisha_flow_store:beside(path(Config)),
+    {ok, Bytes} = file:read_file(Saved),
+    #{~"flows" := [#{} = Entry]} = Json = json:decode(Bytes),
+    Review = <<Dir/binary, "/review-2.md">>,
+    Step = #{
+        ~"role" => ~"reviewer",
+        ~"session" => Reviewer,
+        ~"turns" => Turns,
+        ~"file" => Review,
+        ~"nudged" => false,
+        ~"prompt" => <<"Review the plan.\n\nWrite to: ", Review/binary>>
+    },
+    Working = Entry#{~"state" => ~"reviewing", ~"round" => 2, ~"step" => Step},
+    ok = file:write_file(Saved, json:encode(Json#{~"flows" => [Working]})),
+    {ok, _} = application:ensure_all_started(shikisha),
+    #{round := 2, reason := accepted, files := Files} = flow(Flow, at_gate),
+    ?assert(lists:member(~"review-2.md", Files)),
+    {ok, Written} = file:read_file(Review),
+    accept = shikisha_flow:verdict(Written).
 
 forgotten(Config) ->
     {ok, Client} = shikisha_client:attach(path(Config)),
@@ -1088,7 +1142,10 @@ shell_flow(Config) ->
             _,
             ~"plan",
             ~"-",
-            ~"-"
+            ~"-",
+            ~"2",
+            <<"0.", _/binary>>,
+            _
         ],
         fields(string:trim(Listed))
     ),
@@ -1495,6 +1552,27 @@ call(Client, Request) ->
 
 saved(Config) ->
     {ok, Entries} = shikisha_store:load(shikisha_store:beside(path(Config))),
+    Entries.
+
+repo(Config) ->
+    Repo = filename:join(config(dir, Config), "repo"),
+    ok = filelib:ensure_path(filename:join([Repo, ".git", "info"])),
+    unicode:characters_to_binary(Repo).
+
+flow(Id, Wanted) ->
+    until(
+        fun() ->
+            case shikisha:flow(Id) of
+                #{state := State} -> State =:= Wanted;
+                {error, _} -> false
+            end
+        end,
+        1500
+    ),
+    shikisha:flow(Id).
+
+flows_saved(Config) ->
+    {ok, Entries} = shikisha_flow_store:load(shikisha_flow_store:beside(path(Config))),
     Entries.
 
 start(Opts) ->

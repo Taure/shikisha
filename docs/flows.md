@@ -101,15 +101,26 @@ when its session goes idle after the turn and the file it was asked to write
 exists. A session that waits on a permission request keeps the flow waiting;
 the request is answered by the operator as it is today.
 
-Built: flows are not saved. A flow ends with the daemon, and a daemon with
-no session and no console stops, so a flow that is approved or rejected and
-has closed its sessions may be the last thing it held.
+Built: flows are saved in `<socket>.flows`, beside the sessions file and
+never in the repository, where an agent writes. A flow has itself saved
+through `shikisha_flows` after every event that changes it, and leaves the
+file when it is done, rejected or failed; a build is saved once its worktree
+is made. The file holds what the flow needs to go on: its state, round,
+roles, sessions, the step at work with the prompt it was given, the files it
+has read, the branch, and the turns and cost of its sessions. Never a file's
+text.
 
-Still to come: `flow.json` written after every transition, and a flows file
-beside the socket, like the sessions file, holding each flow's id and
-directory and nothing else. On a daemon restart the flow supervisor reads it
-and resumes each flow from its `flow.json`, as `shikisha_store` does for
-sessions.
+When the daemon starts, the sessions come back first, then `shikisha_flows`
+starts each saved flow in the state it was saved in. A flow at its gate
+waits there again. A step that was at work is looked at once its session is
+back: if the session finished a turn after the step began, its file is read
+as usual; if it is idle and did not, the step's prompt is given again; if
+the session exited or is gone, the flow fails. The next flow gets an id past
+every saved one.
+
+A flow counts the turns and cost of its own sessions and the seconds since
+it started, and shows them in `shikisha flows`, at its gate in the inbox,
+and in a `spent` event when it ends.
 
 ## Build
 
@@ -207,9 +218,17 @@ touches:
 - Everything a flow reads was written by an agent or is on disk, so it is
   read trusting nothing: a regular file, not a link, inside the flow
   directory, of at most 1 MB of UTF-8, and the verdict matched as one exact
-  line. The saved flow files still to come will be decoded with OTP `json`
-  and checked field by field. A file that fails is a step asked again, then
-  the gate, never a crash.
+  line. A file that fails is a step asked again, then the gate, never a
+  crash.
+- The flows file is read trusting nothing, by `shikisha_flow_store`: a
+  regular file of at most 1 MB, at most 64 flows, every field checked. A
+  state, reason, role or kind is matched from a closed set, an agent by
+  `shikisha_driver:agent/1`, a path must be absolute, the file of a step
+  must be in the flow's directory and named as a flow names its files, the
+  branch and base must look like what a build makes, and numbers are in a
+  real range. An entry that fails is no flow; a file that cannot be read is
+  moved to `.bad`. Only the process of a flow can change its entry, and a
+  peer cannot start a flow with `resume`.
 - A file's text reaches the terminal only through `shikisha_screen`, like a
   session's log. Session and file text never reach the daemon's log.
 - The flow commands are new requests in the closed set of
@@ -236,7 +255,8 @@ touches:
    with write `spec.md` (Goal, Decisions, Constraints, Out of scope, Done
    when, Open questions; the layout of GitHub Spec Kit's spec), and the flow
    plans from it. A plan ends with a Tasks section.
-3. Saved flows that resume after a daemon restart, and `.shikisha/flows.json`.
+3. Saved flows that resume after a daemon restart, with the turns, cost and
+   time of each flow. Done.
 4. `build` flows. Done: a worktree beside the repository, a report and a
    diff for the reviewer, and a ship step after approve. `review` flows are
    still to come.

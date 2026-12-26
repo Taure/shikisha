@@ -35,7 +35,7 @@ console is a client that attaches over a unix socket and can detach.
 - `shikisha_store`: the saved sessions file beside the socket. Encodes,
   decodes and validates entries; the fleet is the only one that writes it and
   resumes what it holds when the daemon starts. `shikisha stop --forget`
-  deletes it when no daemon runs.
+  deletes it, and the flows file, when no daemon runs.
 - `shikisha_history`: the log of a session on disk, one file per session in
   a directory beside the socket, so that a resumed session shows what it
   wrote before the daemon restarted. The session writes its own a second
@@ -77,7 +77,11 @@ console is a client that attaches over a unix socket and can detach.
   agent wrote trusting nothing, `events.jsonl`, and `.shikisha/` in the
   repository's exclude file, found without running `git`.
 - `shikisha_flows`: registry of flows (id to pid); `shikisha_flow_sup`
-  supervises them. Flows are not saved: they end with the daemon.
+  supervises them. The only writer of the flows file: a flow sends its own
+  entry, and the registry resumes what the file holds when the daemon
+  starts.
+- `shikisha_flow_store`: the saved flows file beside the socket
+  (`<socket>.flows`). Encodes, decodes and validates entries.
 - `shikisha_cli`: pure. The commands for scripts: turns the arguments into a
   command, the command into one request, and the reply into what is printed.
 - `shikisha`: public API and the escript entry point: `shikisha` attaches and
@@ -210,6 +214,16 @@ console is a client that attaches over a unix socket and can detach.
   files the flow has read itself, and is read again with
   `shikisha_flow_file:read/1`. A name from a peer is never joined to a path
   before that check. Keep the file checks of `flow_accept` passing.
+- The flows file holds a flow's state, ids, paths, names, counters and the
+  prompt of the step at work, never a file's text. `shikisha_flow_store`
+  trusts nothing in it: names from closed sets, agents through
+  `shikisha_driver:agent/1`, absolute paths, a step's file inside the flow's
+  directory with a flow's file name, numbers in range, at most 64 entries in
+  a regular file of at most 1 MB. A file it cannot read is moved to `.bad`.
+  `shikisha_flows` takes an entry only from the process of that flow, and
+  `resume` is never among the options a peer can give. Keep the
+  `shikisha_flow_store_tests`, `flow_restart` and `flow_resume_step`
+  passing.
 - The request view is of one request, named by its id in the mode. It closes
   when that request is no longer the oldest of the selected session, and a
   key pressed before it closed answers nothing. Keep

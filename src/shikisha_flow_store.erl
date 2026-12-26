@@ -1,0 +1,255 @@
+-module(shikisha_flow_store).
+
+-include_lib("kernel/include/file.hrl").
+
+-export([beside/1, load/1, save/2, encode/1, decode/1]).
+
+-type role() :: sparring | author | reviewer.
+-type step() :: #{
+    role := role(),
+    session := shikisha_session:id(),
+    turns := non_neg_integer(),
+    file := binary(),
+    nudged := boolean(),
+    prompt := binary()
+}.
+-type entry() :: #{
+    id := pos_integer(),
+    kind := shikisha_flow:kind(),
+    state := briefing | authoring | reviewing | at_gate | shipping,
+    cwd := binary(),
+    dir := binary(),
+    task := binary(),
+    round := pos_integer(),
+    rounds := pos_integer(),
+    reason := atom(),
+    agents := #{author := shikisha_driver:agent(), reviewer := shikisha_driver:agent()},
+    sessions := #{author => shikisha_session:id(), reviewer => shikisha_session:id()},
+    from := shikisha_session:id() | none,
+    step := step() | none,
+    base := binary() | none,
+    branch := binary() | none,
+    pr := binary() | none,
+    files := [binary()],
+    started := integer(),
+    spent := #{shikisha_session:id() => {non_neg_integer(), number()}}
+}.
+
+-export_type([entry/0, step/0]).
+
+-define(VERSION, 1).
+-define(FILE_MAX, (1 bsl 20)).
+-define(ENTRIES_MAX, 64).
+-define(COUNT_MAX, 16#7FFFFFFF).
+-define(ROUNDS_MAX, 100).
+-define(TEXT_BYTES, 65536).
+-define(URL_BYTES, 2048).
+-define(STATES, [briefing, authoring, reviewing, at_gate, shipping]).
+%% What a flow at its gate or done may give as its reason.
+-define(REASONS, [
+    none,
+    accepted,
+    round_limit,
+    no_verdict,
+    missing,
+    too_big,
+    not_regular,
+    not_text,
+    approved,
+    rejected,
+    shipped
+]).
+-define(ROLES, [sparring, author, reviewer]).
+-define(FILE_NAME, ~B"^[a-z]{2,8}(-[0-9]{1,6})?\.md\z").
+-define(BASE, ~B"^[0-9a-f]{7,64}\z").
+-define(BRANCH, ~B"^flow/[0-9]{8}-[0-9]{6}-[0-9]{1,10}\z").
+
+%% Flows are saved beside the socket, as sessions are, and never in the
+%% repository, where an agent writes.
+-spec beside(file:filename_all()) -> binary().
+beside(Socket) ->
+    case unicode:characters_to_binary(Socket) of
+        Path when is_binary(Path) -> <<Path/binary, ".flows">>
+    end.
+
+%% No file is no flows. A file that is there and is not what `save/2` wrote
+%% is an error, so that nothing writes an empty one over it.
+-spec load(file:filename_all()) -> {ok, [entry()]} | {error, term()}.
+load(File) ->
+    case file:read_link_info(File) of
+        {error, enoent} ->
+            {ok, []};
+        {ok, #file_info{type = regular, size = Size}} when Size =< ?FILE_MAX ->
+            case file:read_file(File) of
+                {ok, Bytes} -> parsed(Bytes);
+                {error, Reason} -> {error, Reason}
+            end;
+        {ok, _} ->
+            {error, not_a_flows_file};
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+-spec save(file:filename_all(), [entry()]) -> ok | {error, term()}.
+save(File, Entries) ->
+    shikisha_store:replace(File, encode(Entries)).
+
+-spec encode([entry()]) -> iodata().
+encode(Entries) ->
+    Sorted = lists:sort(fun(#{id := One}, #{id := Other}) -> One =< Other end, Entries),
+    [json:encode(#{version => ?VERSION, flows => [json(Entry) || Entry <- Sorted]}), $\n].
+
+%% Never fails: what is not a flow is left out.
+-spec decode(binary()) -> [entry()].
+decode(Bytes) ->
+    case parsed(Bytes) of
+        {ok, Entries} -> Entries;
+        {error, not_a_flows_file} -> []
+    end.
+
+parsed(Bytes) ->
+    try
+        #{~"version" := ?VERSION, ~"flows" := Flows} = json:decode(Bytes),
+        true = is_list(Flows),
+        {ok, unique([Entry || Json <- Flows, {ok, Entry} <- [entry(Json)]], #{})}
+    catch
+        error:_ -> {error, not_a_flows_file}
+    end.
+
+json(#{step := Step, spent := Spent, reason := Reason} = Entry) ->
+    Plain = maps:map(
+        fun(_Key, Value) -> nullable(Value) end, maps:without([step, spent, reason], Entry)
+    ),
+    Plain#{
+        reason => Reason,
+        step => step_json(Step),
+        spent => [
+            #{session => Session, turns => Turns, cost => Cost}
+         || Session := {Turns, Cost} <- maps:iterator(Spent, ordered)
+        ]
+    }.
+
+step_json(none) -> null;
+step_json(Step) -> Step.
+
+nullable(none) -> null;
+nullable(Value) -> Value.
+
+%% Every field is matched as it is read: names from closed sets, numbers in
+%% a real range, paths inside the flow's directory, text that is text.
+entry(#{~"id" := Id} = Json) when is_integer(Id), Id > 0, Id =< ?COUNT_MAX ->
+    try
+        Dir = path(maps:get(~"dir", Json)),
+        {ok, Author} = shikisha_driver:agent(maps:get(~"author", maps:get(~"agents", Json))),
+        {ok, Reviewer} = shikisha_driver:agent(maps:get(~"reviewer", maps:get(~"agents", Json))),
+        {ok, #{
+            id => Id,
+            kind => named(maps:get(~"kind", Json), [plan, build]),
+            state => named(maps:get(~"state", Json), ?STATES),
+            cwd => path(maps:get(~"cwd", Json)),
+            dir => Dir,
+            task => text(maps:get(~"task", Json)),
+            round => bounded(maps:get(~"round", Json)),
+            rounds => bounded(maps:get(~"rounds", Json)),
+            reason => named(maps:get(~"reason", Json), ?REASONS),
+            agents => #{author => Author, reviewer => Reviewer},
+            sessions => sessions(maps:get(~"sessions", Json)),
+            from => session_or_none(maps:get(~"from", Json)),
+            step => step(maps:get(~"step", Json), Dir),
+            base => matched(maps:get(~"base", Json), ?BASE),
+            branch => matched(maps:get(~"branch", Json), ?BRANCH),
+            pr => url(maps:get(~"pr", Json)),
+            files => [name(Name) || Name <- list(maps:get(~"files", Json))],
+            started => started(maps:get(~"started", Json)),
+            spent => spent(maps:get(~"spent", Json))
+        }}
+    catch
+        error:_ -> error
+    end;
+entry(_Json) ->
+    error.
+
+named(Name, Allowed) when is_binary(Name) ->
+    [Atom] = [Atom || Atom <- Allowed, atom_to_binary(Atom) =:= Name],
+    Atom.
+
+path(Path) when is_binary(Path), byte_size(Path) =< 4096 ->
+    absolute = filename:pathtype(Path),
+    true = shikisha_proto:valid(Path),
+    Path.
+
+text(Text) when is_binary(Text), byte_size(Text) =< ?TEXT_BYTES ->
+    true = shikisha_proto:valid(Text),
+    Text.
+
+bounded(Count) when is_integer(Count), Count > 0, Count =< ?ROUNDS_MAX -> Count.
+
+session(Id) when is_integer(Id), Id > 0, Id =< ?COUNT_MAX -> Id.
+
+session_or_none(null) -> none;
+session_or_none(Id) -> session(Id).
+
+sessions(Json) when is_map(Json) ->
+    #{
+        Role => session(Id)
+     || Role := Id <- #{
+            author => maps:get(~"author", Json, none), reviewer => maps:get(~"reviewer", Json, none)
+        },
+        Id =/= none
+    }.
+
+%% The file of a step is in the flow's directory and is named as a flow
+%% names its files.
+step(null, _Dir) ->
+    none;
+step(#{} = Json, Dir) ->
+    File = path(maps:get(~"file", Json)),
+    true = filename:dirname(File) =:= Dir,
+    _ = name(filename:basename(File)),
+    Nudged = maps:get(~"nudged", Json),
+    true = is_boolean(Nudged),
+    #{
+        role => named(maps:get(~"role", Json), ?ROLES),
+        session => session(maps:get(~"session", Json)),
+        turns => count(maps:get(~"turns", Json)),
+        file => File,
+        nudged => Nudged,
+        prompt => text(maps:get(~"prompt", Json))
+    }.
+
+name(Name) when is_binary(Name) ->
+    match = re:run(Name, ?FILE_NAME, [{capture, none}]),
+    Name.
+
+matched(null, _Pattern) ->
+    none;
+matched(Text, Pattern) when is_binary(Text) ->
+    match = re:run(Text, Pattern, [{capture, none}]),
+    Text.
+
+url(null) ->
+    none;
+url(Url) when is_binary(Url), byte_size(Url) =< ?URL_BYTES ->
+    true = shikisha_proto:valid(Url),
+    Url.
+
+list(List) when is_list(List), length(List) =< 1000 -> List.
+
+started(Seconds) when is_integer(Seconds), Seconds >= 0, Seconds =< 1 bsl 40 -> Seconds.
+
+count(Count) when is_integer(Count), Count >= 0, Count =< ?COUNT_MAX -> Count.
+
+spent(List) ->
+    #{
+        session(Session) => {count(Turns), shikisha_store:amount(Cost)}
+     || #{~"session" := Session, ~"turns" := Turns, ~"cost" := Cost} <- list(List)
+    }.
+
+unique(_Entries, Seen) when map_size(Seen) >= ?ENTRIES_MAX ->
+    [];
+unique([#{id := Id} = Entry | Entries], Seen) when not is_map_key(Id, Seen) ->
+    [Entry | unique(Entries, Seen#{Id => true})];
+unique([_Again | Entries], Seen) ->
+    unique(Entries, Seen);
+unique([], _Seen) ->
+    [].

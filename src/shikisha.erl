@@ -317,6 +317,7 @@ absent(forget, Socket) ->
     case shikisha_server:guarded(Dir) of
         ok ->
             ok = shikisha_history:forget(Socket),
+            _ = file:delete(shikisha_flow_store:beside(Socket)),
             forgotten(File);
         {error, enoent} ->
             "shikisha: no daemon is running\n";

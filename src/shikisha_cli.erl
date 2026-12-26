@@ -367,7 +367,7 @@ listed(#{id := Id, state := State, turns := Turns, cost := Cost} = Info) when
 
 %% id, state, round, reason, directory, author and its session, reviewer
 %% and its session, the flow's directory, its kind, the branch and the pull
-%% request of a build.
+%% request of a build, then the turns, cost and seconds the flow has taken.
 flowed(#{id := Id, state := State, round := Round, sessions := Sessions} = Info) when
     is_integer(Id), is_atom(State), is_integer(Round), is_map(Sessions)
 ->
@@ -382,9 +382,20 @@ flowed(#{id := Id, state := State, round := Round, sessions := Sessions} = Info)
         field(maps:get(dir, Info, <<>>)),
         kind(maps:get(kind, Info, plan)),
         field(maps:get(branch, Info, none)),
-        field(maps:get(pr, Info, none))
+        field(maps:get(pr, Info, none)),
+        count(maps:get(turns, Info, 0)),
+        money(maps:get(cost, Info, 0)),
+        count(maps:get(seconds, Info, 0))
     ],
     [tabbed(Fields), $\n].
+
+count(Count) when is_integer(Count), Count >= 0 -> integer_to_binary(Count);
+count(_Count) -> ~"-".
+
+money(Cost) when is_number(Cost), Cost >= 0, Cost < ?COST_MAX ->
+    float_to_binary(float(Cost), [{decimals, 2}]);
+money(_Cost) ->
+    ~"-".
 
 kind(build) -> ~"build";
 kind(_Kind) -> ~"plan".
