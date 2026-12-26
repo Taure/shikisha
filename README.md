@@ -204,9 +204,14 @@ shikisha fetches, makes a git worktree beside the repository on a branch
 the plan there, commits and runs the checks. The reviewer reads the report
 and the diff, which shikisha writes for it, so it runs nothing. Approve at
 the gate and the author pushes the branch and opens the pull request; its
-URL is the last field of `shikisha flows`. The worktree stays for you to
-remove. `flow build DIR TEXT` builds from a text instead of a plan. The
-design, and what is still to come, is in [docs/flows.md](docs/flows.md).
+URL is the eleventh field of `shikisha flows`. The worktree stays for you
+to remove. `flow build DIR TEXT` builds from a text instead of a plan.
+
+Flows are saved beside the socket and go on after a daemon restart: one at
+its gate waits there again, and a step at work is asked again once its
+session is back. `shikisha flows` ends with the turns, cost and seconds
+each flow has taken. The design, and what is still to come, is in
+[docs/flows.md](docs/flows.md).
 
 ## Other agents
 

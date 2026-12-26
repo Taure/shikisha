@@ -237,7 +237,7 @@ keepers(Modules) ->
     Session = sessions(Modules),
     [
         {Pid, Module, How}
-     || Module <- [shikisha_fleet, shikisha_server],
+     || Module <- [shikisha_fleet, shikisha_flows, shikisha_server],
         How <- how(
             lists:member(Module, Modules), Session andalso Module =:= shikisha_fleet, Module
         ),

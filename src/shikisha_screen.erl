@@ -474,7 +474,19 @@ gate(#{id := Id} = Info) ->
             Number when is_integer(Number) -> Number;
             _ -> 1
         end,
-    format("flow ~b at its gate: ~ts, ~ts, round ~b", [Id, Kind, Reason, Round]).
+    format("flow ~b at its gate: ~ts, ~ts, round ~b~ts", [Id, Kind, Reason, Round, spent(Info)]).
+
+%% What the flow has taken so far, when the daemon says.
+spent(#{turns := Turns, cost := Cost, seconds := Seconds}) when
+    is_integer(Turns), Turns >= 0, is_number(Cost), Cost >= 0, is_integer(Seconds), Seconds >= 0
+->
+    format(", ~b turns, $~.2f, ~ts", [Turns, float(Cost), took(Seconds)]);
+spent(_Info) ->
+    <<>>.
+
+took(Seconds) when Seconds < 60 -> format("~bs", [Seconds]);
+took(Seconds) when Seconds < 3600 -> format("~bm", [Seconds div 60]);
+took(Seconds) -> format("~bh~2..0bm", [Seconds div 3600, Seconds rem 3600 div 60]).
 
 %% How many things wait on the operator.
 -spec waiting(ui()) -> non_neg_integer().

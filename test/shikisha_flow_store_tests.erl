@@ -1,0 +1,142 @@
+-module(shikisha_flow_store_tests).
+
+-include_lib("eunit/include/eunit.hrl").
+-include_lib("kernel/include/file.hrl").
+
+round_trip_test() ->
+    Entries = [entry(2), (entry(1))#{step := none, from := 5, base := none, branch := none}],
+    Decoded = shikisha_flow_store:decode(iolist_to_binary(shikisha_flow_store:encode(Entries))),
+    ?assertEqual(lists:sort(Entries), lists:sort(Decoded)).
+
+%% An entry with one field that is not what a flow saves is no flow; the
+%% others in the file still are.
+refused_test_() ->
+    Bad = [
+        {kind, ~"deploy"},
+        {state, ~"done"},
+        {reason, ~"rm -rf"},
+        {cwd, ~"relative/dir"},
+        {task, binary:copy(~"a", 65537)},
+        {round, 0},
+        {rounds, 1000},
+        {agents, #{~"author" => ~"gpt", ~"reviewer" => ~"vibe"}},
+        {sessions, #{~"author" => -1}},
+        {base, ~"--upload-pack=x"},
+        {branch, ~"main"},
+        {files, [~"../events.jsonl"]},
+        {started, -1},
+        {spent, [#{~"session" => 3, ~"turns" => -2, ~"cost" => 0}]},
+        {step, (step())#{~"file" => ~"/elsewhere/review-1.md"}},
+        {step, (step())#{~"file" => ~"/w/.shikisha/flows/x/events.jsonl"}},
+        {step, (step())#{~"role" => ~"operator"}},
+        {step, (step())#{~"nudged" => ~"yes"}}
+    ],
+    [
+        ?_assertEqual(
+            [1],
+            [
+                Id
+             || #{id := Id} <- shikisha_flow_store:decode(file([good(1), (good(2))#{Key => Value}]))
+            ]
+        )
+     || {Key, Value} <- [{atom_to_binary(K), V} || {K, V} <- Bad]
+    ].
+
+file_test_() ->
+    [
+        ?_assertEqual([], shikisha_flow_store:decode(~"not json")),
+        ?_assertEqual([], shikisha_flow_store:decode(~"{\"version\":2,\"flows\":[]}")),
+        ?_assertEqual(
+            [1], [Id || #{id := Id} <- shikisha_flow_store:decode(file([good(1), good(1)]))]
+        ),
+        ?_assertEqual(
+            64, length(shikisha_flow_store:decode(file([good(Id) || Id <- lists:seq(1, 70)])))
+        )
+    ].
+
+load_test_() ->
+    {setup, fun tmp/0, fun rm/1, fun(Dir) ->
+        Saved = filename:join(Dir, "s.flows"),
+        ok = shikisha_flow_store:save(Saved, [entry(1)]),
+        Link = filename:join(Dir, "link.flows"),
+        ok = file:make_symlink(Saved, Link),
+        Big = filename:join(Dir, "big.flows"),
+        ok = file:write_file(Big, binary:copy(~" ", 1048577)),
+        {ok, #file_info{mode = Mode}} = file:read_file_info(Saved),
+        true = is_integer(Mode),
+        [
+            ?_assertEqual({ok, [entry(1)]}, shikisha_flow_store:load(Saved)),
+            ?_assertEqual(8#600, Mode band 8#777),
+            ?_assertEqual({ok, []}, shikisha_flow_store:load(filename:join(Dir, "none"))),
+            ?_assertEqual({error, not_a_flows_file}, shikisha_flow_store:load(Link)),
+            ?_assertEqual({error, not_a_flows_file}, shikisha_flow_store:load(Big)),
+            ?_assertEqual(~"/s/sock.flows", shikisha_flow_store:beside("/s/sock"))
+        ]
+    end}.
+
+%% A flow that ended is not saved, and one making its worktree not yet.
+saved_test_() ->
+    Data = maps:without([state], entry(1)),
+    [
+        ?_assertEqual(gone, shikisha_flow:saved(done, Data)),
+        ?_assertEqual(gone, shikisha_flow:saved(failed, Data)),
+        ?_assertEqual(gone, shikisha_flow:saved(rejected, Data)),
+        ?_assertEqual(none, shikisha_flow:saved(preparing, Data)),
+        ?_assertEqual(entry(1), shikisha_flow:saved(reviewing, Data#{kept => none, ended => none}))
+    ].
+
+entry(Id) ->
+    #{
+        id => Id,
+        kind => build,
+        state => reviewing,
+        cwd => ~"/w",
+        dir => ~"/w/.shikisha/flows/x",
+        task => ~"add x",
+        round => 2,
+        rounds => 3,
+        reason => none,
+        agents => #{author => opencode, reviewer => vibe},
+        sessions => #{author => 3, reviewer => 4},
+        from => none,
+        step => #{
+            role => reviewer,
+            session => 4,
+            turns => 1,
+            file => ~"/w/.shikisha/flows/x/review-2.md",
+            nudged => false,
+            prompt => ~"review\n\nWrite to: /w/.shikisha/flows/x/review-2.md"
+        },
+        base => ~"0123abcd",
+        branch => ~"flow/20261226-120000-1",
+        pr => none,
+        files => [~"plan.md", ~"report-1.md", ~"diff-1.md", ~"review-1.md", ~"report-2.md"],
+        started => 1798000000,
+        spent => #{3 => {2, 0.5}, 4 => {1, 0}}
+    }.
+
+%% An entry as the file holds it.
+good(Id) ->
+    json:decode(iolist_to_binary(json:encode(json_entry(entry(Id))))).
+
+json_entry(Entry) ->
+    #{~"flows" := [Json]} = json:decode(iolist_to_binary(shikisha_flow_store:encode([Entry]))),
+    Json.
+
+step() ->
+    #{~"step" := Step} = good(1),
+    Step.
+
+file(Entries) ->
+    iolist_to_binary(json:encode(#{~"version" => 1, ~"flows" => Entries})).
+
+tmp() ->
+    Dir = filename:join(
+        filename:basedir(user_cache, "shikisha-tests"),
+        integer_to_list(erlang:unique_integer([positive]))
+    ),
+    ok = filelib:ensure_path(Dir),
+    Dir.
+
+rm(Dir) ->
+    file:del_dir_r(Dir).

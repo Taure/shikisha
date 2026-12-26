@@ -1,7 +1,9 @@
 -module(shikisha_flows).
 -behaviour(gen_server).
 
--export([start_link/0, start/1, pid/1, list/0, list/1]).
+-include_lib("kernel/include/logger.hrl").
+
+-export([start_link/0, start/1, pid/1, list/0, list/1, keep/1, forget/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, code_change/3]).
 
 -spec start_link() -> gen_server:start_ret().
@@ -70,8 +72,78 @@ infos([Pid | Pids], Ms) ->
         Info -> [Info | infos(Pids, Ms)]
     end.
 
+%% Called by a flow when what is saved about it changed.
+-spec keep(shikisha_flow_store:entry()) -> ok.
+keep(Entry) ->
+    gen_server:cast(?MODULE, {keep, self(), Entry}).
+
+%% Called by a flow that ended: there is nothing to go on with.
+-spec forget(shikisha_flow:id()) -> ok.
+forget(Id) ->
+    gen_server:cast(?MODULE, {forget, self(), Id}).
+
+%% Flows that run already, after a restart of this process, are taken over.
+%% The flows the last daemon saved go on where they were; one that cannot
+%% start is dropped. A file this build cannot read is moved aside.
 init([]) ->
-    {ok, #{next => 1, flows => #{}}}.
+    File = file(),
+    Running =
+        #{
+            Id => Pid
+         || Pid <- shikisha_flow_sup:pids(),
+            #{id := Id} <- [shikisha_flow:info(Pid, 1000)],
+            is_integer(Id)
+        },
+    _ = [monitor(process, Pid) || _ := Pid <- Running],
+    Entries = loaded(File),
+    Saved = #{Id => Entry || #{id := Id} = Entry <- Entries},
+    Ids = maps:keys(Running) ++ maps:keys(Saved),
+    Next =
+        case lists:max([0 | Ids]) of
+            Highest when is_integer(Highest) -> Highest + 1
+        end,
+    State = #{next => Next, flows => Running, file => File, saved => #{}},
+    Kept = maps:with(maps:keys(Running), Saved),
+    Resumed = resume([Entry || Id := Entry <- Saved, not is_map_key(Id, Running)], State#{
+        saved := Kept
+    }),
+    {ok, persist(Resumed)}.
+
+resume([#{id := Id} = Entry | Entries], #{flows := Flows, saved := Saved} = State) ->
+    case shikisha_flow_sup:start(Id, #{resume => Entry}) of
+        {ok, Pid} when is_pid(Pid) ->
+            _ = monitor(process, Pid),
+            resume(Entries, State#{flows := Flows#{Id => Pid}, saved := Saved#{Id => Entry}});
+        Other ->
+            ?LOG_WARNING(#{msg => flow_not_resumed, flow => Id, reason => reason(Other)}),
+            resume(Entries, State)
+    end;
+resume([], State) ->
+    State.
+
+reason({error, {shutdown, Reason}}) when is_atom(Reason) -> Reason;
+reason(Reason) when is_atom(Reason) -> Reason;
+reason(_Other) -> unknown.
+
+loaded(undefined) ->
+    [];
+loaded(File) ->
+    case shikisha_flow_store:load(File) of
+        {ok, Entries} ->
+            Entries;
+        {error, Reason} ->
+            Moved = file:rename(File, <<File/binary, ".bad">>),
+            ?LOG_WARNING(#{msg => flows_file_unreadable, reason => reason(Reason), moved => Moved}),
+            []
+    end.
+
+%% Only a daemon saves its flows.
+file() ->
+    case application:get_env(shikisha, socket) of
+        {ok, Socket} when is_binary(Socket) -> shikisha_flow_store:beside(Socket);
+        {ok, [_ | _] = Socket} -> shikisha_flow_store:beside([C || C <- Socket, is_integer(C)]);
+        _ -> undefined
+    end.
 
 handle_call({start, Opts}, _From, #{next := Id, flows := Flows} = State) when is_map(Opts) ->
     Given = maps:with([kind, cwd, task, spec, from, author, reviewer], Opts),
@@ -91,13 +163,37 @@ handle_call(pids, _From, #{flows := Flows} = State) ->
 handle_call(_Request, _From, State) ->
     {reply, {error, unsupported}, State}.
 
+%% Only the process that is the flow may change what is saved about it.
+handle_cast({keep, Pid, #{id := Id} = Entry}, #{flows := Flows, saved := Saved} = State) ->
+    case Flows of
+        #{Id := Pid} -> {noreply, persist(State#{saved := Saved#{Id => Entry}})};
+        #{} -> {noreply, State}
+    end;
+handle_cast({forget, Pid, Id}, #{flows := Flows, saved := Saved} = State) ->
+    case Flows of
+        #{Id := Pid} -> {noreply, persist(State#{saved := maps:remove(Id, Saved)})};
+        #{} -> {noreply, State}
+    end;
 handle_cast(_Request, State) ->
     {noreply, State}.
 
+%% A flow that stopped without ending, as with the daemon, stays saved.
 handle_info({'DOWN', _Ref, process, Pid, _Reason}, #{flows := Flows} = State) ->
     {noreply, State#{flows := #{Id => Other || Id := Other <- Flows, Other =/= Pid}}};
 handle_info(_Info, State) ->
     {noreply, State}.
 
+%% A registry from before flows were saved saves from now on.
 code_change(_Old, State, _Extra) ->
-    {ok, State}.
+    {ok, maps:merge(#{file => file(), saved => #{}}, State)}.
+
+persist(#{file := undefined} = State) ->
+    State;
+persist(#{file := File, saved := Saved} = State) ->
+    case shikisha_flow_store:save(File, maps:values(Saved)) of
+        ok ->
+            State;
+        {error, Reason} ->
+            ?LOG_WARNING(#{msg => flows_not_saved, reason => reason(Reason)}),
+            State
+    end.

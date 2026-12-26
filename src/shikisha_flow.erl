@@ -6,6 +6,7 @@
 -export([start_link/2, info/1, info/2, decide/2, fetch/2]).
 -export([roles/1, verdict/1, mode/1, prompt/1]).
 -export([init/1, callback_mode/0, handle_event/4, code_change/4]).
+-export([saved/2]).
 
 -type id() :: pos_integer().
 -type state() ::
@@ -14,6 +15,7 @@
 -type role() :: author | reviewer.
 -type decision() :: approve | {reject, binary()} | {back, binary()}.
 -type opts() :: #{
+    resume => shikisha_flow_store:entry(),
     kind => term(),
     spec => binary(),
     cwd => binary(),
@@ -25,6 +27,9 @@
 -type info() :: #{
     id := id(),
     kind := kind(),
+    turns := non_neg_integer(),
+    cost := number(),
+    seconds := non_neg_integer(),
     state := state(),
     round := pos_integer(),
     reason := term(),
@@ -281,6 +286,20 @@ written(File) ->
 callback_mode() ->
     handle_event_function.
 
+%% A flow the last daemon saved goes on in the state it was saved in. A step
+%% that was at work is looked at once its session is back.
+init({Id, #{resume := #{id := Id, state := State} = Entry}}) ->
+    ok = pg:join(shikisha, watchers, self()),
+    Data = maps:merge(
+        #{spec => none, ended => none, kept => Entry}, maps:without([state], Entry)
+    ),
+    ?LOG_INFO(#{msg => flow_resumed, flow => Id, state => State}),
+    Actions =
+        case ?WORKING(State) of
+            true -> [{next_event, internal, resumed} | poll()];
+            false -> []
+        end,
+    {ok, State, Data, Actions};
 init({Id, Opts}) ->
     Kind = kind(Opts),
     maybe
@@ -304,12 +323,20 @@ init({Id, Opts}) ->
             base => none,
             branch => none,
             pr => none,
-            files => []
+            files => [],
+            started => erlang:system_time(second),
+            ended => none,
+            spent => #{},
+            kept => none
         },
-        started(Kind, Data)
+        initial(started(Kind, Data))
     else
         {error, Reason} -> {stop, {shutdown, Reason}}
     end.
+
+initial({ok, State, Data}) -> {ok, State, kept(State, Data)};
+initial({ok, State, Data, Actions}) -> {ok, State, kept(State, Data), Actions};
+initial(Stop) -> Stop.
 
 kind(#{kind := build}) -> build;
 kind(#{}) -> plan.
@@ -422,29 +449,107 @@ rounds() ->
 poll() ->
     [{{timeout, poll}, ?POLL_MS, poll}].
 
-handle_event({call, From}, info, State, Data) ->
+%% Every event that changes what the flow is has it saved, through the
+%% registry, before the next one.
+handle_event(Type, Content, State, Data) ->
+    persisted(State, handle(Type, Content, State, Data)).
+
+persisted(_State, {next_state, Next, Data}) ->
+    {next_state, Next, kept(Next, Data)};
+persisted(_State, {next_state, Next, Data, Actions}) ->
+    {next_state, Next, kept(Next, Data), Actions};
+persisted(State, {keep_state, Data}) ->
+    {keep_state, kept(State, Data)};
+persisted(_State, Result) ->
+    Result.
+
+kept(State, #{kept := Kept, id := Id} = Data) ->
+    case saved(State, Data) of
+        Kept ->
+            Data;
+        none ->
+            Data;
+        gone ->
+            ok = shikisha_flows:forget(Id),
+            Data#{kept := gone};
+        Entry ->
+            ok = shikisha_flows:keep(Entry),
+            Data#{kept := Entry}
+    end.
+
+%% What is saved of a flow: what it needs to go on after a restart. A flow
+%% that ended is not saved, and one making its worktree not yet.
+-spec saved(state(), map()) -> shikisha_flow_store:entry() | none | gone.
+saved(State, _Data) when State =:= done; State =:= rejected; State =:= failed ->
+    gone;
+saved(preparing, _Data) ->
+    none;
+saved(State, Data) ->
+    Keys = [
+        id,
+        kind,
+        cwd,
+        dir,
+        task,
+        round,
+        rounds,
+        reason,
+        agents,
+        sessions,
+        from,
+        step,
+        base,
+        branch,
+        pr,
+        files,
+        started,
+        spent
+    ],
+    (maps:with(Keys, Data))#{state => State}.
+
+handle(Type, resumed, State, #{step := #{session := Session, turns := Turns} = Step} = Data) when
+    Type =:= internal orelse Type =:= {timeout, resumed}, ?WORKING(State)
+->
+    case shikisha:info(Session) of
+        #{state := idle, turns := Now} = Info when Now > Turns ->
+            finished(State, spend(Session, Info, Data));
+        #{state := idle} ->
+            case give(maps:get(prompt, Step), Data) of
+                {ok, Given} -> {keep_state, Given};
+                {error, Reason} -> failed(Reason, Data)
+            end;
+        #{state := exited} ->
+            failed(session_exited, Data);
+        #{} ->
+            {keep_state_and_data, [{{timeout, resumed}, ?POLL_MS, resumed}]};
+        {error, _} ->
+            failed(session_gone, Data)
+    end;
+handle(Type, resumed, _State, _Data) when Type =:= internal; Type =:= {timeout, resumed} ->
+    keep_state_and_data;
+handle({call, From}, info, State, Data) ->
     {keep_state_and_data, [{reply, From, described(State, Data)}]};
-handle_event({call, From}, {file, Name}, _State, #{files := Files, dir := Dir}) ->
+handle({call, From}, {file, Name}, _State, #{files := Files, dir := Dir}) ->
     Reply =
         case is_binary(Name) andalso lists:member(Name, Files) of
             true -> shikisha_flow_file:read(shikisha_flow_file:path(Dir, Name));
             false -> {error, no_file}
         end,
     {keep_state_and_data, [{reply, From, Reply}]};
-handle_event({call, From}, {decide, Decision}, at_gate, Data) ->
+handle({call, From}, {decide, Decision}, at_gate, Data) ->
     decided(Decision, From, Data);
-handle_event({call, From}, {decide, _}, State, _Data) when
+handle({call, From}, {decide, _}, State, _Data) when
     State =:= done; State =:= rejected; State =:= failed
 ->
     {keep_state_and_data, [{reply, From, {error, ended}}]};
-handle_event({call, From}, {decide, _}, _State, _Data) ->
+handle({call, From}, {decide, _}, _State, _Data) ->
     {keep_state_and_data, [{reply, From, {error, not_at_gate}}]};
-handle_event(
+handle(
     info, {shikisha, Session, changed}, State, #{step := #{session := Session}} = Data
 ) when ?WORKING(State) ->
     settled(Session),
     checked(State, Data);
-handle_event(info, {shikisha, Session, gone}, State, #{sessions := Sessions} = Data) when
+handle(info, {shikisha, Session, gone}, State, #{sessions := Sessions} = Data) when
     ?WORKING(State); State =:= at_gate
 ->
     Step =
@@ -456,33 +561,42 @@ handle_event(info, {shikisha, Session, gone}, State, #{sessions := Sessions} = D
         true -> failed(session_gone, Data);
         false -> keep_state_and_data
     end;
-handle_event(info, {worktree, {ok, #{} = Tree}}, preparing, Data) ->
+handle(info, {worktree, {ok, #{} = Tree}}, preparing, Data) ->
     prepared(Tree, Data);
-handle_event(info, {worktree, {error, Reason}}, preparing, Data) ->
+handle(info, {worktree, {error, Reason}}, preparing, Data) ->
     failed(Reason, Data);
-handle_event(info, {'DOWN', _Ref, process, _Pid, Reason}, preparing, Data) when
+handle(info, {'DOWN', _Ref, process, _Pid, Reason}, preparing, Data) when
     Reason =/= normal
 ->
     failed(no_worktree, Data);
-handle_event(internal, close, _State, Data) ->
+handle(internal, close, _State, Data) ->
     Closed = close(Data),
     notify(Closed),
     {keep_state, Closed};
-handle_event(info, _Other, _State, _Data) ->
+handle(info, _Other, _State, _Data) ->
     keep_state_and_data;
-handle_event({timeout, poll}, poll, State, Data) when ?WORKING(State) ->
+handle({timeout, poll}, poll, State, Data) when ?WORKING(State) ->
     case checked(State, Data) of
         keep_state_and_data -> {keep_state_and_data, poll()};
         {next_state, Next, NewData} -> {next_state, Next, NewData, poll()};
         {next_state, Next, NewData, Actions} -> {next_state, Next, NewData, Actions ++ poll()}
     end;
-handle_event({timeout, poll}, poll, _State, _Data) ->
+handle({timeout, poll}, poll, _State, _Data) ->
     keep_state_and_data.
 
 %% A flow of a build without the build's keys is a plan flow.
 code_change(_Old, State, Data, _Extra) ->
     Defaults = #{
-        kind => plan, spec => none, base => none, branch => none, pr => none, files => []
+        kind => plan,
+        spec => none,
+        base => none,
+        branch => none,
+        pr => none,
+        files => [],
+        started => erlang:system_time(second),
+        ended => none,
+        spent => #{},
+        kept => none
     },
     {ok, State, maps:merge(Defaults, Data)}.
 
@@ -498,11 +612,25 @@ settled(Session) ->
 %% the step was given to it.
 checked(State, #{step := #{session := Session, turns := Turns}} = Data) ->
     case shikisha:info(Session) of
-        #{state := idle, turns := Now} when Now > Turns -> finished(State, Data);
-        #{state := exited} -> failed(session_exited, Data);
-        #{} -> keep_state_and_data;
-        {error, _} -> failed(session_gone, Data)
+        #{state := idle, turns := Now} = Info when Now > Turns ->
+            finished(State, spend(Session, Info, Data));
+        #{state := exited} ->
+            failed(session_exited, Data);
+        #{} ->
+            keep_state_and_data;
+        {error, _} ->
+            failed(session_gone, Data)
     end.
+
+%% What a session of the flow spent, as it last said. The operator's own
+%% session is not counted.
+spend(Session, #{turns := Turns, cost := Cost}, #{sessions := Sessions, spent := Spent} = Data) ->
+    case lists:member(Session, maps:values(Sessions)) of
+        true -> Data#{spent := Spent#{Session => {Turns, Cost}}};
+        false -> Data
+    end;
+spend(_Session, _Info, Data) ->
+    Data.
 
 finished(briefing, #{step := #{file := Spec}} = Data) ->
     case read(Spec, Data) of
@@ -548,7 +676,7 @@ finished(shipping, #{step := #{file := Pr}} = Data) ->
         {ok, Bin, Read} ->
             Url = first_line(Bin),
             _ = event(Read, #{event => shipped, pr => Url}),
-            Shipped = Read#{reason := shipped, pr := Url},
+            Shipped = Read#{reason := shipped, pr := Url, ended := erlang:system_time(second)},
             {next_state, done, Shipped, [{next_event, internal, close}]};
         {error, Reason} ->
             again(shipping, Reason, Pr, Data)
@@ -646,7 +774,7 @@ replied(From, {next_state, State, Moved, Actions}) ->
 %% can take seconds. The close is the next event, before any other.
 ended(State, Decision, Extra, From, Data) ->
     _ = event(Data, Extra#{event => decision, decision => Decision}),
-    {next_state, State, Data#{reason := Decision}, [
+    {next_state, State, Data#{reason := Decision, ended := erlang:system_time(second)}, [
         {reply, From, ok}, {next_event, internal, close}
     ]}.
 
@@ -658,7 +786,7 @@ gate(Reason, Data) ->
 failed(Reason, Data) ->
     ?LOG_WARNING(#{msg => flow_failed, flow => maps:get(id, Data), reason => Reason}),
     _ = event(Data, #{event => failed, reason => text(Reason)}),
-    Closed = close(Data),
+    Closed = close(Data#{ended := erlang:system_time(second)}),
     notify(Data),
     {next_state, failed, Closed#{reason := Reason, step := none}}.
 
@@ -691,7 +819,14 @@ open(Role, Prompt, File, #{agents := Agents, sessions := Sessions, cwd := Cwd} =
     case shikisha:start_session(Opts) of
         {ok, Session} ->
             _ = event(Data, #{event => step, role => Role, agent => Agent, session => Session}),
-            Step = #{role => Role, session => Session, turns => 0, file => File, nudged => false},
+            Step = #{
+                role => Role,
+                session => Session,
+                turns => 0,
+                file => File,
+                nudged => false,
+                prompt => Prompt
+            },
             {ok, Data#{sessions := Sessions#{Role => Session}, step := Step}};
         {error, Reason} ->
             {error, Reason}
@@ -712,7 +847,7 @@ give(Prompt, #{step := #{session := Session} = Step} = Data) ->
     case shikisha:info(Session) of
         #{turns := Turns} ->
             case shikisha:send(Session, Prompt) of
-                ok -> {ok, Data#{step := Step#{turns := Turns}}};
+                ok -> {ok, Data#{step := Step#{turns => Turns, prompt => Prompt}}};
                 {error, Reason} -> {error, Reason}
             end;
         {error, Reason} ->
@@ -736,9 +871,33 @@ read(File, #{files := Files} = Data) ->
             {error, Reason}
     end.
 
+%% What the sessions spent is kept before they are stopped, and written to
+%% the events with the time the flow took.
 close(#{sessions := Sessions} = Data) ->
+    Spent = spent_now(maps:values(Sessions), Data),
+    _ = event(Spent, (maps:remove(id, metrics(Spent)))#{event => spent}),
     _ = [shikisha:stop_session(Session) || Session <- maps:values(Sessions)],
-    Data#{sessions := #{}, step := none}.
+    Spent#{sessions := #{}, step := none}.
+
+spent_now([Session | Sessions], Data) ->
+    spent_now(Sessions, spend(Session, shikisha:info(Session), Data));
+spent_now([], Data) ->
+    Data.
+
+%% The turns and the cost of the flow's sessions, and the seconds it has run
+%% or ran.
+metrics(#{id := Id, spent := Spent, started := Started, ended := Ended}) ->
+    Until =
+        case Ended of
+            none -> erlang:system_time(second);
+            _ -> Ended
+        end,
+    #{
+        id => Id,
+        turns => lists:sum([Turns || _ := {Turns, _} <- Spent]),
+        cost => lists:sum([Cost || _ := {_, Cost} <- Spent]),
+        seconds => max(0, Until - Started)
+    }.
 
 file(#{dir := Dir, round := Round}, Kind) ->
     shikisha_flow_file:path(
@@ -761,8 +920,12 @@ described(State, #{id := Id, round := Round, reason := Reason, cwd := Cwd, dir :
     #{agents := #{author := Author, reviewer := Reviewer}, sessions := Sessions, from := From} =
         Data,
     #{kind := Kind, branch := Branch, pr := Pr, files := Files} = Data,
+    #{turns := Turns, cost := Cost, seconds := Seconds} = metrics(Data),
     #{
         id => Id,
+        turns => Turns,
+        cost => Cost,
+        seconds => Seconds,
         kind => Kind,
         branch => Branch,
         pr => Pr,
