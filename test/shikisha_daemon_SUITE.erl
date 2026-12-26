@@ -42,6 +42,7 @@
     commands/1,
     shell/1,
     shell_locale/1,
+    shell_flow/1,
     shell_stranger/1,
     stale_socket/1,
     not_a_socket/1,
@@ -95,6 +96,7 @@ all() ->
         commands,
         shell,
         shell_locale,
+        shell_flow,
         shell_stranger,
         stale_socket,
         not_a_socket,
@@ -116,6 +118,7 @@ init_per_suite(Config) ->
     ok = application:set_env(shikisha, claude_cmd, ["escript", Fake]),
     Acp = filename:join([Tests, "shikisha_SUITE_data", "fake_acp"]),
     ok = application:set_env(shikisha, opencode_cmd, ["escript", Acp, "--resume"]),
+    ok = application:set_env(shikisha, vibe_cmd, ["escript", Acp, "--load"]),
     ok = application:set_env(shikisha, min_free_mb, 0),
     [{fake, Fake} | Config].
 
@@ -1064,6 +1067,35 @@ shell(Config) ->
         {1, <<>>, ~"shikisha: no daemon is running\n"}, shell(Nowhere, Config, ["ls"])
     ),
     ?assertNot(exists(filename:dirname(Nowhere))).
+
+%% A plan flow from the shell: started, waited on, listed and approved.
+shell_flow(Config) ->
+    Socket = path(Config),
+    {0, Started, <<>>} = shell(Socket, Config, ["flow", "plan", dir(Config), "add", "x"]),
+    [Id, <<>>] = binary:split(Started, ~"\n"),
+    Arg = binary_to_list(Id),
+    ?assertEqual({0, ~"at_gate\n", <<>>}, shell(Socket, Config, ["flow", "wait", Arg, "60"])),
+    {0, Listed, <<>>} = shell(Socket, Config, ["flows"]),
+    ?assertMatch(
+        [Id, ~"at_gate", ~"1", ~"accepted", _, <<"opencode:", _/binary>>, <<"vibe:", _/binary>>, _],
+        fields(string:trim(Listed))
+    ),
+    ?assertEqual(
+        {1, <<>>, ~"shikisha: author and reviewer are of the same model family\n"},
+        shell(Socket, Config, [
+            "flow", "plan", "--author", "vibe", "--reviewer", "vibe", dir(Config), "x"
+        ])
+    ),
+    ?assertMatch(
+        {64, <<>>, <<"usage:", _/binary>>}, shell(Socket, Config, ["flow", "plan", dir(Config)])
+    ),
+    ?assertEqual(
+        {1, <<>>, ~"shikisha: that flow is gone\n"},
+        shell(Socket, Config, ["flow", "approve", "99"])
+    ),
+    %% Approving closes the flow's sessions, and a daemon with no session
+    %% and no console stops, as it does for sessions closed by hand.
+    ?assertEqual({0, <<>>, <<>>}, shell(Socket, Config, ["flow", "approve", Arg])).
 
 %% The locale decides nothing: arguments are UTF-8 and so is what is printed.
 shell_locale(Config) ->

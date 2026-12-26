@@ -19,6 +19,15 @@ command_test_() ->
                 ["new", "--mode", "auto", "/w", "go"],
                 {new, #{mode => ~"auto", cwd => ~"/w", prompt => ~"go"}}
             },
+            {["new", "--agent", "vibe", "/w"], {new, #{agent => vibe, cwd => ~"/w"}}},
+            {
+                ["new", "--mode", "ask", "--agent", "vibe", "/w", "go"],
+                {new, #{agent => vibe, mode => ~"ask", cwd => ~"/w", prompt => ~"go"}}
+            },
+            {
+                ["new", "--agent", "opencode", "--mode", "x", "/w"],
+                {new, #{agent => opencode, mode => ~"x", cwd => ~"/w"}}
+            },
             {["show", "3"], {show, 3}},
             {["send", "3", "hello", "there"], {send, 3, ~"hello there"}},
             {["send", "3", "a  b"], {send, 3, ~"a  b"}},
@@ -51,6 +60,11 @@ usage_test_() ->
             ["new", "--mode", "", "/w"],
             ["new", "--mode", "auto", "--mode", "plan", "/w"],
             ["new", "/w", "--mode", "plan"],
+            ["new", "--agent", "gpt", "/w"],
+            ["new", "--agent", "vibe", "--agent", "opencode", "/w"],
+            ["new", "--agent", "vibe"],
+            ["new", "--agent"],
+            ["new", "/w", "--agent", "vibe"],
             ["show"],
             ["show", "3", "req-1"],
             ["send"],

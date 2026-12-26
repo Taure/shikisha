@@ -278,6 +278,7 @@ prompt(~"refuse") ->
 prompt(~"broken") ->
     refuse(turn(), -32603, ~"Internal error");
 prompt(Text) ->
+    ok = flow(Text),
     update(#{sessionUpdate => agent_thought_chunk, content => text(~"hm")}),
     say(~"echo: "),
     say(Text),
@@ -288,6 +289,40 @@ prompt(Text) ->
         cost => #{amount => get_or(base, 0) + 0.01 * turns(), currency => ~"USD"}
     }),
     done(end_turn).
+
+%% A prompt of a shikisha flow names the file to write on its last line. A
+%% plan is written, but not at the first ask when the task says "lazy
+%% author". A review says REVISE the first time when the task says "revise
+%% once", and ACCEPT otherwise.
+flow(Text) ->
+    case binary:split(Text, ~"Write to: ") of
+        [Before, Path] ->
+            case filename:basename(Path) of
+                <<"review", _/binary>> -> review(Before, Path);
+                _ -> plan(Before, Path)
+            end;
+        [_] ->
+            ok
+    end.
+
+plan(Before, Path) ->
+    case binary:match(Before, ~"lazy author") =/= nomatch andalso get(lazy) =:= undefined of
+        true ->
+            put(lazy, done),
+            ok;
+        false ->
+            file:write_file(Path, ~"a plan\n")
+    end.
+
+review(Before, Path) ->
+    Reviews = get_or(reviews, 0) + 1,
+    put(reviews, Reviews),
+    Verdict =
+        case binary:match(Before, ~"revise once") =/= nomatch andalso Reviews =:= 1 of
+            true -> ~"REVISE";
+            false -> ~"ACCEPT"
+        end,
+    file:write_file(Path, [~"a finding\n\nVERDICT: ", Verdict, ~"\n"]).
 
 turns() ->
     Turns = get_or(turns, 0) + 1,

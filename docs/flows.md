@@ -1,0 +1,200 @@
+# Flows: sessions that hand work to each other
+
+Design of 2026-12-26. The question: with more than one agent, the operator
+copies a plan or a diff from one session into another and pastes the answer
+back. How should shikisha move work between sessions so the operator only
+decides?
+
+## What a flow is
+
+A flow is a fixed sequence of roles that runs as one unit of work. Each role
+is filled by a session of some agent. The output of a step is a file; the
+next step is told which file to read. The operator is asked only at a gate.
+
+    shikisha flow plan ~/ai/taure/kura "add batch upserts"
+
+    author  --plan.md-->  reviewer
+       ^                     |
+       +-- REVISE, review ---+
+                             |
+               ACCEPT, or the round limit --> gate: approve, reject, send back
+
+Three flows to start with:
+
+| Flow | Steps | Ends with |
+| --- | --- | --- |
+| `plan` | author writes `plan.md`, reviewer answers with a review | an accepted plan at the gate |
+| `build` | author implements a plan, runs the repo's pre-push checks and opens a PR; reviewer reviews the diff | a PR at the gate |
+| `review` | reviewer only, on a branch or a PR | the review at the gate |
+
+`build` can start from an accepted `plan`, so one request goes from idea to
+PR with two decisions: the plan and the merge.
+
+## Roles, not agents
+
+A flow names roles. Configuration maps a role to an agent of
+`shikisha_driver` and, when the agent takes one, a model:
+
+    {flow_roles, #{
+        author => #{agent => opencode, family => kimi},
+        reviewer => #{agent => vibe, family => mistral}
+    }}
+
+Built: `flow_roles` (`#{author => Agent, reviewer => Agent}`),
+`flow_families` (`#{Agent => Family}`, by default opencode is `kimi`, vibe
+`mistral`, claude `claude`) and `flow_rounds` in the app env, and
+`--author AGENT` and `--reviewer AGENT` on the command line. Swapping the two
+models is one line.
+
+A flow whose author and reviewer have the same family is refused.
+
+Still to come: a repo file, `.shikisha/flows.json`, read with OTP `json`.
+Not `file:consult/1`, which makes atoms of what a file says. And when an
+agent reports the model it runs, a check of that model against the declared
+family, so that a review cannot quietly be done by the model that wrote the
+code.
+
+## Hand-offs are files
+
+Each flow has a directory `.shikisha/flows/<id>/` in the working directory:
+
+    events.jsonl     one line per event, append only
+    plan.md          the author's first plan
+    review-1.md      the first review
+    plan-2.md        the revised plan
+    review-2.md
+
+The directory is inside the working directory because agents ask, or refuse,
+when a path is outside it. shikisha adds `.shikisha/` to `.git/info/exclude`
+the first time, so nothing in it is committed by accident and no repo has to
+change its `.gitignore`.
+
+A step's prompt is short: the role's instructions, the task, and the paths
+of the files to read and the file to write. Nothing is pasted from one
+session into another.
+
+## The verdict
+
+A review ends with one line:
+
+    VERDICT: ACCEPT
+
+or `VERDICT: REVISE`, after findings ranked by severity, each with
+`file:line`, what breaks and a fix. shikisha reads only that line. `REVISE`
+sends the review to the author as the next round. A review without a verdict
+line is asked again once, then goes to the gate as it is.
+
+A flow stops at the gate after `ACCEPT`, after `flow_rounds` (default 3), or
+when a step fails twice to leave its file. Its sessions keep the budget every
+session has; a budget of the flow as a whole is still to come.
+
+## The state machine
+
+`shikisha_flow` is one `gen_statem` per flow under `shikisha_flow_sup`:
+
+    authoring -> reviewing -> authoring -> ... -> at_gate -> done
+                                                         \-> failed
+
+It opens its sessions through `shikisha_fleet` like any other session, so
+admission, `max_sessions` and the free memory check apply. A step is done
+when its session goes idle after the turn and the file it was asked to write
+exists. A session that waits on a permission request keeps the flow waiting;
+the request is answered by the operator as it is today.
+
+Built: flows are not saved. A flow ends with the daemon, and a daemon with
+no session and no console stops, so a flow that is approved or rejected and
+has closed its sessions may be the last thing it held.
+
+Still to come: `flow.json` written after every transition, and a flows file
+beside the socket, like the sessions file, holding each flow's id and
+directory and nothing else. On a daemon restart the flow supervisor reads it
+and resumes each flow from its `flow.json`, as `shikisha_store` does for
+sessions.
+
+## The operator's inbox
+
+One view lists what waits on the operator, oldest first:
+
+- permission requests of any session, flow or not;
+- flows at the gate, with the last verdict and the round;
+- flows that hit the round limit or the budget.
+
+On a flow at the gate: approve, reject, or send it back with a note, which
+becomes the next round's input. The inbox replaces watching sessions.
+
+## Commands
+
+| Command | Action |
+| --- | --- |
+| `shikisha new --agent AGENT [--mode MODE] DIR [TEXT]` | as today, with the agent picked |
+| `shikisha flow plan DIR TEXT` | start a plan flow; prints its id |
+| `shikisha flow build DIR [--plan ID] [TEXT]` | start a build flow, from an accepted plan or a text |
+| `shikisha flow review DIR [PR]` | start a review flow |
+| `shikisha flows` | list the flows, one per line |
+| `shikisha flow approve ID` | approve at the gate |
+| `shikisha flow reject ID [REASON]` | end the flow |
+| `shikisha flow back ID TEXT` | send it back for another round |
+| `shikisha flow wait ID [SECONDS]` | wait until the flow is at the gate or ended |
+
+## Evidence
+
+`events.jsonl` records who did what: a step started (role, agent, model), a
+file written (path and sha256, not the content), a verdict, the operator's
+decision and its note, tokens per step. It is enough to answer later which
+model proposed a change, which model objected, what changed, and who
+approved it.
+
+An optional exporter sends the same events as OpenTelemetry spans over
+OTLP/HTTP JSON with `httpc`, so no runtime dependency is added. A step is a
+`gen_ai.invoke_agent` span; the operator's decision is an internal span. The
+endpoint comes from `SHIKISHA_OTLP_ENDPOINT` and resource attributes from
+`OTEL_RESOURCE_ATTRIBUTES`. Content is never sent; only hashes.
+
+## Rules this keeps
+
+The rules in `CLAUDE.md` hold for flows as for sessions. The ones a flow
+touches:
+
+- A flow never answers a permission request. Its sessions ask the operator
+  like any other session, one named request at a time.
+- Everything a flow reads was written by an agent or is on disk, so it is
+  read trusting nothing: a regular file, not a link, inside the flow
+  directory, of at most 1 MB of UTF-8, and the verdict matched as one exact
+  line. The saved flow files still to come will be decoded with OTP `json`
+  and checked field by field. A file that fails is a step asked again, then
+  the gate, never a crash.
+- A file's text reaches the terminal only through `shikisha_screen`, like a
+  session's log. Session and file text never reach the daemon's log.
+- The flow commands are new requests in the closed set of
+  `shikisha_conn:handle/1`, and the protocol version is bumped. A role's
+  agent from a command or `.shikisha/flows.config` is matched by
+  `shikisha_driver:agent/1`, never made into an atom.
+- `.shikisha/` goes into the exclude file of the repository's common git
+  directory, which in a worktree is not the `.git` in the working directory.
+  shikisha writes that file itself; it runs no `git`.
+- The OTLP exporter is off unless its endpoint is set. It is the daemon's
+  only outbound connection, and it sends hashes, never content.
+- Tests run flows against `fake_acp`. The live suite is not needed for a
+  flow change.
+
+## Order of work
+
+1. `shikisha new --agent`. Done.
+2. `shikisha_flow` with the `plan` flow, files, verdict, gate, and the
+   commands for it. Done: `shikisha flows` and `flow wait` run it without an
+   inbox view.
+3. Saved flows that resume after a daemon restart, and `.shikisha/flows.json`.
+4. `build` and `review` flows.
+5. The inbox view in the console.
+6. The OTLP exporter.
+
+From item 3 on, the work is planned with `shikisha flow plan` itself.
+
+## Not in scope
+
+- Agents that talk to each other freely. A flow is a fixed sequence the
+  operator can read in one line.
+- Flows over API keys without a CLI agent. That is gakudan's job, through
+  sekisho.
+- Running flows in parallel on one working directory. One flow per
+  directory; use a worktree beside the repo for a second.

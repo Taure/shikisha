@@ -59,6 +59,13 @@
     acp_deaf/1,
     acp_stop_kills/1,
     invalid_agent/1,
+    flow_accept/1,
+    flow_revise/1,
+    flow_back/1,
+    flow_nudge/1,
+    flow_rounds/1,
+    flow_reject/1,
+    flow_refused/1,
     closed_port/1
 ]).
 
@@ -119,6 +126,13 @@ all() ->
         acp_deaf,
         acp_stop_kills,
         invalid_agent,
+        flow_accept,
+        flow_revise,
+        flow_back,
+        flow_nudge,
+        flow_rounds,
+        flow_reject,
+        flow_refused,
         closed_port
     ].
 
@@ -144,6 +158,7 @@ init_per_testcase(_Case, Config) ->
 
 end_per_testcase(_Case, _Config) ->
     ok = application:unset_env(shikisha, budget_turns),
+    ok = application:unset_env(shikisha, flow_rounds),
     _ = [shikisha:stop_session(Id) || #{id := Id} <- shikisha:sessions()],
     until(fun() -> shikisha:sessions() =:= [] end).
 
@@ -949,6 +964,92 @@ said(Id, Words) ->
 %% matches on the one shape it expects, or passes a value the spec forbids.
 info(Id) ->
     shikisha:info(Id).
+
+%% A plan flow in a repository of its own: opencode writes, vibe reviews,
+%% and the review accepts.
+flow_accept(Config) ->
+    Repo = repo(Config, "accept"),
+    {ok, Flow} = shikisha:start_flow(#{cwd => Repo, task => ~"add x"}),
+    #{round := 1, reason := accepted, dir := Dir, sessions := #{author := A, reviewer := R}} =
+        flow(Flow, at_gate),
+    #{agent := opencode} = info(A),
+    #{agent := vibe, mode := ~"ask"} = info(R),
+    {ok, ~"a plan\n"} = file:read_file(filename:join(Dir, "plan-1.md")),
+    {ok, Review} = file:read_file(filename:join(Dir, "review-1.md")),
+    accept = shikisha_flow:verdict(Review),
+    Events = events(Dir),
+    [~"started", ~"step", ~"written", ~"step", ~"written", ~"verdict", ~"gate"] =
+        [Event || #{~"event" := Event} <- Events],
+    [_, _, #{~"file" := ~"plan-1.md", ~"sha256" := Sha} | _] = Events,
+    ?assertEqual(64, byte_size(Sha)),
+    {ok, Exclude} = file:read_file(filename:join([Repo, ".git", "info", "exclude"])),
+    ?assertEqual(~"# kept\n.shikisha/\n", Exclude),
+    {error, no_flow} = shikisha:decide(Flow + 1000, approve),
+    ok = shikisha:decide(Flow, approve),
+    #{reason := approved, sessions := Closed} = flow(Flow, done),
+    ?assertEqual(#{}, Closed),
+    until(fun() -> shikisha:sessions() =:= [] end),
+    {error, ended} = shikisha:decide(Flow, approve).
+
+flow_revise(Config) ->
+    {ok, Flow} = shikisha:start_flow(#{cwd => repo(Config, "revise"), task => ~"revise once"}),
+    #{round := 2, reason := accepted, dir := Dir} = flow(Flow, at_gate),
+    {ok, _} = file:read_file(filename:join(Dir, "plan-2.md")),
+    {ok, Review} = file:read_file(filename:join(Dir, "review-1.md")),
+    revise = shikisha_flow:verdict(Review).
+
+flow_back(Config) ->
+    {ok, Flow} = shikisha:start_flow(#{cwd => repo(Config, "back"), task => ~"add x"}),
+    #{round := 1} = flow(Flow, at_gate),
+    {error, invalid_text} = shikisha:decide(Flow, {back, <<>>}),
+    ok = shikisha:decide(Flow, {back, ~"more tests"}),
+    #{round := 2, reason := accepted, dir := Dir} = flow(Flow, at_gate),
+    {ok, _} = file:read_file(filename:join(Dir, "plan-2.md")),
+    [~"more tests"] = [Note || #{~"note" := Note} <- events(Dir)].
+
+flow_nudge(Config) ->
+    {ok, Flow} = shikisha:start_flow(#{cwd => repo(Config, "nudge"), task => ~"lazy author"}),
+    #{round := 1, reason := accepted, dir := Dir} = flow(Flow, at_gate),
+    {ok, ~"a plan\n"} = file:read_file(filename:join(Dir, "plan-1.md")).
+
+flow_rounds(Config) ->
+    ok = application:set_env(shikisha, flow_rounds, 1),
+    {ok, Flow} = shikisha:start_flow(#{cwd => repo(Config, "rounds"), task => ~"revise once"}),
+    #{round := 1, reason := round_limit} = flow(Flow, at_gate).
+
+flow_reject(Config) ->
+    {ok, Flow} = shikisha:start_flow(#{cwd => repo(Config, "reject"), task => ~"add x"}),
+    _ = flow(Flow, at_gate),
+    ok = shikisha:decide(Flow, {reject, ~"not now"}),
+    #{reason := rejected} = flow(Flow, rejected),
+    until(fun() -> shikisha:sessions() =:= [] end).
+
+flow_refused(Config) ->
+    Repo = repo(Config, "refused"),
+    {error, same_family} = shikisha:start_flow(#{
+        cwd => Repo, task => ~"x", author => vibe, reviewer => ~"vibe"
+    }),
+    {error, invalid_agent} = shikisha:start_flow(#{cwd => Repo, task => ~"x", author => ~"gpt"}),
+    {error, {not_a_directory, _}} = shikisha:start_flow(#{cwd => ~"/no/such/dir", task => ~"x"}),
+    {error, invalid_text} = shikisha:start_flow(#{cwd => Repo, task => <<>>}),
+    [] = shikisha:sessions().
+
+repo(Config, Name) ->
+    Repo = filename:join(config(priv_dir, Config), Name),
+    ok = filelib:ensure_path(filename:join([Repo, ".git", "info"])),
+    ok = file:write_file(filename:join([Repo, ".git", "info", "exclude"]), ~"# kept"),
+    unicode:characters_to_binary(Repo).
+
+flow(Id, Wanted) ->
+    until(fun() -> state_of(shikisha:flow(Id)) =:= Wanted end, 1500),
+    shikisha:flow(Id).
+
+state_of(#{state := State}) -> State;
+state_of({error, Reason}) -> Reason.
+
+events(Dir) ->
+    {ok, Bin} = file:read_file(filename:join(Dir, "events.jsonl")),
+    [json:decode(Line) || Line <- binary:split(Bin, ~"\n", [global, trim_all])].
 
 log(Id) ->
     shikisha:log(Id).
