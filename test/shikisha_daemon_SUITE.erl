@@ -1077,7 +1077,19 @@ shell_flow(Config) ->
     ?assertEqual({0, ~"at_gate\n", <<>>}, shell(Socket, Config, ["flow", "wait", Arg, "60"])),
     {0, Listed, <<>>} = shell(Socket, Config, ["flows"]),
     ?assertMatch(
-        [Id, ~"at_gate", ~"1", ~"accepted", _, <<"opencode:", _/binary>>, <<"vibe:", _/binary>>, _],
+        [
+            Id,
+            ~"at_gate",
+            ~"1",
+            ~"accepted",
+            _,
+            <<"opencode:", _/binary>>,
+            <<"vibe:", _/binary>>,
+            _,
+            ~"plan",
+            ~"-",
+            ~"-"
+        ],
         fields(string:trim(Listed))
     ),
     ?assertEqual(
@@ -1343,6 +1355,24 @@ reload_carries(Config) ->
     ?assertMatch({working, #{dstate := carried}}, peer:call(Peer, sys, get_state, [Session])),
     ?assertMatch(#{state := working, os_pid := OsPid}, info(Console, Id)),
 
+    %% A flow is held as well, and carries its state over.
+    {ok, Flow} = call(Shell, {flow, #{cwd => dir(Config), task => ~"add x"}}),
+    Gate = fun() ->
+        case peer:call(Peer, shikisha, flow, [Flow]) of
+            #{state := at_gate} -> true;
+            _ -> false
+        end
+    end,
+    until(Gate, 1000),
+    Merged = ~"    {ok, State, maps:merge(Defaults, Data)}.",
+    Marked = ~"    {ok, State, (maps:merge(Defaults, Data))#{carried => true}}.",
+    Flowed = build(Config, [{shikisha_flow, patched(Config, shikisha_flow, Merged, Marked)}]),
+    ok = peer:call(Peer, application, set_env, [shikisha, escript, Flowed]),
+    Flows = {ok, #{loaded => [shikisha_flow], detached => false}},
+    until(fun() -> reloaded(Shell) =:= Flows end, 500),
+    {ok, FlowPid} = peer:call(Peer, shikisha_flows, pid, [Flow]),
+    ?assertMatch({at_gate, #{carried := true}}, peer:call(Peer, sys, get_state, [FlowPid])),
+
     Mine = shikisha_conn:version(),
     Version = fun(Number) -> iolist_to_binary(io_lib:format("-define(VERSION, ~b).", [Number])) end,
     Conn = patched(Config, shikisha_conn, Version(Mine), Version(Mine + 1)),
@@ -1352,7 +1382,10 @@ reload_carries(Config) ->
     until(fun() -> reloaded(Shell) =:= Detached end, 500),
     ?assertEqual({error, disconnected}, call(Console, sessions)),
     ?assertEqual({error, {version, Mine + 1}}, shikisha_client:attach(Path)),
-    ?assertMatch([#{id := Id, state := working, os_pid := OsPid}], call(Shell, sessions)),
+    ?assertMatch(
+        [#{state := working, os_pid := OsPid}],
+        [Info || #{id := Listed} = Info <- call(Shell, sessions), Listed =:= Id]
+    ),
 
     _ = call(Shell, shutdown),
     receive
@@ -1375,6 +1408,11 @@ peer_daemon(Config) ->
     {ok, Peer, _} = peer:start(#{connection => standard_io, env => Env, args => ["-pa", ebin()]}),
     Down = monitor(process, Peer),
     ok = peer:call(Peer, application, set_env, [shikisha, min_free_mb, 0, [{persistent, true}]]),
+    _ = [
+        ok = peer:call(Peer, application, set_env, [shikisha, Agent, Cmd, [{persistent, true}]])
+     || Agent <- [opencode_cmd, vibe_cmd],
+        {ok, Cmd} <- [application:get_env(shikisha, Agent)]
+    ],
     ok = peer:cast(Peer, shikisha, main, [["daemon"]]),
     until(fun() -> exists(Path) end),
     {Peer, Path, Down}.

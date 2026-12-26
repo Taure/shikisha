@@ -1284,6 +1284,8 @@ reason_test() ->
     ?assertEqual(
         ~"that permission mode cannot be set from here", shikisha_screen:reason(invalid_mode)
     ),
+    ?assertEqual(~"that plan flow has not been approved", shikisha_screen:reason(not_approved)),
+    ?assertEqual(~"git was not found", shikisha_screen:reason(no_git)),
     ?assertEqual(~"{odd,1}", shikisha_screen:reason({odd, 1})).
 
 ui() ->

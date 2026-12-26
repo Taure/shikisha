@@ -1821,6 +1821,14 @@ reason(ended) ->
     ~"that flow has ended";
 reason(no_flow) ->
     ~"that flow is gone";
+reason(not_approved) ->
+    ~"that plan flow has not been approved";
+reason(no_git) ->
+    ~"git was not found";
+reason(git_failed) ->
+    ~"git failed: is the directory in a repository?";
+reason(no_worktree) ->
+    ~"the worktree could not be made";
 reason(Other) ->
     format("~0tp", [Other]).
 

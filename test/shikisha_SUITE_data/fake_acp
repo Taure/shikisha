@@ -291,14 +291,15 @@ prompt(Text) ->
     done(end_turn).
 
 %% A prompt of a shikisha flow names the file to write on its last line. A
-%% plan is written, but not at the first ask when the task says "lazy
-%% author". A review says REVISE the first time when the task says "revise
-%% once", and ACCEPT otherwise.
+%% plan or a report is written, but not at the first ask when the task says
+%% "lazy author". A review says REVISE the first time when the task says
+%% "revise once", and ACCEPT otherwise. A pull request is a URL.
 flow(Text) ->
     case binary:split(Text, ~"Write to: ") of
         [Before, Path] ->
             case filename:basename(Path) of
                 <<"review", _/binary>> -> review(Before, Path);
+                ~"pr.md" -> file:write_file(Path, ~"https://example.invalid/pull/1\n");
                 _ -> plan(Before, Path)
             end;
         [_] ->

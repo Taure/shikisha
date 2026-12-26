@@ -8,12 +8,37 @@
 start_link() ->
     gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
 
-%% Starts a flow and answers its id, or why it could not start.
+%% Starts a flow and answers its id, or why it could not start. A build of
+%% a plan flow is given that flow's directory and its last plan, read here:
+%% the flow cannot ask the registry while the registry starts it.
 -spec start(map()) -> {ok, shikisha_flow:id()} | {error, term()}.
+start(#{kind := build, plan := Plan} = Opts) ->
+    case planned(Plan) of
+        {ok, Cwd, Spec} -> started(maps:without([plan, task], Opts#{cwd => Cwd, spec => Spec}));
+        {error, Reason} -> {error, Reason}
+    end;
 start(Opts) ->
+    started(maps:without([spec], Opts)).
+
+started(Opts) ->
     case gen_server:call(?MODULE, {start, Opts}, infinity) of
         {ok, Id} when is_integer(Id), Id > 0 -> {ok, Id};
         {error, Reason} -> {error, Reason}
+    end.
+
+%% A plan flow the operator approved, and the plan it ended with.
+planned(Id) ->
+    case shikisha:flow(Id) of
+        #{kind := plan, state := done, reason := approved, cwd := Cwd, dir := Dir, round := Round} ->
+            Name = iolist_to_binary([~"plan-", integer_to_binary(Round), ~".md"]),
+            case shikisha_flow_file:read(shikisha_flow_file:path(Dir, Name)) of
+                {ok, Spec} -> {ok, Cwd, Spec};
+                {error, Reason} -> {error, Reason}
+            end;
+        #{} ->
+            {error, not_approved};
+        {error, Reason} ->
+            {error, Reason}
     end.
 
 -spec pid(shikisha_flow:id()) -> {ok, pid()} | error.
@@ -44,7 +69,7 @@ init([]) ->
     {ok, #{next => 1, flows => #{}}}.
 
 handle_call({start, Opts}, _From, #{next := Id, flows := Flows} = State) when is_map(Opts) ->
-    Given = maps:with([cwd, task, from, author, reviewer], Opts),
+    Given = maps:with([kind, cwd, task, spec, from, author, reviewer], Opts),
     case shikisha_flow_sup:start(Id, Given) of
         {ok, Pid} when is_pid(Pid) ->
             _ = monitor(process, Pid),

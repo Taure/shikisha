@@ -67,6 +67,9 @@
     flow_reject/1,
     flow_refused/1,
     flow_from/1,
+    flow_build/1,
+    flow_build_plan/1,
+    flow_build_refused/1,
     closed_port/1
 ]).
 
@@ -135,6 +138,9 @@ all() ->
         flow_reject,
         flow_refused,
         flow_from,
+        flow_build,
+        flow_build_plan,
+        flow_build_refused,
         closed_port
     ].
 
@@ -1055,6 +1061,95 @@ flow_from(Config) ->
     ok = shikisha:decide(Flow, approve),
     _ = flow(Flow, done),
     until(fun() -> [Id || #{id := Id} <- shikisha:sessions()] =:= [Talk] end).
+
+%% A build in a worktree beside a clone: it starts from the remote's
+%% default branch, and approving it ships it and closes its sessions.
+flow_build(Config) ->
+    Origin = git_repo(Config, "origin"),
+    Clone = bin(filename:join(config(priv_dir, Config), "clone")),
+    _ = sh(["git clone -q ", Origin, " ", Clone]),
+    {ok, Flow} = shikisha:start_flow(#{kind => build, cwd => Clone, task => ~"add x"}),
+    #{
+        kind := build,
+        round := 1,
+        reason := accepted,
+        cwd := Tree,
+        dir := Dir,
+        branch := <<"flow/", _/binary>> = Branch
+    } = flow(Flow, at_gate),
+    <<Prefix:(byte_size(Clone))/binary, "-flow-", _/binary>> = Tree,
+    ?assertEqual(Clone, Prefix),
+    ?assertEqual(Branch, git(Tree, "rev-parse --abbrev-ref HEAD")),
+    ?assertEqual(git(Clone, "rev-parse origin/HEAD"), git(Tree, "rev-parse HEAD")),
+    {ok, ~"a plan\n"} = file:read_file(filename:join(Dir, "report-1.md")),
+    {ok, _} = file:read_file(filename:join(Dir, "diff-1.md")),
+    ?assertEqual(<<>>, git(Tree, "status --porcelain")),
+    [~"started", ~"step", ~"written", ~"diff", ~"step", ~"written", ~"verdict", ~"gate"] =
+        [Event || #{~"event" := Event} <- events(Dir)],
+    ok = shikisha:decide(Flow, approve),
+    #{reason := shipped, pr := ~"https://example.invalid/pull/1", sessions := Closed} =
+        flow(Flow, done),
+    ?assertEqual(#{}, Closed),
+    until(fun() -> shikisha:sessions() =:= [] end).
+
+%% A build of an approved plan flow gets its last plan.
+flow_build_plan(Config) ->
+    Repo = git_repo(Config, "planned"),
+    {ok, Plan} = shikisha:start_flow(#{cwd => Repo, task => ~"add x"}),
+    _ = flow(Plan, at_gate),
+    {error, not_approved} = shikisha:start_flow(#{kind => build, plan => Plan}),
+    ok = shikisha:decide(Plan, approve),
+    _ = flow(Plan, done),
+    {ok, Flow} = shikisha:start_flow(#{kind => build, plan => Plan, task => ~"ignored"}),
+    #{reason := accepted, dir := Dir, cwd := Tree} = flow(Flow, at_gate),
+    {ok, ~"a plan\n"} = file:read_file(filename:join(Dir, "plan.md")),
+    ?assertNotEqual(Repo, Tree),
+    ok = shikisha:decide(Flow, {reject, ~"not now"}),
+    _ = flow(Flow, rejected),
+    until(fun() -> shikisha:sessions() =:= [] end).
+
+flow_build_refused(_Config) ->
+    {error, no_flow} = shikisha:start_flow(#{kind => build, plan => 999}),
+    {error, invalid_text} = shikisha:start_flow(#{kind => build, from => 1}),
+    {error, {not_a_directory, _}} = shikisha:start_flow(#{
+        kind => build, cwd => ~"/no/such/dir", task => ~"x"
+    }),
+    %% priv_dir is in the checkout the suite runs from, which is a repository.
+    NoRepo = bin(
+        filename:join(
+            filename:basedir(user_cache, "shikisha-tests"),
+            integer_to_list(erlang:unique_integer([positive]))
+        )
+    ),
+    ok = filelib:ensure_path(NoRepo),
+    {ok, Flow} = shikisha:start_flow(#{kind => build, cwd => NoRepo, task => ~"x"}),
+    #{reason := git_failed} = flow(Flow, failed),
+    ok = file:del_dir(NoRepo),
+    [] = shikisha:sessions().
+
+git_repo(Config, Name) ->
+    Repo = filename:join(config(priv_dir, Config), Name),
+    ok = filelib:ensure_path(Repo),
+    ok = file:write_file(filename:join(Repo, "README"), ~"x\n"),
+    _ = sh(["git -C ", Repo, " init -q -b main"]),
+    _ = sh(["git -C ", Repo, " add README"]),
+    _ = sh([
+        "git -C ", Repo, " -c user.name=t -c user.email=t@example.invalid commit -q -m init"
+    ]),
+    bin(Repo).
+
+git(Dir, Args) ->
+    string:trim(bin(sh(["git -C ", Dir, " ", Args]))).
+
+sh(Command) ->
+    case unicode:characters_to_list(Command) of
+        Chars when is_list(Chars) -> os:cmd(Chars)
+    end.
+
+bin(Chars) ->
+    case unicode:characters_to_binary(Chars) of
+        Bin when is_binary(Bin) -> Bin
+    end.
 
 repo(Config, Name) ->
     Repo = filename:join(config(priv_dir, Config), Name),

@@ -33,7 +33,7 @@
 
 -export_type([request/0]).
 
--define(VERSION, 17).
+-define(VERSION, 18).
 -define(TURN_MS, 5000).
 
 -spec start_link(gen_tcp:socket()) -> pid().
@@ -225,7 +225,7 @@ handle({shutdown, forget}) ->
     _ = shikisha_server:shutdown(forget),
     ok;
 handle({flow, Opts}) when is_map(Opts) ->
-    shikisha:start_flow(maps:with([cwd, task, from, author, reviewer], Opts));
+    shikisha:start_flow(maps:with([kind, cwd, task, plan, from, author, reviewer], Opts));
 handle(flows) ->
     shikisha:flows();
 handle({flow_wait, Id}) when is_integer(Id) ->

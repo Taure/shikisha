@@ -8,10 +8,14 @@
 -export([init/1, callback_mode/0, handle_event/4, code_change/4]).
 
 -type id() :: pos_integer().
--type state() :: briefing | authoring | reviewing | at_gate | done | rejected | failed.
+-type state() ::
+    preparing | briefing | authoring | reviewing | at_gate | shipping | done | rejected | failed.
+-type kind() :: plan | build.
 -type role() :: author | reviewer.
 -type decision() :: approve | {reject, binary()} | {back, binary()}.
 -type opts() :: #{
+    kind => term(),
+    spec => binary(),
     cwd => binary(),
     task => binary(),
     from => shikisha_session:id(),
@@ -20,6 +24,7 @@
 }.
 -type info() :: #{
     id := id(),
+    kind := kind(),
     state := state(),
     round := pos_integer(),
     reason := term(),
@@ -28,7 +33,9 @@
     author := shikisha_driver:agent(),
     reviewer := shikisha_driver:agent(),
     sessions := #{role() => shikisha_session:id()},
-    from := shikisha_session:id() | none
+    from := shikisha_session:id() | none,
+    branch := binary() | none,
+    pr := binary() | none
 }.
 -type prompt() ::
     {brief, binary()}
@@ -36,13 +43,21 @@
     | {reviewer, binary(), binary(), binary()}
     | {revise, binary(), binary()}
     | {back, binary(), binary()}
+    | {build, binary(), binary(), binary()}
+    | {build_reviewer, binary(), binary(), binary(), binary()}
+    | {fix, binary(), binary()}
+    | {back_build, binary(), binary()}
+    | {ship, binary(), binary()}
     | {missing, binary()}
     | {no_verdict, binary()}.
 
--export_type([id/0, state/0, decision/0, opts/0, info/0]).
+-export_type([id/0, state/0, kind/0, decision/0, opts/0, info/0]).
 
 -define(POLL_MS, 5000).
--define(WORKING(State), (State =:= briefing orelse State =:= authoring orelse State =:= reviewing)).
+-define(WORKING(State),
+    (State =:= briefing orelse State =:= authoring orelse State =:= reviewing orelse
+        State =:= shipping)
+).
 -define(ROUNDS, 3).
 -define(ROLES, #{author => opencode, reviewer => vibe}).
 -define(FAMILIES, #{claude => ~"claude", opencode => ~"kimi", vibe => ~"mistral"}).
@@ -182,6 +197,56 @@ prompt({back, Note, Plan}) ->
         ~"\n\nWrite a revised plan that answers it. Change no other file.\n\n",
         written(Plan)
     ]);
+prompt({build, Branch, Task, Report}) ->
+    iolist_to_binary([
+        ~"You are the author in a shikisha build flow, in a git worktree of your own on branch ",
+        Branch,
+        ~". A different model reviews your work.\n\nTask:\n\n",
+        Task,
+        ~"\n\nRead the repository's AGENTS.md or CLAUDE.md first. Implement the task with its ",
+        ~"tests, commit with conventional commit messages, and run the repository's checks. ",
+        ~"Do not push and do not open a pull request. Then write a report: what you changed, ",
+        ~"the commits, the checks you ran and how each ended, and what is left open.\n\n",
+        written(Report)
+    ]);
+prompt({build_reviewer, Task, Report, Diff, Review}) ->
+    iolist_to_binary([
+        ~"You are the reviewer in a shikisha build flow. A different model implemented this task:\n\n",
+        Task,
+        ~"\n\nIts report is at ",
+        Report,
+        ~" and the diff of its branch at ",
+        Diff,
+        ~". Read both and the code they touch. Challenge the work: bugs, missing tests, rules ",
+        ~"of the repository it breaks, ranked by severity, each with what would break and a fix. ",
+        ~"Change no file other than the review. ",
+        ~"The last line of the review must be exactly VERDICT: ACCEPT or VERDICT: REVISE.\n\n",
+        written(Review)
+    ]);
+prompt({fix, Review, Report}) ->
+    iolist_to_binary([
+        ~"The reviewer answered in ",
+        Review,
+        ~". Fix every finding or say why not, commit, run the checks again, and write a new ",
+        ~"report.\n\n",
+        written(Report)
+    ]);
+prompt({back_build, Note, Report}) ->
+    iolist_to_binary([
+        ~"The operator sent the work back with this note:\n\n",
+        Note,
+        ~"\n\nAnswer it, commit, run the checks again, and write a new report.\n\n",
+        written(Report)
+    ]);
+prompt({ship, Branch, Pr}) ->
+    iolist_to_binary([
+        ~"The operator approved the work. Push branch ",
+        Branch,
+        ~" to origin and open a pull request for it with gh, titled as a conventional commit, ",
+        ~"saying what changed and how it was tested. Write only the pull request's URL to ",
+        ~"the file.\n\n",
+        written(Pr)
+    ]);
 prompt({missing, File}) ->
     iolist_to_binary([~"The file was not written. Write it now.\n\n", written(File)]);
 prompt({no_verdict, Review}) ->
@@ -198,49 +263,116 @@ callback_mode() ->
     handle_event_function.
 
 init({Id, Opts}) ->
+    Kind = kind(Opts),
     maybe
-        {ok, Cwd, From} ?= source(Opts),
+        {ok, Cwd, From} ?= source(Kind, Opts),
         {ok, Author, Reviewer} ?= roles(Opts),
-        {ok, Dir} ?= shikisha_flow_file:dir(Cwd, Id),
-        _ = shikisha_flow_file:exclude(Cwd),
         ok ?= pg:join(shikisha, watchers, self()),
-        Data0 = #{
+        Data = #{
             id => Id,
+            kind => Kind,
             cwd => Cwd,
-            dir => Dir,
+            dir => <<>>,
             task => maps:get(task, Opts, <<>>),
+            spec => spec(Opts),
             from => From,
             round => 1,
             rounds => rounds(),
             reason => none,
             agents => #{author => Author, reviewer => Reviewer},
             sessions => #{},
-            step => none
+            step => none,
+            base => none,
+            branch => none,
+            pr => none
         },
-        ok ?=
-            event(Data0, #{event => started, author => Author, reviewer => Reviewer, from => From}),
-        begun(From, Data0)
+        started(Kind, Data)
     else
         {error, Reason} -> {stop, {shutdown, Reason}}
+    end.
+
+kind(#{kind := build}) -> build;
+kind(#{}) -> plan.
+
+spec(#{spec := Spec}) when is_binary(Spec) -> Spec;
+spec(#{}) -> none.
+
+started(plan, #{id := Id, cwd := Cwd, from := From} = Data) ->
+    case shikisha_flow_file:dir(Cwd, Id) of
+        {ok, Dir} ->
+            _ = shikisha_flow_file:exclude(Cwd),
+            Started = Data#{dir := Dir},
+            _ = event(Started, opened(Started)),
+            begun(From, Started);
+        {error, Reason} ->
+            {stop, {shutdown, Reason}}
+    end;
+started(build, #{id := Id, cwd := Cwd} = Data) ->
+    %% A fetch can take seconds, and nobody may wait on the flow meanwhile.
+    Self = self(),
+    _ = spawn_monitor(fun() -> Self ! {worktree, shikisha_flow_git:worktree(Cwd, Id)} end),
+    {ok, preparing, Data}.
+
+opened(#{agents := #{author := Author, reviewer := Reviewer}, from := From} = Data) ->
+    Opened = #{event => started, author => Author, reviewer => Reviewer, from => From},
+    case Data of
+        #{branch := Branch, base := Base} when is_binary(Branch) ->
+            Opened#{branch => Branch, base => Base};
+        #{} ->
+            Opened
+    end.
+
+%% The worktree is there: the flow's files go in it, and the author starts.
+prepared(#{path := Path, branch := Branch, base := Base}, #{id := Id} = Data) ->
+    maybe
+        {ok, Dir} ?= shikisha_flow_file:dir(Path, Id),
+        _ = shikisha_flow_file:exclude(Path),
+        Ready = Data#{cwd := Path, dir := Dir, branch := Branch, base := Base},
+        {ok, Task} ?= brief(Ready),
+        _ = event(Ready, opened(Ready)),
+        Report = file(Ready, report),
+        {ok, Opened} ?= open(author, prompt({build, Branch, Task, Report}), Report, Ready),
+        notify(Opened),
+        {next_state, authoring, Opened#{task := Task}, poll()}
+    else
+        {error, Reason} -> failed(Reason, Data#{cwd := Path})
+    end.
+
+%% What the author of a build is given: the accepted plan, copied into the
+%% flow's directory, or the task as it came.
+brief(#{spec := none, task := Task}) ->
+    {ok, Task};
+brief(#{spec := Spec, dir := Dir}) ->
+    Plan = shikisha_flow_file:path(Dir, ~"plan.md"),
+    case file:write_file(Plan, Spec) of
+        ok -> {ok, <<"Implement the plan at ", Plan/binary, ".">>};
+        {error, Reason} -> {error, Reason}
     end.
 
 %% Where the flow works and what it starts from: a directory and a task, or
 %% a session the operator talked the work through with, which writes the
 %% spec first, in its own directory.
-source(#{from := From}) when is_integer(From) ->
+source(build, #{spec := Spec, cwd := Cwd}) when is_binary(Spec), is_binary(Cwd) ->
+    case filelib:is_dir(Cwd) of
+        true -> {ok, Cwd, none};
+        false -> {error, {not_a_directory, Cwd}}
+    end;
+source(build, #{from := _}) ->
+    {error, invalid_text};
+source(_Kind, #{from := From}) when is_integer(From) ->
     case shikisha:info(From) of
         #{cwd := Cwd, state := State} when State =/= exited -> {ok, Cwd, From};
         #{} -> {error, exited};
         {error, _} -> {error, not_found}
     end;
-source(#{cwd := Cwd, task := Task}) when is_binary(Cwd), is_binary(Task) ->
+source(_Kind, #{cwd := Cwd, task := Task}) when is_binary(Cwd), is_binary(Task) ->
     maybe
         true ?= filelib:is_dir(Cwd) orelse {error, {not_a_directory, Cwd}},
         true ?= shikisha_proto:valid(Task) andalso string:trim(Task) =/= <<>> orelse
             {error, invalid_text},
         {ok, Cwd, none}
     end;
-source(_Opts) ->
+source(_Kind, _Opts) ->
     {error, invalid_text}.
 
 begun(none, #{task := Task} = Data) ->
@@ -293,6 +425,14 @@ handle_event(info, {shikisha, Session, gone}, State, #{sessions := Sessions} = D
         true -> failed(session_gone, Data);
         false -> keep_state_and_data
     end;
+handle_event(info, {worktree, {ok, #{} = Tree}}, preparing, Data) ->
+    prepared(Tree, Data);
+handle_event(info, {worktree, {error, Reason}}, preparing, Data) ->
+    failed(Reason, Data);
+handle_event(info, {'DOWN', _Ref, process, _Pid, Reason}, preparing, Data) when
+    Reason =/= normal
+->
+    failed(no_worktree, Data);
 handle_event(internal, close, _State, Data) ->
     Closed = close(Data),
     notify(Closed),
@@ -308,8 +448,10 @@ handle_event({timeout, poll}, poll, State, Data) when ?WORKING(State) ->
 handle_event({timeout, poll}, poll, _State, _Data) ->
     keep_state_and_data.
 
+%% A flow of a build without the build's keys is a plan flow.
 code_change(_Old, State, Data, _Extra) ->
-    {ok, State, Data}.
+    Defaults = #{kind => plan, spec => none, base => none, branch => none, pr => none},
+    {ok, State, maps:merge(Defaults, Data)}.
 
 %% A session says it changed for every line its CLI writes. One look covers
 %% all that already came.
@@ -337,16 +479,15 @@ finished(briefing, #{step := #{file := Spec}} = Data) ->
             Plan = file(Next, plan),
             to(authoring, author, prompt({author, Task, Plan}), Plan, Next);
         {error, Reason} ->
-            again(Reason, Spec, Data)
+            again(briefing, Reason, Spec, Data)
     end;
-finished(authoring, #{step := #{file := Plan}} = Data) ->
-    case read(Plan, Data) of
+finished(authoring, #{step := #{file := Authored}} = Data) ->
+    case read(Authored, Data) of
         {ok, _Bin} ->
             Review = file(Data, review),
-            #{task := Task} = Data,
-            to(reviewing, reviewer, prompt({reviewer, Task, Plan, Review}), Review, Data);
+            to(reviewing, reviewer, review_prompt(Authored, Review, Data), Review, Data);
         {error, Reason} ->
-            again(Reason, Plan, Data)
+            again(authoring, Reason, Authored, Data)
     end;
 finished(reviewing, #{step := #{file := Review}, round := Round, rounds := Rounds} = Data) ->
     case read(Review, Data) of
@@ -358,41 +499,86 @@ finished(reviewing, #{step := #{file := Review}, round := Round, rounds := Round
                     gate(accepted, Data);
                 revise when Round < Rounds ->
                     Next = Data#{round := Round + 1},
-                    Plan = file(Next, plan),
-                    to(authoring, author, prompt({revise, Review, Plan}), Plan, Next);
+                    File = authored(Next),
+                    to(authoring, author, revise_prompt(Review, File, Next), File, Next);
                 revise ->
                     gate(round_limit, Data);
                 none ->
-                    again(no_verdict, Review, Data)
+                    again(reviewing, no_verdict, Review, Data)
             end;
         {error, Reason} ->
-            again(Reason, Review, Data)
+            again(reviewing, Reason, Review, Data)
+    end;
+finished(shipping, #{step := #{file := Pr}} = Data) ->
+    case read(Pr, Data) of
+        {ok, Bin} ->
+            Url = first_line(Bin),
+            _ = event(Data, #{event => shipped, pr => Url}),
+            Shipped = Data#{reason := shipped, pr := Url},
+            {next_state, done, Shipped, [{next_event, internal, close}]};
+        {error, Reason} ->
+            again(shipping, Reason, Pr, Data)
     end.
+
+first_line(Bin) ->
+    [Line | _] = binary:split(Bin, [~"\n", ~"\r\n"]),
+    string:trim(Line).
+
+%% The file the author writes in the current round.
+authored(#{kind := plan} = Data) -> file(Data, plan);
+authored(#{kind := build} = Data) -> file(Data, report).
+
+review_prompt(Plan, Review, #{kind := plan, task := Task}) ->
+    prompt({reviewer, Task, Plan, Review});
+review_prompt(Report, Review, #{kind := build, task := Task, round := Round} = Data) ->
+    Diff = diff(Data),
+    _ = event(Data, #{event => diff, round => Round, file => filename:basename(Diff)}),
+    prompt({build_reviewer, Task, Report, Diff, Review}).
+
+revise_prompt(Review, Plan, #{kind := plan}) -> prompt({revise, Review, Plan});
+revise_prompt(Review, Report, #{kind := build}) -> prompt({fix, Review, Report}).
+
+back_prompt(Note, Plan, #{kind := plan}) -> prompt({back, Note, Plan});
+back_prompt(Note, Report, #{kind := build}) -> prompt({back_build, Note, Report}).
+
+%% The diff of the branch for the reviewer to read, written by the flow so
+%% that the reviewer runs nothing.
+diff(#{cwd := Cwd, base := Base} = Data) ->
+    Diff = file(Data, diff),
+    Patch =
+        case shikisha_flow_git:diff(Cwd, Base) of
+            {ok, Bin} ->
+                Bin;
+            {error, _} ->
+                <<"The diff could not be written. Read it with: git diff ", Base/binary,
+                    "...HEAD\n">>
+        end,
+    _ = file:write_file(Diff, Patch),
+    Diff.
 
 %% A step that did not leave what it was asked for is asked once more, and
 %% then goes to the gate as it is.
-again(Reason, File, #{step := #{nudged := false}} = Data) ->
+again(State, Reason, File, #{step := #{nudged := false}} = Data) ->
     Prompt =
         case Reason of
             no_verdict -> {no_verdict, File};
             _ -> {missing, File}
         end,
-    State = state_of(Data),
     case give(prompt(Prompt), Data) of
         {ok, Given} ->
             {next_state, State, Given#{step := (maps:get(step, Given))#{nudged := true}}};
         {error, Why} ->
             failed(Why, Data)
     end;
-again(Reason, _File, Data) ->
+again(_State, Reason, _File, Data) ->
     gate(Reason, Data).
 
-state_of(#{step := #{role := sparring}}) -> briefing;
-state_of(#{step := #{role := author}}) -> authoring;
-state_of(#{step := #{role := reviewer}}) -> reviewing.
-
-decided(approve, From, Data) ->
+decided(approve, From, #{kind := plan} = Data) ->
     ended(done, approved, #{}, From, Data);
+decided(approve, From, #{kind := build, branch := Branch, dir := Dir} = Data) ->
+    _ = event(Data, #{event => decision, decision => approved}),
+    Pr = shikisha_flow_file:path(Dir, ~"pr.md"),
+    replied(From, to(shipping, author, prompt({ship, Branch, Pr}), Pr, Data));
 decided({reject, Reason}, From, Data) when is_binary(Reason) ->
     case shikisha_proto:valid(Reason) of
         true -> ended(rejected, rejected, #{note => Reason}, From, Data);
@@ -403,18 +589,18 @@ decided({back, Note}, From, #{round := Round} = Data) when is_binary(Note), Note
         true ->
             _ = event(Data, #{event => decision, decision => back, note => Note}),
             Next = Data#{round := Round + 1},
-            Plan = file(Next, plan),
-            case to(authoring, author, prompt({back, Note, Plan}), Plan, Next) of
-                {next_state, authoring, Moved, Actions} ->
-                    {next_state, authoring, Moved, [{reply, From, ok} | Actions]};
-                {next_state, failed, Failed} ->
-                    {next_state, failed, Failed, [{reply, From, {error, failed}}]}
-            end;
+            File = authored(Next),
+            replied(From, to(authoring, author, back_prompt(Note, File, Next), File, Next));
         false ->
             {keep_state_and_data, [{reply, From, {error, invalid_text}}]}
     end;
 decided(_Decision, From, _Data) ->
     {keep_state_and_data, [{reply, From, {error, invalid_text}}]}.
+
+replied(From, {next_state, failed, Failed}) ->
+    {next_state, failed, Failed, [{reply, From, {error, failed}}]};
+replied(From, {next_state, State, Moved, Actions}) ->
+    {next_state, State, Moved, [{reply, From, ok} | Actions]}.
 
 %% The operator is answered before the sessions are closed: stopping one
 %% can take seconds. The close is the next event, before any other.
@@ -516,6 +702,8 @@ file(#{dir := Dir, round := Round}, Kind) ->
         Dir, iolist_to_binary([atom_to_binary(Kind), $-, integer_to_binary(Round), ~".md"])
     ).
 
+event(#{dir := <<>>}, _Event) ->
+    ok;
 event(#{dir := Dir, id := Id}, Event) ->
     shikisha_flow_file:event(Dir, Event#{flow => Id}).
 
@@ -529,8 +717,12 @@ notify(#{id := Id}) ->
 described(State, #{id := Id, round := Round, reason := Reason, cwd := Cwd, dir := Dir} = Data) ->
     #{agents := #{author := Author, reviewer := Reviewer}, sessions := Sessions, from := From} =
         Data,
+    #{kind := Kind, branch := Branch, pr := Pr} = Data,
     #{
         id => Id,
+        kind => Kind,
+        branch => Branch,
+        pr => Pr,
         state => State,
         round => Round,
         reason => Reason,

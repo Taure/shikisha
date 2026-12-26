@@ -175,23 +175,25 @@ prepared(Changed) ->
 %% is held nothing is loaded: one that ran on would meet the new code with
 %% the state of the old.
 %%
-%% The sessions are asked first and the fleet and the server last, and all of
-%% it within `?HOLD_MS`: a console calls the fleet with a time limit, so the
-%% fleet is never held while a busy session is waited for.
+%% The flows are asked first, as they call the sessions, then the sessions,
+%% and the fleet and the server last, and all of it within `?HOLD_MS`: a
+%% console calls the fleet with a time limit, so the fleet is never held
+%% while a busy session is waited for.
 swap(Prepared, Modules) ->
     Deadline = erlang:monotonic_time(millisecond) + ?HOLD_MS,
     try
         maybe
+            {ok, Flows} ?= held(flows(Modules), Deadline, []),
             {ok, Sessions} ?= held(sessions(Modules, []), Deadline, []),
             {ok, Keepers} ?= held(keepers(Modules), Deadline, []),
             %% With the fleet held no session starts. One that started while
             %% the others were asked is asked now.
             {ok, Late} ?= held(sessions(Modules, Sessions), Deadline, []),
             ok ?= finished(Prepared),
-            carried(Sessions ++ Late ++ Keepers)
+            carried(Flows ++ Sessions ++ Late ++ Keepers)
         end
     after
-        released(sessions(Modules, []) ++ keepers(Modules))
+        released(flows(Modules) ++ sessions(Modules, []) ++ keepers(Modules))
     end.
 
 finished(Prepared) ->
@@ -208,6 +210,15 @@ sessions(Modules, Known) ->
             Vsn = vsn(shikisha_session),
             Pids = shikisha_session_sup:pids() -- [Pid || {Pid, _, _} <- Known],
             [{Pid, shikisha_session, {change, Vsn}} || Pid <- Pids];
+        false ->
+            []
+    end.
+
+flows(Modules) ->
+    case lists:member(shikisha_flow, Modules) of
+        true ->
+            Vsn = vsn(shikisha_flow),
+            [{Pid, shikisha_flow, {change, Vsn}} || Pid <- shikisha_flow_sup:pids()];
         false ->
             []
     end.
