@@ -96,7 +96,12 @@ session has; a budget of the flow as a whole is still to come.
                                                          \-> failed
 
 It opens its sessions through `shikisha_fleet` like any other session, so
-admission, `max_sessions` and the free memory check apply. A step is done
+admission, `max_sessions` and the free memory check apply. A session the
+daemon has no room for is not a failure: the flow goes to `waiting` with
+the step it could not start held, its reason `at_capacity` or `low_memory`,
+rings the console's bell once, and tries again every five seconds. Close a
+session, or raise the limit, and it goes on. A waiting flow can be rejected.
+Any other refusal fails the flow. A step is done
 when its session goes idle after the turn and the file it was asked to write
 exists. A session that waits on a permission request keeps the flow waiting;
 the request is answered by the operator as it is today.

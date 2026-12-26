@@ -64,6 +64,7 @@
     flow_back/1,
     flow_nudge/1,
     flow_rounds/1,
+    flow_slot/1,
     flow_reject/1,
     flow_refused/1,
     flow_from/1,
@@ -135,6 +136,7 @@ all() ->
         flow_back,
         flow_nudge,
         flow_rounds,
+        flow_slot,
         flow_reject,
         flow_refused,
         flow_from,
@@ -1030,6 +1032,33 @@ flow_rounds(Config) ->
     ok = application:set_env(shikisha, flow_rounds, 1),
     {ok, Flow} = shikisha:start_flow(#{cwd => repo(Config, "rounds"), task => ~"revise once"}),
     #{round := 1, reason := round_limit} = flow(Flow, at_gate).
+
+%% A reviewer the daemon has no room for is waited for, not a failure: the
+%% flow holds the step and goes on once a session can start. It can be
+%% rejected while it waits.
+flow_slot(Config) ->
+    ok = application:set_env(shikisha, max_sessions, 1),
+    {ok, Flow} = shikisha:start_flow(#{cwd => repo(Config, "slot"), task => ~"add x"}),
+    #{reason := at_capacity, round := 1, dir := Dir, sessions := Sessions} =
+        flow(Flow, waiting),
+    ?assertEqual([author], maps:keys(Sessions)),
+    {error, not_at_gate} = shikisha:decide(Flow, approve),
+    timer:sleep(6000),
+    #{state := waiting} = shikisha:flow(Flow),
+    [_] = [Event || #{~"event" := ~"waiting"} = Event <- events(Dir)],
+    ok = application:set_env(shikisha, max_sessions, 2),
+    #{reason := accepted, sessions := #{reviewer := _}} = flow(Flow, at_gate),
+    {ok, Review} = file:read_file(filename:join(Dir, "review-1.md")),
+    accept = shikisha_flow:verdict(Review),
+    ok = shikisha:decide(Flow, approve),
+    _ = flow(Flow, done),
+    until(fun() -> shikisha:sessions() =:= [] end),
+    ok = application:set_env(shikisha, max_sessions, 1),
+    {ok, Other} = shikisha:start_flow(#{cwd => repo(Config, "slot2"), task => ~"add y"}),
+    _ = flow(Other, waiting),
+    ok = shikisha:decide(Other, {reject, ~"not now"}),
+    #{reason := rejected} = flow(Other, rejected),
+    until(fun() -> shikisha:sessions() =:= [] end).
 
 flow_reject(Config) ->
     {ok, Flow} = shikisha:start_flow(#{cwd => repo(Config, "reject"), task => ~"add x"}),

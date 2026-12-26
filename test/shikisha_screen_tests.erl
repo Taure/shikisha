@@ -944,6 +944,8 @@ flow_view_test() ->
 called_test() ->
     ?assert(shikisha_screen:called([flow(2, reviewing)], [flow(2, at_gate)])),
     ?assert(shikisha_screen:called([flow(2, authoring)], [flow(2, failed)])),
+    ?assert(shikisha_screen:called([flow(2, authoring)], [flow(2, waiting)])),
+    ?assertNot(shikisha_screen:called([flow(2, waiting)], [flow(2, waiting)])),
     ?assertNot(shikisha_screen:called([flow(2, at_gate)], [flow(2, at_gate)])),
     ?assertNot(shikisha_screen:called([], [flow(2, at_gate)])),
     ?assertNot(shikisha_screen:called([flow(2, at_gate)], [flow(2, done)])).

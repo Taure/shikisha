@@ -3,6 +3,26 @@
 -include_lib("eunit/include/eunit.hrl").
 -include_lib("kernel/include/file.hrl").
 
+waiting_test_() ->
+    Json = json_entry(waiting(1)),
+    #{~"held" := Held} = Json,
+    Decode = fun(Entry) -> [Id || #{id := Id} <- shikisha_flow_store:decode(file([Entry]))] end,
+    [
+        ?_assertEqual(
+            [waiting(1)],
+            shikisha_flow_store:decode(iolist_to_binary(shikisha_flow_store:encode([waiting(1)])))
+        ),
+        %% A file from before steps were held.
+        ?_assertEqual([1], Decode(maps:remove(~"held", good(1)))),
+        ?_assertEqual([], Decode(maps:remove(~"held", Json))),
+        ?_assertEqual([], Decode(Json#{~"held" => null})),
+        ?_assertEqual([], Decode((good(1))#{~"held" => Held})),
+        ?_assertEqual([], Decode(Json#{~"held" => Held#{~"state" => ~"at_gate"}})),
+        ?_assertEqual([], Decode(Json#{~"held" => Held#{~"role" => ~"sparring"}})),
+        ?_assertEqual([], Decode(Json#{~"held" => Held#{~"file" => ~"/elsewhere/review-1.md"}})),
+        ?_assertEqual([], Decode(Json#{~"held" => Held#{~"prompt" => 7}}))
+    ].
+
 round_trip_test() ->
     Entries = [entry(2), (entry(1))#{step := none, from := 5, base := none, branch := none}],
     Decoded = shikisha_flow_store:decode(iolist_to_binary(shikisha_flow_store:encode(Entries))),
@@ -112,7 +132,21 @@ entry(Id) ->
         pr => none,
         files => [~"plan.md", ~"report-1.md", ~"diff-1.md", ~"review-1.md", ~"report-2.md"],
         started => 1798000000,
-        spent => #{3 => {2, 0.5}, 4 => {1, 0}}
+        spent => #{3 => {2, 0.5}, 4 => {1, 0}},
+        held => none
+    }.
+
+waiting(Id) ->
+    (entry(Id))#{
+        state := waiting,
+        reason := at_capacity,
+        step := none,
+        held := #{
+            state => reviewing,
+            role => reviewer,
+            file => ~"/w/.shikisha/flows/x/review-1.md",
+            prompt => ~"review\n\nWrite to: /w/.shikisha/flows/x/review-1.md"
+        }
     }.
 
 %% An entry as the file holds it.

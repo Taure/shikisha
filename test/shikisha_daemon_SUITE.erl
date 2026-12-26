@@ -25,6 +25,7 @@
     restart/1,
     flow_restart/1,
     flow_resume_step/1,
+    flow_restart_waiting/1,
     forgotten/1,
     fleet_restart/1,
     not_restored/1,
@@ -81,6 +82,7 @@ all() ->
         restart,
         flow_restart,
         flow_resume_step,
+        flow_restart_waiting,
         forgotten,
         fleet_restart,
         not_restored,
@@ -138,6 +140,7 @@ init_per_testcase(_Case, Config) ->
 
 end_per_testcase(_Case, Config) ->
     _ = application:stop(shikisha),
+    ok = application:unset_env(shikisha, max_sessions),
     ok = application:unset_env(shikisha, socket),
     file:del_dir_r(config(dir, Config)).
 
@@ -604,6 +607,18 @@ flow_resume_step(Config) ->
     ?assert(lists:member(~"review-2.md", Files)),
     {ok, Written} = file:read_file(Review),
     accept = shikisha_flow:verdict(Written).
+
+%% A flow waiting for a session is still waiting after a restart, and goes
+%% on once there is room.
+flow_restart_waiting(Config) ->
+    ok = application:set_env(shikisha, max_sessions, 1),
+    {ok, Flow} = shikisha:start_flow(#{cwd => repo(Config), task => ~"add x"}),
+    #{reason := at_capacity} = flow(Flow, waiting),
+    until(fun() -> [State || #{state := State} <- flows_saved(Config)] =:= [waiting] end),
+    ok = restart(),
+    #{state := waiting, reason := at_capacity} = shikisha:flow(Flow),
+    ok = application:set_env(shikisha, max_sessions, 2),
+    #{reason := accepted, round := 1} = flow(Flow, at_gate).
 
 forgotten(Config) ->
     {ok, Client} = shikisha_client:attach(path(Config)),

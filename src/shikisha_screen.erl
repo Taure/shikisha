@@ -1349,14 +1349,16 @@ alert(Before, After) ->
         After
     ).
 
-%% True when a flow came to its gate or failed between two views. A flow not
-%% seen before is not one that changed.
+%% True when a flow came to its gate, failed or began waiting for a session
+%% between two views. A flow not seen before is not one that changed.
 -spec called([term()], [term()]) -> boolean().
 called(Before, After) ->
     Was = #{Id => State || #{id := Id, state := State} <- Before},
     lists:any(
         fun
-            (#{id := Id, state := State}) when State =:= at_gate; State =:= failed ->
+            (#{id := Id, state := State}) when
+                State =:= at_gate; State =:= failed; State =:= waiting
+            ->
                 is_map_key(Id, Was) andalso maps:get(Id, Was) =/= State;
             (_Flow) ->
                 false
