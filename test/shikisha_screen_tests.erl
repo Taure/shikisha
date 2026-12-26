@@ -788,6 +788,31 @@ frame_footer_test() ->
     ?assertEqual(40, string:length(Text)),
     ?assertEqual(~"bab▏", string:slice(Text, 36)).
 
+%% f asks for a directory, then the task; h hands the selected session's
+%% talk to a flow.
+flow_test() ->
+    Sessions = [session(7)],
+    {Asking, []} = shikisha_screen:key({char, $f}, ui(), Sessions),
+    ?assertMatch(#{mode := {input, flow_directory, ~""}}, Asking),
+    {Typed, []} = shikisha_screen:key({paste, ~"/w\n"}, Asking, Sessions),
+    {Task, []} = shikisha_screen:key(enter, Typed, Sessions),
+    ?assertMatch(#{mode := {input, {flow_task, ~"/w"}, ~""}}, Task),
+    ?assertMatch(
+        {#{note := ~"a flow needs a task"}, []}, shikisha_screen:key(enter, Task, Sessions)
+    ),
+    {Going, []} = shikisha_screen:key({paste, ~"add x"}, Task, Sessions),
+    ?assertMatch(
+        {#{mode := normal}, [{flow, #{cwd := ~"/w", task := ~"add x"}}]},
+        shikisha_screen:key(enter, Going, Sessions)
+    ),
+    {Here, []} = shikisha_screen:key(enter, Asking, Sessions),
+    ?assertMatch(#{mode := {input, {flow_task, ~"/work"}, ~""}}, Here),
+    ?assertMatch(
+        {_, [{flow, #{from := 7}}]},
+        shikisha_screen:key({char, $h}, (ui())#{selected := 7}, Sessions)
+    ),
+    ?assertEqual({ui(), []}, shikisha_screen:key({char, $h}, ui(), Sessions)).
+
 help_test() ->
     Sessions = [session(7, awaiting_permission)],
     Ui = (ui())#{selected := 7},

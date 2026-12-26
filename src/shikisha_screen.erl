@@ -36,6 +36,8 @@
     message
     | {reason, binary()}
     | directory
+    | flow_directory
+    | {flow_task, binary()}
     | search
     | title
     | {prompt, binary(), binary()}
@@ -108,6 +110,7 @@
     | {fresh, id()}
     | {interrupt, id()}
     | {close, id()}
+    | {flow, #{cwd => binary(), task => binary(), from => id()}}
     | quit.
 %% `log` holds the lines from `first` on, the oldest first.
 -type view() :: #{
@@ -184,6 +187,7 @@
     {~"up down j k", ~"select a session"},
     {~"tab", ~"jump to the next session that waits on you"},
     {~"n", ~"new session: directory, then a first prompt; tab picks the agent, then its mode"},
+    {~"f  h", ~"new flow: directory, then the task; h hands this session's talk to a flow"},
     {~"i enter", ~"write a message; alt+enter adds a line"},
     {~"a  d  D", ~"allow or deny the oldest permission request; D says why"},
     {~"v", ~"read the whole request before you answer"},
@@ -197,8 +201,7 @@
     {~"t", ~"show or hide what the tools gave back"},
     {~"z", ~"the log on the whole screen; up down then scroll it a row"},
     {~"/", ~"search the log; [ older match, ] newer, esc clears"},
-    {~"b", ~"bell on or off"},
-    {~"q", ~"detach; the sessions keep running"},
+    {~"b  q", ~"bell on or off; q detaches, the sessions keep running"},
     {~"?", ~"this list"}
 ]).
 
@@ -764,6 +767,8 @@ normal(Key, Ui, _Sessions) when Key =:= bottom; Key =:= {char, $G} ->
     {Ui#{scroll := follow, move := 0, hop := 0}, []};
 normal({char, $n}, Ui, _Sessions) ->
     {Ui#{mode := {input, directory, ~""}, agent := claude}, []};
+normal({char, $f}, Ui, _Sessions) ->
+    {Ui#{mode := {input, flow_directory, ~""}}, []};
 normal({char, $q}, Ui, _Sessions) ->
     {Ui, [quit]};
 normal(stop, Ui, _Sessions) ->
@@ -810,6 +815,8 @@ normal({char, $r}, #{selected := Id} = Ui, Sessions) ->
     {Ui#{mode := {input, title, Title}}, []};
 normal({char, $o}, Ui, _Sessions) ->
     {Ui#{mode := transcript}, []};
+normal({char, $h}, #{selected := Id} = Ui, _Sessions) ->
+    {Ui, [{flow, #{from => Id}}]};
 normal({char, $x}, #{selected := Id} = Ui, _Sessions) ->
     {Ui, [{close, Id}]};
 normal({char, $/}, Ui, _Sessions) ->
@@ -902,7 +909,9 @@ input({char, Char}, Kind, Text, Ui) ->
     {Ui#{mode := {input, Kind, <<Text/binary, Char/utf8>>}}, []};
 input({paste, Pasted}, _Kind, Text, Ui) when byte_size(Text) + byte_size(Pasted) > ?INPUT_MAX ->
     {Ui#{note := ~"that paste is too long"}, []};
-input({paste, Pasted}, Kind, Text, Ui) when Kind =:= directory; Kind =:= search; Kind =:= title ->
+input({paste, Pasted}, Kind, Text, Ui) when
+    Kind =:= directory; Kind =:= flow_directory; Kind =:= search; Kind =:= title
+->
     Line = binary:replace(Pasted, ~"\n", <<>>, [global]),
     {Ui#{mode := {input, Kind, <<Text/binary, Line/binary>>}}, []};
 input({paste, Pasted}, Kind, Text, Ui) ->
@@ -926,6 +935,13 @@ input(_Key, _Kind, _Text, Ui) ->
 
 submit(directory, Text, Ui) ->
     {Ui#{mode := {input, {prompt, directory(Text, Ui), ~""}, ~""}}, []};
+submit(flow_directory, Text, Ui) ->
+    {Ui#{mode := {input, {flow_task, directory(Text, Ui)}, ~""}}, []};
+submit({flow_task, Dir}, Text, Ui) ->
+    case string:trim(Text) of
+        <<>> -> {Ui#{note := ~"a flow needs a task"}, []};
+        _ -> {Ui, [{flow, #{cwd => Dir, task => Text}}]}
+    end;
 submit({prompt, Dir, Mode}, Text, #{agent := Agent} = Ui) ->
     Opts = #{cwd => Dir, prompt => Text, mode => Mode},
     Given = #{Key => Value || Key := Value <- Opts, Value =/= ~""},
@@ -1665,6 +1681,8 @@ heading(Kind, _Agent) ->
     prompt(Kind).
 
 prompt(message) -> ~" message> ";
+prompt(flow_directory) -> ~" flow directory (enter for here)> ";
+prompt({flow_task, _Dir}) -> ~" task for the flow> ";
 prompt({reason, _}) -> ~" deny, tell it why (enter for no reason)> ";
 prompt(search) -> ~" search the log (enter for none)> ";
 prompt(title) -> ~" title> ";

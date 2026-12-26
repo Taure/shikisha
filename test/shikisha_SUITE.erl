@@ -66,6 +66,7 @@
     flow_rounds/1,
     flow_reject/1,
     flow_refused/1,
+    flow_from/1,
     closed_port/1
 ]).
 
@@ -133,6 +134,7 @@ all() ->
         flow_rounds,
         flow_reject,
         flow_refused,
+        flow_from,
         closed_port
     ].
 
@@ -1033,6 +1035,26 @@ flow_refused(Config) ->
     {error, {not_a_directory, _}} = shikisha:start_flow(#{cwd => ~"/no/such/dir", task => ~"x"}),
     {error, invalid_text} = shikisha:start_flow(#{cwd => Repo, task => <<>>}),
     [] = shikisha:sessions().
+
+%% A flow from a session the operator talked the work through with: that
+%% session writes the spec, the flow plans from it, and the session is not
+%% the flow's to close.
+flow_from(Config) ->
+    Repo = repo(Config, "from"),
+    {ok, Talk} = shikisha:start_session(#{agent => opencode, cwd => Repo}),
+    _ = state(Talk, idle),
+    {error, not_found} = shikisha:start_flow(#{from => Talk + 1000}),
+    {ok, Flow} = shikisha:start_flow(#{from => Talk, reviewer => vibe}),
+    #{round := 1, reason := accepted, dir := Dir, from := Talk, sessions := Sessions} =
+        flow(Flow, at_gate),
+    ?assertNot(lists:member(Talk, maps:values(Sessions))),
+    {ok, ~"a plan\n"} = file:read_file(filename:join(Dir, "spec.md")),
+    {ok, _} = file:read_file(filename:join(Dir, "plan-1.md")),
+    [~"spec.md", ~"plan-1.md", ~"review-1.md"] =
+        [File || #{~"event" := ~"written", ~"file" := File} <- events(Dir)],
+    ok = shikisha:decide(Flow, approve),
+    _ = flow(Flow, done),
+    until(fun() -> [Id || #{id := Id} <- shikisha:sessions()] =:= [Talk] end).
 
 repo(Config, Name) ->
     Repo = filename:join(config(priv_dir, Config), Name),

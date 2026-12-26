@@ -183,6 +183,11 @@ touches:
 2. `shikisha_flow` with the `plan` flow, files, verdict, gate, and the
    commands for it. Done: `shikisha flows` and `flow wait` run it without an
    inbox view.
+2a. The front door. Done: `f` in the console starts a flow; `h`, or
+   `flow plan --from ID`, has a session the operator talked the work through
+   with write `spec.md` (Goal, Decisions, Constraints, Out of scope, Done
+   when, Open questions; the layout of GitHub Spec Kit's spec), and the flow
+   plans from it. A plan ends with a Tasks section.
 3. Saved flows that resume after a daemon restart, and `.shikisha/flows.json`.
 4. `build` and `review` flows.
 5. The inbox view in the console.

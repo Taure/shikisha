@@ -264,6 +264,14 @@ press([], Ui, _Client) ->
 
 act([quit | _], _Ui, _Client) ->
     quit;
+act([{flow, _} = Action | Actions], Ui, Client) ->
+    Note =
+        case shikisha_client:call(Client, Action) of
+            {ok, Id} when is_integer(Id) -> <<"flow ", (integer_to_binary(Id))/binary, " started">>;
+            {error, Reason} -> shikisha_screen:reason(Reason);
+            _ -> shikisha_screen:reason(unknown)
+        end,
+    act(Actions, Ui#{note := Note}, Client);
 act([Action | Actions], Ui, Client) ->
     case shikisha_client:call(Client, Action) of
         {ok, Id} when is_integer(Id) -> act(Actions, shikisha_screen:select(Id, Ui), Client);

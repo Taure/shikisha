@@ -58,6 +58,7 @@ _build/default/bin/shikisha
 | `shikisha allow ID REQUEST` | allow that permission request |
 | `shikisha deny ID REQUEST [REASON]` | deny it, and tell the session why |
 | `shikisha flow plan [--author AGENT] [--reviewer AGENT] DIR TEXT` | start a plan flow in `DIR`; prints its id |
+| `shikisha flow plan [--author AGENT] [--reviewer AGENT] --from ID` | have session `ID` write a spec of what you talked about, then plan from it |
 | `shikisha flows` | list the flows, one per line |
 | `shikisha flow wait ID [SECONDS]` | wait until a flow is at its gate or ended, and print its state |
 | `shikisha flow approve ID` | approve a flow at its gate |
@@ -67,6 +68,8 @@ _build/default/bin/shikisha
 | Key | Action |
 | --- | --- |
 | `n` | new session: directory, then an optional first prompt; `tab` at the directory picks the agent |
+| `f` | new flow: directory, then the task |
+| `h` | hand the selected session's talk to a flow: it writes `spec.md`, the flow plans from it |
 | `i` or `enter` | send a message to the selected session |
 | `a` / `d` | allow or deny the oldest permission request |
 | `D` | deny and tell the session why |
@@ -184,7 +187,13 @@ three rounds have passed. Then the flow waits at its gate for you to approve,
 reject or send it back. By default opencode writes and vibe reviews; set
 `flow_roles`, `flow_families` and `flow_rounds` in the app env, or give
 `--author` and `--reviewer`. The files and an event log are in
-`.shikisha/flows/` of `DIR`. The design, and what is still to come, is in
+`.shikisha/flows/` of `DIR`.
+
+To think something through first, talk it over in an ordinary session, then
+press `h` on it (or `shikisha flow plan --from ID`). That session writes a
+short `spec.md` (goal, decisions, constraints, out of scope, done when, open
+questions) and the flow plans from it. The session stays yours: the flow
+does not close it. The design, and what is still to come, is in
 [docs/flows.md](docs/flows.md).
 
 ## Other agents

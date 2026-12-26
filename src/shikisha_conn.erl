@@ -33,7 +33,7 @@
 
 -export_type([request/0]).
 
--define(VERSION, 16).
+-define(VERSION, 17).
 -define(TURN_MS, 5000).
 
 -spec start_link(gen_tcp:socket()) -> pid().
@@ -136,9 +136,14 @@ flow_waited(Socket, Id) ->
 
 flow_waits(Id) ->
     case shikisha:flow(Id) of
-        #{state := State} when State =:= authoring; State =:= reviewing -> {waiting, {flow, Id}};
-        #{state := State} -> {ok, State};
-        {error, Reason} -> {error, Reason}
+        #{state := State} when
+            State =:= at_gate; State =:= done; State =:= rejected; State =:= failed
+        ->
+            {ok, State};
+        #{state := _Working} ->
+            {waiting, {flow, Id}};
+        {error, Reason} ->
+            {error, Reason}
     end.
 
 push(Socket, Term) ->
@@ -220,7 +225,7 @@ handle({shutdown, forget}) ->
     _ = shikisha_server:shutdown(forget),
     ok;
 handle({flow, Opts}) when is_map(Opts) ->
-    shikisha:start_flow(maps:with([cwd, task, author, reviewer], Opts));
+    shikisha:start_flow(maps:with([cwd, task, from, author, reviewer], Opts));
 handle(flows) ->
     shikisha:flows();
 handle({flow_wait, Id}) when is_integer(Id) ->

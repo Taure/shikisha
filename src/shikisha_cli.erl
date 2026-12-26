@@ -50,6 +50,8 @@ usage() ->
     "       shikisha deny ID REQUEST [REASON]    deny it, and tell the session why\n"
     "       shikisha flow plan [--author AGENT] [--reviewer AGENT] DIR TEXT\n"
     "                                            start a plan flow in DIR; prints its id\n"
+    "       shikisha flow plan [--author AGENT] [--reviewer AGENT] --from ID\n"
+    "                                            have session ID write a spec, then plan from it\n"
     "       shikisha flows                       list the flows, one per line\n"
     "       shikisha flow wait ID [SECONDS]      wait until a flow is at its gate or ended; prints its state\n"
     "       shikisha flow approve ID             approve a flow at its gate\n"
@@ -201,7 +203,14 @@ planned([Flag, Name | Rest], Opts) when Flag =:= ~"--author"; Flag =:= ~"--revie
         {false, {ok, Agent}} -> planned(Rest, Opts#{Role => Agent});
         _ -> usage
     end;
-planned([Dir | Words], Opts) when Dir =/= <<>>, Dir =/= ~"--author", Dir =/= ~"--reviewer" ->
+planned([~"--from", Session], Opts) ->
+    case id(Session) of
+        {ok, From} -> {ok, {flow_plan, Opts#{from => From}}};
+        error -> usage
+    end;
+planned([Dir | Words], Opts) when
+    Dir =/= <<>>, Dir =/= ~"--author", Dir =/= ~"--reviewer", Dir =/= ~"--from"
+->
     case spaced(Words) of
         blank -> usage;
         Task -> {ok, {flow_plan, Opts#{cwd => Dir, task => Task}}}
