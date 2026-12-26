@@ -51,12 +51,15 @@
     | help
     | transcript
     | inbox
+    | {flow, pos_integer(), binary(), non_neg_integer()}
     | {view, binary(), non_neg_integer()}
     | {input, kind(), binary()}.
 %% What waits on the operator, named by what it is, so that a key acts on the
 %% entry that was seen and not on whatever took its place.
 -type waits_key() :: {request, id()} | {turn, id()} | {gate, pos_integer()}.
--type waiting() :: #{key := waits_key(), text := binary(), where := binary()}.
+-type waiting() :: #{
+    key := waits_key(), text := binary(), where := binary(), files => [binary()]
+}.
 %% A search of the log. `at` counts matching lines from the newest one. `seek/3`
 %% fills in how many there are and which log line `at` is, and scrolls to it
 %% when `jump` is set.
@@ -89,7 +92,8 @@
     bell := boolean(),
     agent := shikisha_driver:agent(),
     find := find() | none,
-    page := {binary(), pos_integer(), [line()]} | none,
+    page := {term(), pos_integer(), [line()]} | none,
+    files := [binary()],
     beat := non_neg_integer(),
     inbox := [waiting()],
     pick := waits_key() | none
@@ -135,7 +139,8 @@
     first => non_neg_integer(),
     free_mb := non_neg_integer() | undefined,
     now := integer(),
-    flows => [term()]
+    flows => [term()],
+    file => {pos_integer(), binary(), term()}
 }.
 -type sgr() ::
     bold
@@ -243,7 +248,8 @@ new(Cwd, Home) ->
         page => none,
         beat => 0,
         inbox => [],
-        pick => none
+        pick => none,
+        files => []
     }.
 
 %% Returns the keys and what is left of a paste whose end has not been read
@@ -363,6 +369,8 @@ viewing(#{mode := {input, {answer, Request, _, _}, _}} = Ui, Sessions) ->
         [#{id := Request}] -> Ui#{page := none};
         _ -> Ui#{mode := normal, page := none, note := ~"the questions you were answering are gone"}
     end;
+viewing(#{mode := {flow, _, _, _}} = Ui, _Sessions) ->
+    Ui;
 viewing(Ui, _Sessions) ->
     Ui#{page := none}.
 
@@ -437,13 +445,16 @@ entries(#{sessions := Sessions} = View) ->
         waits(Info)
     ],
     Gates = [
-        #{key => {gate, Id}, text => gate(Info), where => Cwd}
+        #{key => {gate, Id}, text => gate(Info), where => Cwd, files => names(Info)}
      || #{id := Id, state := at_gate, cwd := Cwd} = Info <- maps:get(flows, View, []),
         is_integer(Id),
         Id > 0,
         is_binary(Cwd)
     ],
     [Entry || {_Since, Entry} <- lists:keysort(1, Asked ++ Turns)] ++ Gates.
+
+names(#{files := Files}) when is_list(Files) -> [Name || Name <- Files, is_binary(Name)];
+names(_Info) -> [].
 
 gate(#{id := Id} = Info) ->
     Kind =
@@ -470,6 +481,15 @@ gate(#{id := Id} = Info) ->
 waiting(#{inbox := Entries}) ->
     length(Entries).
 
+sought(#{mode := {flow, Id, Name, Scroll}} = Ui, #{sessions := Sessions} = View, {Cols, Rows}) ->
+    {_Room, Body} = layout(Ui, Sessions, Rows),
+    Files =
+        case [names(Info) || #{id := Flow} = Info <- maps:get(flows, View, []), Flow =:= Id] of
+            [Given] -> Given;
+            [] -> maps:get(files, Ui)
+        end,
+    Paged = read_page(Ui#{height := most(1, Body), files := Files}, View, most(2, Cols)),
+    Paged#{mode := {flow, Id, Name, least(Scroll, most(0, length(page(Paged)) - Body))}};
 sought(#{mode := {view, Request, Scroll}} = Ui, #{sessions := Sessions}, {Cols, Rows}) ->
     {_Room, Body} = layout(Ui, Sessions, Rows),
     Paged = paged(Ui#{height := most(1, Body)}, Sessions, most(2, Cols)),
@@ -806,6 +826,8 @@ key(_Key, #{mode := transcript} = Ui, _Sessions) ->
     {Ui#{mode := normal}, []};
 key(Key, #{mode := inbox} = Ui, _Sessions) ->
     inbox(Key, Ui#{note := ~""});
+key(Key, #{mode := {flow, Id, Name, Scroll}} = Ui, _Sessions) ->
+    flow_view(Key, Id, Name, Scroll, Ui#{note := ~""});
 key(Key, #{mode := {view, Request, Scroll}} = Ui, Sessions) ->
     case pending(Ui, Sessions) of
         [#{id := Request}] when Key =:= {char, $a}, is_integer(map_get(selected, Ui)) ->
@@ -1209,6 +1231,18 @@ inbox_session(enter, Id, Ui) ->
 inbox_session(_Key, _Id, Ui) ->
     {Ui, []}.
 
+inbox_gate(enter, Id, #{inbox := Entries} = Ui) ->
+    Files =
+        case [Names || #{key := {gate, Gate}, files := Names} <- Entries, Gate =:= Id] of
+            [Given | _] -> Given;
+            [] -> []
+        end,
+    Name =
+        case Files of
+            [] -> <<>>;
+            _ -> lists:last(Files)
+        end,
+    {Ui#{mode := {flow, Id, Name, 0}, files := Files, page := none}, []};
 inbox_gate({char, $a}, Id, Ui) ->
     {Ui, [{decide, Id, approve}]};
 inbox_gate({char, $x}, Id, Ui) ->
@@ -1217,6 +1251,51 @@ inbox_gate({char, $s}, Id, Ui) ->
     {Ui#{mode := {input, {flow_back, Id}, ~""}}, []};
 inbox_gate(_Key, _Id, Ui) ->
     {Ui, []}.
+
+%% The view of a flow's files: one file at a time, the newest first. It
+%% decides the flow it names, whatever the inbox holds by then.
+flow_view(Key, Id, Name, Scroll, Ui) when Key =:= up; Key =:= {char, $k} ->
+    {Ui#{mode := {flow, Id, Name, most(0, Scroll - 1)}}, []};
+flow_view(Key, Id, Name, Scroll, Ui) when Key =:= down; Key =:= {char, $j} ->
+    {Ui#{mode := {flow, Id, Name, Scroll + 1}}, []};
+flow_view(Key, Id, Name, Scroll, #{height := Height} = Ui) when
+    Key =:= page_up; Key =:= half_up
+->
+    {Ui#{mode := {flow, Id, Name, most(0, Scroll - Height)}}, []};
+flow_view(Key, Id, Name, Scroll, #{height := Height} = Ui) when
+    Key =:= page_down; Key =:= half_down; Key =:= {char, $\s}
+->
+    {Ui#{mode := {flow, Id, Name, Scroll + Height}}, []};
+flow_view(Key, Id, Name, _Scroll, Ui) when Key =:= top; Key =:= {char, $g} ->
+    {Ui#{mode := {flow, Id, Name, 0}}, []};
+flow_view(Key, Id, Name, _Scroll, Ui) when Key =:= bottom; Key =:= {char, $G} ->
+    {Ui#{mode := {flow, Id, Name, length(page(Ui))}}, []};
+flow_view(Key, Id, Name, _Scroll, #{files := Files} = Ui) when Key =:= tab; Key =:= {char, $]} ->
+    {Ui#{mode := {flow, Id, beside(1, Name, Files), 0}, page := none}, []};
+flow_view({char, $[}, Id, Name, _Scroll, #{files := Files} = Ui) ->
+    {Ui#{mode := {flow, Id, beside(-1, Name, Files), 0}, page := none}, []};
+flow_view({char, $a}, Id, _Name, _Scroll, Ui) ->
+    {Ui, [{decide, Id, approve}]};
+flow_view({char, $x}, Id, _Name, _Scroll, Ui) ->
+    {Ui#{mode := {input, {flow_reject, Id}, ~""}}, []};
+flow_view({char, $s}, Id, _Name, _Scroll, Ui) ->
+    {Ui#{mode := {input, {flow_back, Id}, ~""}}, []};
+flow_view(Key, _Id, _Name, _Scroll, Ui) when
+    Key =:= esc; Key =:= stop; Key =:= {char, $q}; Key =:= {char, $w}
+->
+    {Ui#{mode := inbox, page := none}, []};
+flow_view(_Key, _Id, _Name, _Scroll, Ui) ->
+    {Ui, []}.
+
+beside(_Step, Name, []) ->
+    Name;
+beside(Step, Name, Files) ->
+    At =
+        case position(Name, Files) of
+            undefined -> length(Files);
+            Index -> Index
+        end,
+    lists:nth((At - 1 + Step + length(Files)) rem length(Files) + 1, Files).
 
 picked(_Step, #{inbox := []} = Ui) ->
     Ui;
@@ -1456,6 +1535,17 @@ age(Seconds) -> format("~bh", [Seconds div 3600]).
 
 rule(#{mode := help}, _Chosen, Cols, _Body, _Behind) ->
     titled(~"── keys ", Cols);
+rule(#{mode := {flow, Id, Name, Scroll}, files := Files} = Ui, _Chosen, Cols, Body, _Behind) ->
+    Total = length(page(Ui)),
+    Of =
+        case position(Name, Files) of
+            undefined -> <<>>;
+            At -> format(" · file ~b of ~b", [At, length(Files)])
+        end,
+    Label = format("── flow ~b · ~ts~ts · rows ~b-~b of ~b ", [
+        Id, Name, Of, least(Scroll + 1, Total), least(Scroll + Body, Total), Total
+    ]),
+    titled(Label, Cols);
 rule(#{mode := inbox, inbox := Entries}, _Chosen, Cols, _Body, _Behind) ->
     titled(format("── waiting on you: ~b ", [length(Entries)]), Cols);
 rule(
@@ -1538,6 +1628,9 @@ body(#{mode := help}, _View, _Cols, Body) ->
      || {Key, Text} <- ?KEYS
     ],
     filled(lists:sublist(Keys, Body), Body);
+body(#{mode := {flow, _, _, Scroll}} = Ui, _View, _Cols, Body) ->
+    Rows = page(Ui),
+    filled(lists:sublist(lists:nthtail(least(Scroll, length(Rows)), Rows), Body), Body);
 body(#{mode := inbox, inbox := []}, _View, _Cols, Body) ->
     filled([[{[dim], ~"  nothing waits on you"}]], Body);
 body(#{mode := inbox, inbox := Entries, pick := Pick}, _View, _Cols, Body) ->
@@ -1640,6 +1733,40 @@ paged(#{mode := {view, Request, _}} = Ui, Sessions, Cols) ->
     Ui#{page := {Request, Cols, Rows ++ [[{[dim], ~"── end of the request"}]]}};
 paged(Ui, _Sessions, _Cols) ->
     Ui.
+
+%% A file of a flow as the view reads it: a diff by its lines, anything else
+%% as markdown. The daemon read it trusting nothing, and every line goes
+%% through `clean/1` here.
+read_page(#{mode := {flow, Id, Name, _}, page := {{Id, Name}, Cols, _}} = Ui, _View, Cols) ->
+    Ui;
+read_page(#{mode := {flow, Id, Name, _}} = Ui, View, Cols) ->
+    case maps:get(file, View, none) of
+        {Id, Name, {ok, Text}} when is_binary(Text) ->
+            Lines = file_lines(Name, Text),
+            Rows = [Row || Line <- Lines, Row <- wrap(blanks(clean(Line)), Cols)],
+            Ui#{
+                page := {
+                    {Id, Name}, Cols, Rows ++ [[{[dim], <<(~"── end of ")/binary, Name/binary>>}]]
+                }
+            };
+        {Id, Name, {error, Reason}} ->
+            Ui#{page := {none, Cols, [[{[dim], <<"  ", (reason(Reason))/binary>>}]]}};
+        _ when Name =:= <<>> ->
+            Ui#{page := {none, Cols, [[{[dim], ~"  this flow has written nothing yet"}]]}};
+        _ ->
+            Ui#{page := {none, Cols, []}}
+    end.
+
+file_lines(<<"diff", _/binary>>, Text) ->
+    [diff_line(Line) || Line <- binary:split(Text, [~"\r\n", ~"\n"], [global])];
+file_lines(_Name, Text) ->
+    shikisha_markdown:render(Text).
+
+diff_line(<<"+", _/binary>> = Line) -> [{[green], Line}];
+diff_line(<<"-", _/binary>> = Line) -> [{[red], Line}];
+diff_line(<<"@@", _/binary>> = Line) -> [{[cyan], Line}];
+diff_line(<<"diff ", _/binary>> = Line) -> [{[bold], Line}];
+diff_line(Line) -> [{[], Line}].
 
 -spec page(ui()) -> [line()].
 page(#{page := {_Request, _Cols, Rows}}) -> Rows;
@@ -1827,13 +1954,22 @@ footer(#{mode := {input, Kind, Text}, agent := Agent}, _Chosen, Cols) ->
     Shown = binary:replace(Text, ~"\n", ~"↵", [global]),
     Tail = shikisha_width:tail(Shown, Room),
     [{[bold], <<Label/binary, Tail/binary, "▏"/utf8>>}];
+footer(#{mode := {flow, _, _, _}, note := Note}, _Chosen, _Cols) when Note =/= ~"" ->
+    [{[yellow], <<" ", Note/binary>>}];
+footer(#{mode := {flow, _, _, _}}, _Chosen, _Cols) ->
+    [
+        {
+            [bold, accent],
+            ~" a approve · x reject · s send back · tab next file, [ the one before · esc back"
+        }
+    ];
 footer(#{mode := inbox, note := Note}, _Chosen, _Cols) when Note =/= ~"" ->
     [{[yellow], <<" ", Note/binary>>}];
 footer(#{mode := inbox, pick := {gate, _}}, _Chosen, _Cols) ->
     [
         {
             [bold, accent],
-            ~" a approve · x reject · s send back with a note · up down pick · esc back"
+            ~" enter reads it · a approve · x reject · s send back · up down pick · esc back"
         }
     ];
 footer(#{mode := inbox, pick := {_, _}}, _Chosen, _Cols) ->
@@ -2025,6 +2161,16 @@ reason(ended) ->
     ~"that flow has ended";
 reason(no_flow) ->
     ~"that flow is gone";
+reason(no_file) ->
+    ~"that file is not one the flow has read";
+reason(missing) ->
+    ~"that file is gone";
+reason(too_big) ->
+    ~"that file is larger than 1 MB, read it outside the console";
+reason(not_text) ->
+    ~"that file is not UTF-8 text";
+reason(not_regular) ->
+    ~"that is not a regular file";
 reason(not_approved) ->
     ~"that plan flow has not been approved";
 reason(no_git) ->

@@ -29,11 +29,12 @@
     | {flow, map()}
     | flows
     | {flow_wait, shikisha_flow:id()}
-    | {decide, shikisha_flow:id(), shikisha_flow:decision()}.
+    | {decide, shikisha_flow:id(), shikisha_flow:decision()}
+    | {flow_file, shikisha_flow:id(), binary()}.
 
 -export_type([request/0]).
 
--define(VERSION, 19).
+-define(VERSION, 20).
 %% A console asks for its status every second; a flow busy with a step for
 %% longer is left out of that one.
 -define(FLOW_MS, 500).
@@ -234,6 +235,8 @@ handle(flows) ->
     shikisha:flows();
 handle({flow_wait, Id}) when is_integer(Id) ->
     flow_waits(Id);
+handle({flow_file, Id, Name}) when is_integer(Id), is_binary(Name) ->
+    shikisha:flow_file(Id, Name);
 handle({decide, Id, approve}) when is_integer(Id) ->
     shikisha:decide(Id, approve);
 handle({decide, Id, {How, Text}}) when

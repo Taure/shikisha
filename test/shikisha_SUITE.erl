@@ -992,6 +992,12 @@ flow_accept(Config) ->
     ?assertEqual(64, byte_size(Sha)),
     {ok, Exclude} = file:read_file(filename:join([Repo, ".git", "info", "exclude"])),
     ?assertEqual(~"# kept\n.shikisha/\n", Exclude),
+    %% A file is served by its name, and only one the flow has read.
+    #{files := [~"plan-1.md", ~"review-1.md"]} = shikisha:flow(Flow),
+    {ok, ~"a plan\n"} = shikisha:flow_file(Flow, ~"plan-1.md"),
+    {error, no_file} = shikisha:flow_file(Flow, ~"events.jsonl"),
+    {error, no_file} = shikisha:flow_file(Flow, ~"../review-1.md"),
+    {error, no_flow} = shikisha:flow_file(Flow + 1000, ~"plan-1.md"),
     {error, no_flow} = shikisha:decide(Flow + 1000, approve),
     ok = shikisha:decide(Flow, approve),
     #{reason := approved, sessions := Closed} = flow(Flow, done),
@@ -1089,6 +1095,7 @@ flow_build(Config) ->
     ok = shikisha:decide(Flow, approve),
     #{reason := shipped, pr := ~"https://example.invalid/pull/1", sessions := Closed} =
         flow(Flow, done),
+    #{files := [~"report-1.md", ~"diff-1.md", ~"review-1.md", ~"pr.md"]} = shikisha:flow(Flow),
     ?assertEqual(#{}, Closed),
     until(fun() -> shikisha:sessions() =:= [] end).
 
@@ -1103,6 +1110,7 @@ flow_build_plan(Config) ->
     {ok, Flow} = shikisha:start_flow(#{kind => build, plan => Plan, task => ~"ignored"}),
     #{reason := accepted, dir := Dir, cwd := Tree} = flow(Flow, at_gate),
     {ok, ~"a plan\n"} = file:read_file(filename:join(Dir, "plan.md")),
+    {ok, ~"a plan\n"} = shikisha:flow_file(Flow, ~"plan.md"),
     ?assertNotEqual(Repo, Tree),
     ok = shikisha:decide(Flow, {reject, ~"not now"}),
     _ = flow(Flow, rejected),
