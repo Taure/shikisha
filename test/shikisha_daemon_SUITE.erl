@@ -1127,6 +1127,11 @@ shell(Config) ->
     {0, Opened, <<>>} = shell(Socket, Config, ["new", dir(Config), "hi"]),
     [Line, <<>>] = binary:split(Opened, ~"\n"),
     #{title := ~"hi"} = state(Client, binary_to_integer(Line), idle),
+    ?assertEqual({0, <<>>, <<>>}, shell(Socket, Config, ["close", Line])),
+    until(fun() -> [Other || #{id := Other} <- call(Client, sessions)] =:= [Id] end),
+    ?assertEqual(
+        {1, <<>>, ~"shikisha: that session is gone\n"}, shell(Socket, Config, ["close", Line])
+    ),
     ?assertEqual(
         {1, <<>>, ~"shikisha: that permission mode cannot be set from here\n"},
         shell(Socket, Config, ["new", "--mode", "bogus", dir(Config)])
