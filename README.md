@@ -47,7 +47,7 @@ _build/default/bin/shikisha
 | `shikisha stop --forget` | close every session for good and stop the daemon |
 | `shikisha daemon` | run the daemon in the foreground |
 | `shikisha reload` | load a new build into the running daemon |
-| `shikisha new [--mode MODE] DIR [TEXT]` | open a session in `DIR`, `TEXT` its first prompt; prints its id |
+| `shikisha new [--agent AGENT] [--mode MODE] DIR [TEXT]` | open a session in `DIR`, `TEXT` its first prompt; prints its id |
 | `shikisha ls` | list the sessions, one per line |
 | `shikisha show ID` | print the permission request a session waits on, all of it |
 | `shikisha send ID TEXT` | send a message to a session |
@@ -57,6 +57,12 @@ _build/default/bin/shikisha
 | `shikisha fresh ID` | start a session over from a handoff it writes |
 | `shikisha allow ID REQUEST` | allow that permission request |
 | `shikisha deny ID REQUEST [REASON]` | deny it, and tell the session why |
+| `shikisha flow plan [--author AGENT] [--reviewer AGENT] DIR TEXT` | start a plan flow in `DIR`; prints its id |
+| `shikisha flows` | list the flows, one per line |
+| `shikisha flow wait ID [SECONDS]` | wait until a flow is at its gate or ended, and print its state |
+| `shikisha flow approve ID` | approve a flow at its gate |
+| `shikisha flow reject ID [REASON]` | end a flow at its gate |
+| `shikisha flow back ID TEXT` | send a flow at its gate back for another round |
 
 | Key | Action |
 | --- | --- |
@@ -168,10 +174,23 @@ to switch. The list shows what the CLI reports, so it also follows a change
 the session makes itself, such as leaving plan mode. shikisha never sets
 `bypassPermissions` or `dontAsk`, from the console or over the socket.
 
+## Flows
+
+A flow hands work between two sessions of different agents, so you do not
+copy a plan or a review from one session into the other. `shikisha flow plan
+DIR TEXT` has an author write a plan for `TEXT` and a reviewer of another
+model family challenge it, round after round, until the reviewer accepts or
+three rounds have passed. Then the flow waits at its gate for you to approve,
+reject or send it back. By default opencode writes and vibe reviews; set
+`flow_roles`, `flow_families` and `flow_rounds` in the app env, or give
+`--author` and `--reviewer`. The files and an event log are in
+`.shikisha/flows/` of `DIR`. The design, and what is still to come, is in
+[docs/flows.md](docs/flows.md).
+
 ## Other agents
 
 A session runs `claude` unless you pick another agent. Press `tab` where a
-new session asks for its directory:
+new session asks for its directory, or give `--agent` to `shikisha new`:
 
 | Agent | Starts | For |
 | --- | --- | --- |

@@ -1793,6 +1793,16 @@ reason(handing_over) ->
     ~"that session is writing its handoff";
 reason(invalid_text) ->
     ~"that text is not valid UTF-8";
+reason(invalid_agent) ->
+    ~"that is not an agent";
+reason(same_family) ->
+    ~"author and reviewer are of the same model family";
+reason(not_at_gate) ->
+    ~"that flow is not at its gate";
+reason(ended) ->
+    ~"that flow has ended";
+reason(no_flow) ->
+    ~"that flow is gone";
 reason(Other) ->
     format("~0tp", [Other]).
 

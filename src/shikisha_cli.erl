@@ -14,7 +14,13 @@
     | {fresh, id()}
     | {allow, id(), binary()}
     | {deny, id(), binary()}
-    | {deny, id(), binary(), binary()}.
+    | {deny, id(), binary(), binary()}
+    | {flow_plan, map()}
+    | flows
+    | {flow_wait, shikisha_flow:id(), pos_integer() | none}
+    | {flow_approve, shikisha_flow:id()}
+    | {flow_reject, shikisha_flow:id(), binary()}
+    | {flow_back, shikisha_flow:id(), binary()}.
 
 -export_type([command/0]).
 
@@ -31,7 +37,7 @@ usage() ->
     "       shikisha stop                        stop the daemon, its sessions resume at the next start\n"
     "       shikisha stop --forget               close every session for good and stop the daemon\n"
     "       shikisha reload                      load a new build into the running daemon\n"
-    "       shikisha new [--mode MODE] DIR [TEXT]\n"
+    "       shikisha new [--agent AGENT] [--mode MODE] DIR [TEXT]\n"
     "                                            open a session in DIR, TEXT its first prompt; prints its id\n"
     "       shikisha ls                          list the sessions, one per line\n"
     "       shikisha show ID                     print the permission request a session waits on\n"
@@ -41,7 +47,14 @@ usage() ->
     "       shikisha renew ID                    let a session that spent its budget go on\n"
     "       shikisha fresh ID                    start a session over from a handoff it writes\n"
     "       shikisha allow ID REQUEST            allow that request, named as ls and show print it\n"
-    "       shikisha deny ID REQUEST [REASON]    deny it, and tell the session why\n".
+    "       shikisha deny ID REQUEST [REASON]    deny it, and tell the session why\n"
+    "       shikisha flow plan [--author AGENT] [--reviewer AGENT] DIR TEXT\n"
+    "                                            start a plan flow in DIR; prints its id\n"
+    "       shikisha flows                       list the flows, one per line\n"
+    "       shikisha flow wait ID [SECONDS]      wait until a flow is at its gate or ended; prints its state\n"
+    "       shikisha flow approve ID             approve a flow at its gate\n"
+    "       shikisha flow reject ID [REASON]     end a flow at its gate\n"
+    "       shikisha flow back ID TEXT           send a flow at its gate back for another round\n".
 
 %% What the words after `shikisha` ask for, a directory taken from `Here`
 %% when it is not absolute. An argument that is not text is no command: the
@@ -62,6 +75,12 @@ placed({ok, {new, #{cwd := Dir} = Opts}}, Here) ->
         {_, none} -> usage;
         {_, _} -> {ok, {new, Opts#{cwd := filename:absname(Dir, Here)}}}
     end;
+placed({ok, {flow_plan, #{cwd := Dir} = Opts}}, Here) ->
+    case {filename:pathtype(Dir), Here} of
+        {absolute, _} -> {ok, {flow_plan, Opts}};
+        {_, none} -> usage;
+        {_, _} -> {ok, {flow_plan, Opts#{cwd := filename:absname(Dir, Here)}}}
+    end;
 placed(Command, _Here) ->
     Command.
 
@@ -76,10 +95,17 @@ text(_Arg) ->
 
 words([~"ls"]) ->
     {ok, ls};
-words([~"new", ~"--mode", Mode | Rest]) when Mode =/= <<>> ->
-    opened(#{mode => Mode}, Rest);
 words([~"new" | Rest]) ->
-    opened(#{}, Rest);
+    flagged(Rest, #{});
+words([~"flows"]) ->
+    {ok, flows};
+words([~"flow", ~"plan" | Rest]) ->
+    planned(Rest, #{});
+words([~"flow", Verb, Arg | Rest]) ->
+    case id(Arg) of
+        {ok, Id} -> flow(Verb, Id, Rest);
+        error -> usage
+    end;
 words([Verb, Arg | Rest]) ->
     case id(Arg) of
         {ok, Id} -> verb(Verb, Id, Rest);
@@ -88,9 +114,21 @@ words([Verb, Arg | Rest]) ->
 words(_Words) ->
     usage.
 
-opened(_Opts, [~"--mode" | _Rest]) ->
+%% Each flag at most once, all of them before the directory. The agent is
+%% matched against the closed set here, so a name that is none is usage.
+flagged([~"--mode", Mode | Rest], Opts) when Mode =/= <<>>, not is_map_key(mode, Opts) ->
+    flagged(Rest, Opts#{mode => Mode});
+flagged([~"--agent", Name | Rest], Opts) when not is_map_key(agent, Opts) ->
+    case shikisha_driver:agent(Name) of
+        {ok, Agent} -> flagged(Rest, Opts#{agent => Agent});
+        error -> usage
+    end;
+flagged(Rest, Opts) ->
+    opened(Opts, Rest).
+
+opened(_Opts, [Flag | _Rest]) when Flag =:= ~"--mode"; Flag =:= ~"--agent" ->
     usage;
-opened(_Opts, [_Dir, ~"--mode" | _Rest]) ->
+opened(_Opts, [_Dir, Flag | _Rest]) when Flag =:= ~"--mode"; Flag =:= ~"--agent" ->
     usage;
 opened(Opts, [Dir | Words]) when Dir =/= <<>> ->
     Given =
@@ -151,6 +189,48 @@ named(Request, Command) when Request =/= <<>>, byte_size(Request) =< ?REQUEST_BY
 named(_Request, _Command) ->
     usage.
 
+%% The roles' agents are matched against the closed set here, each flag at
+%% most once and before the directory; the task is the rest.
+planned([Flag, Name | Rest], Opts) when Flag =:= ~"--author"; Flag =:= ~"--reviewer" ->
+    Role =
+        case Flag of
+            ~"--author" -> author;
+            ~"--reviewer" -> reviewer
+        end,
+    case {is_map_key(Role, Opts), shikisha_driver:agent(Name)} of
+        {false, {ok, Agent}} -> planned(Rest, Opts#{Role => Agent});
+        _ -> usage
+    end;
+planned([Dir | Words], Opts) when Dir =/= <<>>, Dir =/= ~"--author", Dir =/= ~"--reviewer" ->
+    case spaced(Words) of
+        blank -> usage;
+        Task -> {ok, {flow_plan, Opts#{cwd => Dir, task => Task}}}
+    end;
+planned(_Words, _Opts) ->
+    usage.
+
+flow(~"wait", Id, []) ->
+    {ok, {flow_wait, Id, none}};
+flow(~"wait", Id, [Seconds]) ->
+    case byte_size(Seconds) =< ?SECONDS_DIGITS andalso id(Seconds) of
+        {ok, Limit} -> {ok, {flow_wait, Id, Limit}};
+        _ -> usage
+    end;
+flow(~"approve", Id, []) ->
+    {ok, {flow_approve, Id}};
+flow(~"reject", Id, Words) ->
+    case spaced(Words) of
+        blank -> {ok, {flow_reject, Id, <<>>}};
+        Text -> {ok, {flow_reject, Id, Text}}
+    end;
+flow(~"back", Id, Words) ->
+    case spaced(Words) of
+        blank -> usage;
+        Text -> {ok, {flow_back, Id, Text}}
+    end;
+flow(_Verb, _Id, _Words) ->
+    usage.
+
 -spec spaced([binary()]) -> binary() | blank.
 spaced(Words) ->
     Text = joined(Words),
@@ -168,6 +248,8 @@ joined([Word | Words]) -> <<Word/binary, " ", (joined(Words))/binary>>.
 -spec patience(command()) -> pos_integer() | infinity | default.
 patience({wait, _Id, none}) -> infinity;
 patience({wait, _Id, Seconds}) -> Seconds * 1000;
+patience({flow_wait, _Id, none}) -> infinity;
+patience({flow_wait, _Id, Seconds}) -> Seconds * 1000;
 patience(_Command) -> default.
 
 %% A command is one request from the closed set of `shikisha_conn`.
@@ -182,7 +264,13 @@ request({renew, _Id} = Renew) -> Renew;
 request({fresh, _Id} = Fresh) -> Fresh;
 request({allow, _Id, _Request} = Allow) -> Allow;
 request({deny, _Id, _Request} = Deny) -> Deny;
-request({deny, _Id, _Request, _Text} = Deny) -> Deny.
+request({deny, _Id, _Request, _Text} = Deny) -> Deny;
+request({flow_plan, Opts}) -> {flow, Opts};
+request(flows) -> flows;
+request({flow_wait, Id, _Seconds}) -> {flow_wait, Id};
+request({flow_approve, Id}) -> {decide, Id, approve};
+request({flow_reject, Id, Reason}) -> {decide, Id, {reject, Reason}};
+request({flow_back, Id, Text}) -> {decide, Id, {back, Text}}.
 
 %% What a command prints for the daemon's answer. Whatever a session wrote
 %% goes through `shikisha_screen:safe/1` first, and an answer this build
@@ -212,11 +300,19 @@ replied({wait, _Id, _Seconds}, {ok, State}) when is_atom(State) ->
     {ok, [atom_to_binary(State), $\n]};
 replied({new, _Opts}, {ok, Id}) when is_integer(Id) ->
     {ok, [integer_to_binary(Id), $\n]};
+replied({flow_plan, _Opts}, {ok, Id}) when is_integer(Id) ->
+    {ok, [integer_to_binary(Id), $\n]};
+replied(flows, Flows) when is_list(Flows) ->
+    {ok, [flowed(Info) || Info <- Flows]};
+replied({flow_wait, _Id, _Seconds}, {ok, State}) when is_atom(State) ->
+    {ok, [atom_to_binary(State), $\n]};
 replied(Command, ok) when
-    Command =/= ls,
+    is_tuple(Command),
     element(1, Command) =/= show,
     element(1, Command) =/= new,
-    element(1, Command) =/= wait
+    element(1, Command) =/= wait,
+    element(1, Command) =/= flow_plan,
+    element(1, Command) =/= flow_wait
 ->
     {ok, []};
 replied(_Command, {error, disconnected}) ->
@@ -244,6 +340,33 @@ listed(#{id := Id, state := State, turns := Turns, cost := Cost} = Info) when
         agent(maps:get(agent, Info, claude))
     ],
     [tabbed(Fields), $\n].
+
+%% id, state, round, reason, directory, author and its session, reviewer
+%% and its session, the flow's directory.
+flowed(#{id := Id, state := State, round := Round, sessions := Sessions} = Info) when
+    is_integer(Id), is_atom(State), is_integer(Round), is_map(Sessions)
+->
+    Fields = [
+        integer_to_binary(Id),
+        atom_to_binary(State),
+        integer_to_binary(Round),
+        reason(maps:get(reason, Info, none)),
+        field(maps:get(cwd, Info, <<>>)),
+        role(maps:get(author, Info, none), maps:get(author, Sessions, none)),
+        role(maps:get(reviewer, Info, none), maps:get(reviewer, Sessions, none)),
+        field(maps:get(dir, Info, <<>>))
+    ],
+    [tabbed(Fields), $\n].
+
+reason(Reason) when is_atom(Reason) -> atom_to_binary(Reason);
+reason(_Reason) -> ~"-".
+
+role(Agent, Session) ->
+    Name = agent(Agent),
+    case Session of
+        Id when is_integer(Id) -> <<Name/binary, ":", (integer_to_binary(Id))/binary>>;
+        _ -> Name
+    end.
 
 %% A name that is no agent of this build is not printed.
 agent(Agent) ->

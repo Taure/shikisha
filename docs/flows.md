@@ -40,21 +40,24 @@ A flow names roles. Configuration maps a role to an agent of
         reviewer => #{agent => vibe, family => mistral}
     }}
 
-The map is app env with the same override order as the other settings: app
-env, then `.shikisha/flows.config` in the repo (`file:consult/1`), then
+Built: `flow_roles` (`#{author => Agent, reviewer => Agent}`),
+`flow_families` (`#{Agent => Family}`, by default opencode is `kimi`, vibe
+`mistral`, claude `claude`) and `flow_rounds` in the app env, and
 `--author AGENT` and `--reviewer AGENT` on the command line. Swapping the two
 models is one line.
 
-A flow whose author and reviewer have the same `family` is refused. When an
-agent reports the model it runs, that model is checked as well, and a
-mismatch with the declared family is refused, so a review cannot quietly be
-done by the model that wrote the code.
+A flow whose author and reviewer have the same family is refused.
+
+Still to come: a repo file, `.shikisha/flows.json`, read with OTP `json`.
+Not `file:consult/1`, which makes atoms of what a file says. And when an
+agent reports the model it runs, a check of that model against the declared
+family, so that a review cannot quietly be done by the model that wrote the
+code.
 
 ## Hand-offs are files
 
 Each flow has a directory `.shikisha/flows/<id>/` in the working directory:
 
-    flow.json        the flow's state, the source of truth
     events.jsonl     one line per event, append only
     plan.md          the author's first plan
     review-1.md      the first review
@@ -81,9 +84,9 @@ or `VERDICT: REVISE`, after findings ranked by severity, each with
 sends the review to the author as the next round. A review without a verdict
 line is asked again once, then goes to the gate as it is.
 
-A flow stops at the gate after `ACCEPT`, after `max_rounds` (default 3), or
-when its token budget is spent. The budget is per flow and uses the session
-budget that exists today.
+A flow stops at the gate after `ACCEPT`, after `flow_rounds` (default 3), or
+when a step fails twice to leave its file. Its sessions keep the budget every
+session has; a budget of the flow as a whole is still to come.
 
 ## The state machine
 
@@ -98,10 +101,15 @@ when its session goes idle after the turn and the file it was asked to write
 exists. A session that waits on a permission request keeps the flow waiting;
 the request is answered by the operator as it is today.
 
-`flow.json` is written after every transition. A flows file beside the
-socket, like the sessions file, holds each flow's id and directory and
-nothing else. On a daemon restart the flow supervisor reads it and resumes
-each flow from its `flow.json`, as `shikisha_store` does for sessions.
+Built: flows are not saved. A flow ends with the daemon, and a daemon with
+no session and no console stops, so a flow that is approved or rejected and
+has closed its sessions may be the last thing it held.
+
+Still to come: `flow.json` written after every transition, and a flows file
+beside the socket, like the sessions file, holding each flow's id and
+directory and nothing else. On a daemon restart the flow supervisor reads it
+and resumes each flow from its `flow.json`, as `shikisha_store` does for
+sessions.
 
 ## The operator's inbox
 
@@ -150,10 +158,11 @@ touches:
 - A flow never answers a permission request. Its sessions ask the operator
   like any other session, one named request at a time.
 - Everything a flow reads was written by an agent or is on disk, so it is
-  read trusting nothing: a regular file inside the flow directory, bounded in
-  size, `flow.json` and the flows file decoded with OTP `json` and checked
-  field by field, the verdict matched as one exact line. A file that fails
-  is a failed step, never a crash.
+  read trusting nothing: a regular file, not a link, inside the flow
+  directory, of at most 1 MB of UTF-8, and the verdict matched as one exact
+  line. The saved flow files still to come will be decoded with OTP `json`
+  and checked field by field. A file that fails is a step asked again, then
+  the gate, never a crash.
 - A file's text reaches the terminal only through `shikisha_screen`, like a
   session's log. Session and file text never reach the daemon's log.
 - The flow commands are new requests in the closed set of
@@ -170,18 +179,16 @@ touches:
 
 ## Order of work
 
-Each item is one PR, and each is usable on its own.
-
-1. `shikisha new --agent`. Small, and scripts can then pick the agent.
+1. `shikisha new --agent`. Done.
 2. `shikisha_flow` with the `plan` flow, files, verdict, gate, and the
-   commands for it. No inbox view yet: `shikisha flows` and `flow wait` are
-   enough to run it.
-3. `build` and `review` flows.
-4. The inbox view in the console.
-5. The OTLP exporter.
+   commands for it. Done: `shikisha flows` and `flow wait` run it without an
+   inbox view.
+3. Saved flows that resume after a daemon restart, and `.shikisha/flows.json`.
+4. `build` and `review` flows.
+5. The inbox view in the console.
+6. The OTLP exporter.
 
-The first flows are run by hand: the operator copies between a Kimi session
-and a Vibe session until item 2 merges, then the flows build the rest.
+From item 3 on, the work is planned with `shikisha flow plan` itself.
 
 ## Not in scope
 

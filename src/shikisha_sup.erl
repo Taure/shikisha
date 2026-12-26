@@ -19,7 +19,15 @@ init([]) ->
                 type => supervisor
             }
         ] ++ server() ++
-            [#{id => shikisha_fleet, start => {shikisha_fleet, start_link, []}}],
+            [
+                #{id => shikisha_fleet, start => {shikisha_fleet, start_link, []}},
+                #{
+                    id => shikisha_flow_sup,
+                    start => {shikisha_flow_sup, start_link, []},
+                    type => supervisor
+                },
+                #{id => shikisha_flows, start => {shikisha_flows, start_link, []}}
+            ],
     {ok, {Flags, Children}}.
 
 server() ->

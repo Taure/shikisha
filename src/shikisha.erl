@@ -18,7 +18,11 @@
     renew/1,
     fresh/1,
     interrupt/1,
-    watch/0
+    watch/0,
+    start_flow/1,
+    flows/0,
+    flow/1,
+    decide/2
 ]).
 -export([main/1, await/0, reloaded/1]).
 
@@ -35,6 +39,33 @@
 -spec start_session(shikisha_fleet:opts()) -> {ok, id()} | {error, term()}.
 start_session(Opts) ->
     shikisha_fleet:start(Opts).
+
+-spec start_flow(map()) -> {ok, shikisha_flow:id()} | {error, term()}.
+start_flow(Opts) ->
+    shikisha_flows:start(Opts).
+
+-spec flows() -> [shikisha_flow:info()].
+flows() ->
+    shikisha_flows:list().
+
+-spec flow(shikisha_flow:id()) -> shikisha_flow:info() | {error, no_flow}.
+flow(Id) ->
+    case shikisha_flows:pid(Id) of
+        {ok, Pid} ->
+            case shikisha_flow:info(Pid) of
+                #{} = Info -> Info;
+                {error, _} -> {error, no_flow}
+            end;
+        error ->
+            {error, no_flow}
+    end.
+
+-spec decide(shikisha_flow:id(), shikisha_flow:decision()) -> ok | {error, atom()}.
+decide(Id, Decision) ->
+    case shikisha_flows:pid(Id) of
+        {ok, Pid} -> shikisha_flow:decide(Pid, Decision);
+        error -> {error, no_flow}
+    end.
 
 -spec stop_session(id()) -> ok | {error, not_found}.
 stop_session(Id) ->
@@ -202,6 +233,7 @@ limit(Command) ->
     end.
 
 late({wait, _Id, _Seconds}) -> ~"the session was still working";
+late({flow_wait, _Id, _Seconds}) -> ~"the flow was still working";
 late(_Command) -> ~"the daemon did not answer".
 
 -spec asked(shikisha_cli:command(), file:filename_all()) ->

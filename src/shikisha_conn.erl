@@ -25,11 +25,15 @@
     | {close, id()}
     | shutdown
     | {shutdown, keep | forget}
-    | reload.
+    | reload
+    | {flow, map()}
+    | flows
+    | {flow_wait, shikisha_flow:id()}
+    | {decide, shikisha_flow:id(), shikisha_flow:decision()}.
 
 -export_type([request/0]).
 
--define(VERSION, 15).
+-define(VERSION, 16).
 -define(TURN_MS, 5000).
 
 -spec start_link(gen_tcp:socket()) -> pid().
@@ -66,6 +70,7 @@ serve(Socket) ->
                 {tcp, Socket, Frame} -> replied(Socket, handle(decode(Frame)));
                 {shikisha, Id, changed} -> push(Socket, {event, Id, settled(Id)}, waited(Id));
                 {shikisha, Id, Event} -> push(Socket, {event, Id, Event}, waited(Id));
+                {shikisha_flow, Id, changed} -> flow_waited(Socket, Id);
                 {tcp_closed, Socket} -> ok;
                 {tcp_error, Socket, _Reason} -> ok
             after ?TURN_MS -> ?MODULE:serve(Socket)
@@ -109,6 +114,29 @@ waited(Id) ->
 waits(Id) ->
     case shikisha:info(Id) of
         #{state := State} when State =:= working -> {waiting, Id};
+        #{state := State} -> {ok, State};
+        {error, Reason} -> {error, Reason}
+    end.
+
+%% A flow says it changed when it moves on. A `flow wait` is answered once
+%% the flow waits on the operator or has ended.
+flow_waited(Socket, Id) ->
+    case get(waiting) of
+        {flow, Id} ->
+            case flow_waits(Id) of
+                {waiting, _} ->
+                    ?MODULE:serve(Socket);
+                Reply ->
+                    _ = erase(waiting),
+                    push(Socket, {reply, Reply})
+            end;
+        _ ->
+            ?MODULE:serve(Socket)
+    end.
+
+flow_waits(Id) ->
+    case shikisha:flow(Id) of
+        #{state := State} when State =:= authoring; State =:= reviewing -> {waiting, {flow, Id}};
         #{state := State} -> {ok, State};
         {error, Reason} -> {error, Reason}
     end.
@@ -191,6 +219,18 @@ handle({shutdown, keep}) ->
 handle({shutdown, forget}) ->
     _ = shikisha_server:shutdown(forget),
     ok;
+handle({flow, Opts}) when is_map(Opts) ->
+    shikisha:start_flow(maps:with([cwd, task, author, reviewer], Opts));
+handle(flows) ->
+    shikisha:flows();
+handle({flow_wait, Id}) when is_integer(Id) ->
+    flow_waits(Id);
+handle({decide, Id, approve}) when is_integer(Id) ->
+    shikisha:decide(Id, approve);
+handle({decide, Id, {How, Text}}) when
+    is_integer(Id), (How =:= reject orelse How =:= back), is_binary(Text)
+->
+    shikisha:decide(Id, {How, Text});
 handle(reload) ->
     reloaded(shikisha_reload:run());
 handle(_Request) ->
