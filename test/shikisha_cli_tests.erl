@@ -41,7 +41,25 @@ command_test_() ->
             {["fresh", "3"], {fresh, 3}},
             {["allow", "3", "req-1"], {allow, 3, ~"req-1"}},
             {["deny", "3", "req-1"], {deny, 3, ~"req-1"}},
-            {["deny", "3", "req-1", "not", "now"], {deny, 3, ~"req-1", ~"not now"}}
+            {["deny", "3", "req-1", "not", "now"], {deny, 3, ~"req-1", ~"not now"}},
+            {["flows"], flows},
+            {["flow", "plan", "/w", "add", "x"], {flow_plan, #{cwd => ~"/w", task => ~"add x"}}},
+            {["flow", "plan", "app", "go"], {flow_plan, #{cwd => ~"/here/app", task => ~"go"}}},
+            {
+                ["flow", "plan", "--author", "vibe", "--reviewer", "opencode", "/w", "go"],
+                {flow_plan, #{author => vibe, reviewer => opencode, cwd => ~"/w", task => ~"go"}}
+            },
+            {["flow", "plan", "--from", "7"], {flow_plan, #{from => 7}}},
+            {
+                ["flow", "plan", "--reviewer", "claude", "--from", "7"],
+                {flow_plan, #{reviewer => claude, from => 7}}
+            },
+            {["flow", "wait", "2"], {flow_wait, 2, none}},
+            {["flow", "wait", "2", "60"], {flow_wait, 2, 60}},
+            {["flow", "approve", "2"], {flow_approve, 2}},
+            {["flow", "reject", "2"], {flow_reject, 2, <<>>}},
+            {["flow", "reject", "2", "not", "now"], {flow_reject, 2, ~"not now"}},
+            {["flow", "back", "2", "more", "tests"], {flow_back, 2, ~"more tests"}}
         ]
     ].
 
@@ -65,6 +83,19 @@ usage_test_() ->
             ["new", "--agent", "vibe"],
             ["new", "--agent"],
             ["new", "/w", "--agent", "vibe"],
+            ["flow"],
+            ["flow", "plan"],
+            ["flow", "plan", "/w"],
+            ["flow", "plan", "/w", " "],
+            ["flow", "plan", "--from"],
+            ["flow", "plan", "--from", "x"],
+            ["flow", "plan", "--from", "7", "/w"],
+            ["flow", "plan", "--author", "gpt", "/w", "go"],
+            ["flow", "plan", "--author", "vibe", "--author", "vibe", "/w", "go"],
+            ["flow", "back", "2"],
+            ["flow", "approve", "2", "now"],
+            ["flow", "wait", "x"],
+            ["flow", "nope", "2"],
             ["show"],
             ["show", "3", "req-1"],
             ["send"],

@@ -8,10 +8,16 @@
 -export([init/1, callback_mode/0, handle_event/4, code_change/4]).
 
 -type id() :: pos_integer().
--type state() :: authoring | reviewing | at_gate | done | rejected | failed.
+-type state() :: briefing | authoring | reviewing | at_gate | done | rejected | failed.
 -type role() :: author | reviewer.
 -type decision() :: approve | {reject, binary()} | {back, binary()}.
--type opts() :: #{cwd := binary(), task := binary(), author => term(), reviewer => term()}.
+-type opts() :: #{
+    cwd => binary(),
+    task => binary(),
+    from => shikisha_session:id(),
+    author => term(),
+    reviewer => term()
+}.
 -type info() :: #{
     id := id(),
     state := state(),
@@ -21,10 +27,12 @@
     dir := binary(),
     author := shikisha_driver:agent(),
     reviewer := shikisha_driver:agent(),
-    sessions := #{role() => shikisha_session:id()}
+    sessions := #{role() => shikisha_session:id()},
+    from := shikisha_session:id() | none
 }.
 -type prompt() ::
-    {author, binary(), binary()}
+    {brief, binary()}
+    | {author, binary(), binary()}
     | {reviewer, binary(), binary(), binary()}
     | {revise, binary(), binary()}
     | {back, binary(), binary()}
@@ -34,6 +42,7 @@
 -export_type([id/0, state/0, decision/0, opts/0, info/0]).
 
 -define(POLL_MS, 5000).
+-define(WORKING(State), (State =:= briefing orelse State =:= authoring orelse State =:= reviewing)).
 -define(ROUNDS, 3).
 -define(ROLES, #{author => opencode, reviewer => vibe}).
 -define(FAMILIES, #{claude => ~"claude", opencode => ~"kimi", vibe => ~"mistral"}).
@@ -127,6 +136,15 @@ blank(Line) ->
 %% The prompts of a plan flow. Each names the file to write on its last
 %% line, so that nothing is pasted from one session into another.
 -spec prompt(prompt()) -> binary().
+prompt({brief, Spec}) ->
+    iolist_to_binary([
+        ~"Hand what we talked about over to a shikisha plan flow. Another model will plan the ",
+        ~"work from what you write, and a third will review that plan. Write a spec of what we ",
+        ~"decided, short enough to read in two minutes, under these headings: Goal, Decisions, ",
+        ~"Constraints, Out of scope, Done when, Open questions. Write only what we agreed or ",
+        ~"left open; do not plan the work. Change no file other than the spec.\n\n",
+        written(Spec)
+    ]);
 prompt({author, Task, Plan}) ->
     iolist_to_binary([
         ~"You are the author in a shikisha plan flow. A different model reviews what you write.\n\n",
@@ -134,7 +152,8 @@ prompt({author, Task, Plan}) ->
         Task,
         ~"\n\nRead the repository's AGENTS.md or CLAUDE.md, and docs/adr/ if it has one. ",
         ~"Write a plan for the task: the goal, the approach, the files to change, the risks, ",
-        ~"and how it will be tested. Change no file other than the plan.\n\n",
+        ~"how it will be tested, and last a Tasks section: numbered steps, each small enough ",
+        ~"to review on its own. Keep it lean. Change no file other than the plan.\n\n",
         written(Plan)
     ]);
 prompt({reviewer, Task, Plan, Review}) ->
@@ -178,10 +197,9 @@ written(File) ->
 callback_mode() ->
     handle_event_function.
 
-init({Id, #{cwd := Cwd, task := Task} = Opts}) ->
+init({Id, Opts}) ->
     maybe
-        true ?= is_binary(Cwd) andalso filelib:is_dir(Cwd) orelse {error, {not_a_directory, Cwd}},
-        true ?= shikisha_proto:valid(Task) andalso Task =/= <<>> orelse {error, invalid_text},
+        {ok, Cwd, From} ?= source(Opts),
         {ok, Author, Reviewer} ?= roles(Opts),
         {ok, Dir} ?= shikisha_flow_file:dir(Cwd, Id),
         _ = shikisha_flow_file:exclude(Cwd),
@@ -190,7 +208,8 @@ init({Id, #{cwd := Cwd, task := Task} = Opts}) ->
             id => Id,
             cwd => Cwd,
             dir => Dir,
-            task => Task,
+            task => maps:get(task, Opts, <<>>),
+            from => From,
             round => 1,
             rounds => rounds(),
             reason => none,
@@ -198,11 +217,43 @@ init({Id, #{cwd := Cwd, task := Task} = Opts}) ->
             sessions => #{},
             step => none
         },
-        Plan = file(Data0, plan),
-        ok ?= event(Data0, #{event => started, author => Author, reviewer => Reviewer}),
-        {ok, Data} ?= open(author, prompt({author, Task, Plan}), Plan, Data0),
-        {ok, authoring, Data, poll()}
+        ok ?=
+            event(Data0, #{event => started, author => Author, reviewer => Reviewer, from => From}),
+        begun(From, Data0)
     else
+        {error, Reason} -> {stop, {shutdown, Reason}}
+    end.
+
+%% Where the flow works and what it starts from: a directory and a task, or
+%% a session the operator talked the work through with, which writes the
+%% spec first, in its own directory.
+source(#{from := From}) when is_integer(From) ->
+    case shikisha:info(From) of
+        #{cwd := Cwd, state := State} when State =/= exited -> {ok, Cwd, From};
+        #{} -> {error, exited};
+        {error, _} -> {error, not_found}
+    end;
+source(#{cwd := Cwd, task := Task}) when is_binary(Cwd), is_binary(Task) ->
+    maybe
+        true ?= filelib:is_dir(Cwd) orelse {error, {not_a_directory, Cwd}},
+        true ?= shikisha_proto:valid(Task) andalso string:trim(Task) =/= <<>> orelse
+            {error, invalid_text},
+        {ok, Cwd, none}
+    end;
+source(_Opts) ->
+    {error, invalid_text}.
+
+begun(none, #{task := Task} = Data) ->
+    Plan = file(Data, plan),
+    case open(author, prompt({author, Task, Plan}), Plan, Data) of
+        {ok, Opened} -> {ok, authoring, Opened, poll()};
+        {error, Reason} -> {stop, {shutdown, Reason}}
+    end;
+begun(From, #{dir := Dir} = Data) ->
+    Spec = shikisha_flow_file:path(Dir, ~"spec.md"),
+    Step = #{role => sparring, session => From, turns => 0, file => Spec, nudged => false},
+    case give(prompt({brief, Spec}), Data#{step := Step}) of
+        {ok, Given} -> {ok, briefing, Given, poll()};
         {error, Reason} -> {stop, {shutdown, Reason}}
     end.
 
@@ -227,15 +278,18 @@ handle_event({call, From}, {decide, _}, _State, _Data) ->
     {keep_state_and_data, [{reply, From, {error, not_at_gate}}]};
 handle_event(
     info, {shikisha, Session, changed}, State, #{step := #{session := Session}} = Data
-) when
-    State =:= authoring; State =:= reviewing
-->
+) when ?WORKING(State) ->
     settled(Session),
     checked(State, Data);
 handle_event(info, {shikisha, Session, gone}, State, #{sessions := Sessions} = Data) when
-    State =:= authoring; State =:= reviewing; State =:= at_gate
+    ?WORKING(State); State =:= at_gate
 ->
-    case lists:member(Session, maps:values(Sessions)) of
+    Step =
+        case Data of
+            #{step := #{session := Stepped}} -> [Stepped];
+            #{} -> []
+        end,
+    case lists:member(Session, Step ++ maps:values(Sessions)) of
         true -> failed(session_gone, Data);
         false -> keep_state_and_data
     end;
@@ -245,7 +299,7 @@ handle_event(internal, close, _State, Data) ->
     {keep_state, Closed};
 handle_event(info, _Other, _State, _Data) ->
     keep_state_and_data;
-handle_event({timeout, poll}, poll, State, Data) when State =:= authoring; State =:= reviewing ->
+handle_event({timeout, poll}, poll, State, Data) when ?WORKING(State) ->
     case checked(State, Data) of
         keep_state_and_data -> {keep_state_and_data, poll()};
         {next_state, Next, NewData} -> {next_state, Next, NewData, poll()};
@@ -275,6 +329,16 @@ checked(State, #{step := #{session := Session, turns := Turns}} = Data) ->
         {error, _} -> failed(session_gone, Data)
     end.
 
+finished(briefing, #{step := #{file := Spec}} = Data) ->
+    case read(Spec, Data) of
+        {ok, _Bin} ->
+            Task = <<"Plan the work described in the spec at ", Spec/binary, ".">>,
+            Next = Data#{task := Task},
+            Plan = file(Next, plan),
+            to(authoring, author, prompt({author, Task, Plan}), Plan, Next);
+        {error, Reason} ->
+            again(Reason, Spec, Data)
+    end;
 finished(authoring, #{step := #{file := Plan}} = Data) ->
     case read(Plan, Data) of
         {ok, _Bin} ->
@@ -323,6 +387,7 @@ again(Reason, File, #{step := #{nudged := false}} = Data) ->
 again(Reason, _File, Data) ->
     gate(Reason, Data).
 
+state_of(#{step := #{role := sparring}}) -> briefing;
 state_of(#{step := #{role := author}}) -> authoring;
 state_of(#{step := #{role := reviewer}}) -> reviewing.
 
@@ -462,7 +527,8 @@ notify(#{id := Id}) ->
     ok.
 
 described(State, #{id := Id, round := Round, reason := Reason, cwd := Cwd, dir := Dir} = Data) ->
-    #{agents := #{author := Author, reviewer := Reviewer}, sessions := Sessions} = Data,
+    #{agents := #{author := Author, reviewer := Reviewer}, sessions := Sessions, from := From} =
+        Data,
     #{
         id => Id,
         state => State,
@@ -472,5 +538,6 @@ described(State, #{id := Id, round := Round, reason := Reason, cwd := Cwd, dir :
         dir => Dir,
         author => Author,
         reviewer => Reviewer,
-        sessions => Sessions
+        sessions => Sessions,
+        from => From
     }.

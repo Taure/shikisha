@@ -43,12 +43,8 @@ infos([Pid | Pids]) ->
 init([]) ->
     {ok, #{next => 1, flows => #{}}}.
 
-handle_call(
-    {start, #{cwd := Cwd, task := Task} = Opts}, _From, #{next := Id, flows := Flows} = State
-) when
-    is_binary(Cwd), is_binary(Task)
-->
-    Given = maps:with([cwd, task, author, reviewer], Opts),
+handle_call({start, Opts}, _From, #{next := Id, flows := Flows} = State) when is_map(Opts) ->
+    Given = maps:with([cwd, task, from, author, reviewer], Opts),
     case shikisha_flow_sup:start(Id, Given) of
         {ok, Pid} when is_pid(Pid) ->
             _ = monitor(process, Pid),
@@ -58,8 +54,6 @@ handle_call(
         {error, Reason} ->
             {reply, {error, Reason}, State#{next := Id + 1}}
     end;
-handle_call({start, _Opts}, _From, State) ->
-    {reply, {error, invalid_text}, State};
 handle_call({pid, Id}, _From, #{flows := Flows} = State) ->
     {reply, maps:find(Id, Flows), State};
 handle_call(pids, _From, #{flows := Flows} = State) ->
