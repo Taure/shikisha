@@ -3,7 +3,7 @@
 
 -include_lib("kernel/include/logger.hrl").
 
--export([start_link/2, info/1, info/2, decide/2]).
+-export([start_link/2, info/1, info/2, decide/2, fetch/2]).
 -export([roles/1, verdict/1, mode/1, prompt/1]).
 -export([init/1, callback_mode/0, handle_event/4, code_change/4]).
 
@@ -35,7 +35,8 @@
     sessions := #{role() => shikisha_session:id()},
     from := shikisha_session:id() | none,
     branch := binary() | none,
-    pr := binary() | none
+    pr := binary() | none,
+    files := [binary()]
 }.
 -type prompt() ::
     {brief, binary()}
@@ -83,6 +84,17 @@ decide(Pid, Decision) ->
     try call(Pid, {decide, Decision}) of
         ok -> ok;
         {error, Reason} when is_atom(Reason) -> {error, Reason}
+    catch
+        exit:_ -> {error, no_flow}
+    end.
+
+%% A file of the flow by its name, one the flow has read itself, read again
+%% trusting nothing.
+-spec fetch(pid(), binary()) -> {ok, binary()} | {error, term()}.
+fetch(Pid, Name) ->
+    try call(Pid, {file, Name}) of
+        {ok, Text} when is_binary(Text) -> {ok, Text};
+        {error, Reason} -> {error, Reason}
     catch
         exit:_ -> {error, no_flow}
     end.
@@ -291,7 +303,8 @@ init({Id, Opts}) ->
             step => none,
             base => none,
             branch => none,
-            pr => none
+            pr => none,
+            files => []
         },
         started(Kind, Data)
     else
@@ -335,10 +348,10 @@ prepared(#{path := Path, branch := Branch, base := Base}, #{id := Id} = Data) ->
         {ok, Dir} ?= shikisha_flow_file:dir(Path, Id),
         _ = shikisha_flow_file:exclude(Path),
         Ready = Data#{cwd := Path, dir := Dir, branch := Branch, base := Base},
-        {ok, Task} ?= brief(Ready),
-        _ = event(Ready, opened(Ready)),
-        Report = file(Ready, report),
-        {ok, Opened} ?= open(author, prompt({build, Branch, Task, Report}), Report, Ready),
+        {ok, Task, Briefed} ?= brief(Ready),
+        _ = event(Briefed, opened(Briefed)),
+        Report = file(Briefed, report),
+        {ok, Opened} ?= open(author, prompt({build, Branch, Task, Report}), Report, Briefed),
         notify(Opened),
         {next_state, authoring, Opened#{task := Task}, poll()}
     else
@@ -347,13 +360,17 @@ prepared(#{path := Path, branch := Branch, base := Base}, #{id := Id} = Data) ->
 
 %% What the author of a build is given: the accepted plan, copied into the
 %% flow's directory, or the task as it came.
-brief(#{spec := none, task := Task}) ->
-    {ok, Task};
-brief(#{spec := Spec, dir := Dir}) ->
+brief(#{spec := none, task := Task} = Data) ->
+    {ok, Task, Data};
+brief(#{spec := Spec, dir := Dir, files := Files} = Data) ->
     Plan = shikisha_flow_file:path(Dir, ~"plan.md"),
     case file:write_file(Plan, Spec) of
-        ok -> {ok, <<"Implement the plan at ", Plan/binary, ".">>};
-        {error, Reason} -> {error, Reason}
+        ok ->
+            {ok, <<"Implement the plan at ", Plan/binary, ".">>, Data#{
+                files := Files ++ [~"plan.md"]
+            }};
+        {error, Reason} ->
+            {error, Reason}
     end.
 
 %% Where the flow works and what it starts from: a directory and a task, or
@@ -407,6 +424,13 @@ poll() ->
 
 handle_event({call, From}, info, State, Data) ->
     {keep_state_and_data, [{reply, From, described(State, Data)}]};
+handle_event({call, From}, {file, Name}, _State, #{files := Files, dir := Dir}) ->
+    Reply =
+        case is_binary(Name) andalso lists:member(Name, Files) of
+            true -> shikisha_flow_file:read(shikisha_flow_file:path(Dir, Name));
+            false -> {error, no_file}
+        end,
+    {keep_state_and_data, [{reply, From, Reply}]};
 handle_event({call, From}, {decide, Decision}, at_gate, Data) ->
     decided(Decision, From, Data);
 handle_event({call, From}, {decide, _}, State, _Data) when
@@ -457,7 +481,9 @@ handle_event({timeout, poll}, poll, _State, _Data) ->
 
 %% A flow of a build without the build's keys is a plan flow.
 code_change(_Old, State, Data, _Extra) ->
-    Defaults = #{kind => plan, spec => none, base => none, branch => none, pr => none},
+    Defaults = #{
+        kind => plan, spec => none, base => none, branch => none, pr => none, files => []
+    },
     {ok, State, maps:merge(Defaults, Data)}.
 
 %% A session says it changed for every line its CLI writes. One look covers
@@ -480,9 +506,9 @@ checked(State, #{step := #{session := Session, turns := Turns}} = Data) ->
 
 finished(briefing, #{step := #{file := Spec}} = Data) ->
     case read(Spec, Data) of
-        {ok, _Bin} ->
+        {ok, _Bin, Read} ->
             Task = <<"Plan the work described in the spec at ", Spec/binary, ".">>,
-            Next = Data#{task := Task},
+            Next = Read#{task := Task},
             Plan = file(Next, plan),
             to(authoring, author, prompt({author, Task, Plan}), Plan, Next);
         {error, Reason} ->
@@ -490,15 +516,16 @@ finished(briefing, #{step := #{file := Spec}} = Data) ->
     end;
 finished(authoring, #{step := #{file := Authored}} = Data) ->
     case read(Authored, Data) of
-        {ok, _Bin} ->
-            Review = file(Data, review),
-            to(reviewing, reviewer, review_prompt(Authored, Review, Data), Review, Data);
+        {ok, _Bin, Read} ->
+            Ready = diffed(Read),
+            Review = file(Ready, review),
+            to(reviewing, reviewer, review_prompt(Authored, Review, Ready), Review, Ready);
         {error, Reason} ->
             again(authoring, Reason, Authored, Data)
     end;
-finished(reviewing, #{step := #{file := Review}, round := Round, rounds := Rounds} = Data) ->
-    case read(Review, Data) of
-        {ok, Bin} ->
+finished(reviewing, #{step := #{file := Review}} = Given) ->
+    case read(Review, Given) of
+        {ok, Bin, #{round := Round, rounds := Rounds} = Data} ->
             Verdict = verdict(Bin),
             _ = event(Data, #{event => verdict, round => Round, verdict => Verdict}),
             case Verdict of
@@ -514,14 +541,14 @@ finished(reviewing, #{step := #{file := Review}, round := Round, rounds := Round
                     again(reviewing, no_verdict, Review, Data)
             end;
         {error, Reason} ->
-            again(reviewing, Reason, Review, Data)
+            again(reviewing, Reason, Review, Given)
     end;
 finished(shipping, #{step := #{file := Pr}} = Data) ->
     case read(Pr, Data) of
-        {ok, Bin} ->
+        {ok, Bin, Read} ->
             Url = first_line(Bin),
-            _ = event(Data, #{event => shipped, pr => Url}),
-            Shipped = Data#{reason := shipped, pr := Url},
+            _ = event(Read, #{event => shipped, pr => Url}),
+            Shipped = Read#{reason := shipped, pr := Url},
             {next_state, done, Shipped, [{next_event, internal, close}]};
         {error, Reason} ->
             again(shipping, Reason, Pr, Data)
@@ -537,10 +564,8 @@ authored(#{kind := build} = Data) -> file(Data, report).
 
 review_prompt(Plan, Review, #{kind := plan, task := Task}) ->
     prompt({reviewer, Task, Plan, Review});
-review_prompt(Report, Review, #{kind := build, task := Task, round := Round} = Data) ->
-    Diff = diff(Data),
-    _ = event(Data, #{event => diff, round => Round, file => filename:basename(Diff)}),
-    prompt({build_reviewer, Task, Report, Diff, Review}).
+review_prompt(Report, Review, #{kind := build, task := Task} = Data) ->
+    prompt({build_reviewer, Task, Report, file(Data, diff), Review}).
 
 revise_prompt(Review, Plan, #{kind := plan}) -> prompt({revise, Review, Plan});
 revise_prompt(Review, Report, #{kind := build}) -> prompt({fix, Review, Report}).
@@ -550,6 +575,14 @@ back_prompt(Note, Report, #{kind := build}) -> prompt({back_build, Note, Report}
 
 %% The diff of the branch for the reviewer to read, written by the flow so
 %% that the reviewer runs nothing.
+diffed(#{kind := plan} = Data) ->
+    Data;
+diffed(#{kind := build, round := Round, files := Files} = Data) ->
+    Diff = diff(Data),
+    Name = filename:basename(Diff),
+    _ = event(Data, #{event => diff, round => Round, file => Name}),
+    Data#{files := (Files -- [Name]) ++ [Name]}.
+
 diff(#{cwd := Cwd, base := Base} = Data) ->
     Diff = file(Data, diff),
     Patch =
@@ -686,16 +719,19 @@ give(Prompt, #{step := #{session := Session} = Step} = Data) ->
             {error, Reason}
     end.
 
-read(File, Data) ->
+%% Answers the data with the file's name among the files that can be read
+%% back, as the last of them.
+read(File, #{files := Files} = Data) ->
     case shikisha_flow_file:read(File) of
         {ok, Bin} ->
+            Name = filename:basename(File),
             _ = event(Data, #{
                 event => written,
-                file => filename:basename(File),
+                file => Name,
                 sha256 => shikisha_flow_file:sha256(Bin),
                 bytes => byte_size(Bin)
             }),
-            {ok, Bin};
+            {ok, Bin, Data#{files := (Files -- [Name]) ++ [Name]}};
         {error, Reason} ->
             {error, Reason}
     end.
@@ -724,12 +760,13 @@ notify(#{id := Id}) ->
 described(State, #{id := Id, round := Round, reason := Reason, cwd := Cwd, dir := Dir} = Data) ->
     #{agents := #{author := Author, reviewer := Reviewer}, sessions := Sessions, from := From} =
         Data,
-    #{kind := Kind, branch := Branch, pr := Pr} = Data,
+    #{kind := Kind, branch := Branch, pr := Pr, files := Files} = Data,
     #{
         id => Id,
         kind => Kind,
         branch => Branch,
         pr => Pr,
+        files => Files,
         state => State,
         round => Round,
         reason => Reason,

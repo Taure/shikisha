@@ -22,6 +22,7 @@
     start_flow/1,
     flows/0,
     flow/1,
+    flow_file/2,
     decide/2
 ]).
 -export([main/1, await/0, reloaded/1]).
@@ -58,6 +59,14 @@ flow(Id) ->
             end;
         error ->
             {error, no_flow}
+    end.
+
+%% A file a flow has read, by its name.
+-spec flow_file(shikisha_flow:id(), binary()) -> {ok, binary()} | {error, term()}.
+flow_file(Id, Name) ->
+    case shikisha_flows:pid(Id) of
+        {ok, Pid} -> shikisha_flow:fetch(Pid, Name);
+        error -> {error, no_flow}
     end.
 
 -spec decide(shikisha_flow:id(), shikisha_flow:decision()) -> ok | {error, atom()}.

@@ -860,11 +860,11 @@ inbox_test() ->
     ?assertMatch(#{pick := {gate, 8}}, type([down, down, down], Gate)),
     ?assertMatch(#{pick := {request, 3}}, type([up, up, up], Gate)),
     ?assertMatch(
-        ~" a approve · x reject · s send back with a note · up down pick · esc back",
+        ~" enter reads it · a approve · x reject · s send back · up down pick · esc back",
         text(lists:last(shikisha_screen:frame(Gate, View, {80, 24})))
     ),
     ?assertMatch({_, [{decide, 2, approve}]}, shikisha_screen:key({char, $a}, Gate, [])),
-    ?assertMatch({_, []}, shikisha_screen:key(enter, Gate, [])),
+    ?assertMatch({#{mode := {flow, 2, <<>>, 0}}, []}, shikisha_screen:key(enter, Gate, [])),
     {Rejecting, []} = shikisha_screen:key({char, $x}, Gate, []),
     ?assertMatch(#{mode := {input, {flow_reject, 2}, ~""}}, Rejecting),
     ?assertMatch(
@@ -896,6 +896,51 @@ inbox_pick_test() ->
     ?assertEqual(~"  nothing waits on you", text(Nothing)),
     ?assertMatch({#{mode := inbox}, []}, shikisha_screen:key({char, $a}, Empty, [])).
 
+%% A flow's files, read one at a time, the newest first. Text from the
+%% daemon is cleaned like a session's.
+flow_view_test() ->
+    Files = [~"plan-1.md", ~"review-1.md", ~"diff-1.md"],
+    Flow = (flow(2, at_gate))#{files := Files},
+    Base = (view([], []))#{flows => [Flow]},
+    Gate = (shikisha_screen:seek(ui(), Base, {80, 24}))#{mode := inbox},
+    {Open, []} = shikisha_screen:key(enter, Gate, []),
+    ?assertMatch(#{mode := {flow, 2, ~"diff-1.md", 0}, files := Files}, Open),
+    Patch = <<"diff --git a/x b/x\n@@ -1 +1 @@\n-old\n+new\e[2J\n">>,
+    View = Base#{file => {2, ~"diff-1.md", {ok, Patch}}},
+    Diff = shikisha_screen:seek(Open, View, {80, 24}),
+    Frame = shikisha_screen:frame(Diff, View, {80, 24}),
+    Texts = [text(Line) || Line <- Frame],
+    [Rule] = [T || <<"── flow"/utf8, _/binary>> = T <- Texts],
+    ?assertMatch(<<"── flow 2 · diff-1.md · file 3 of 3 · rows 1-"/utf8, _/binary>>, Rule),
+    ?assert(lists:any(fun(Line) -> Line =:= [{[green], ~"+new [2J"}] end, Frame)),
+    ?assert(lists:any(fun(Line) -> Line =:= [{[red], ~"-old"}] end, Frame)),
+    ?assert(lists:member(~"── end of diff-1.md", [trimmed(Line) || Line <- Frame])),
+    ?assertEqual([], [T || T <- Texts, is_binary(T), binary:match(T, ~"\e") =/= nomatch]),
+    ?assertEqual(
+        ~" a approve · x reject · s send back · tab next file, [ the one before · esc back",
+        lists:last(Texts)
+    ),
+    ?assertMatch(#{mode := {flow, 2, ~"plan-1.md", 0}}, type([tab], Diff)),
+    ?assertMatch(#{mode := {flow, 2, ~"review-1.md", 0}}, type([{char, $[}], Diff)),
+    ?assertMatch(#{mode := {flow, 2, ~"diff-1.md", 1}}, type([down], Diff)),
+    ?assertMatch({_, [{decide, 2, approve}]}, shikisha_screen:key({char, $a}, Diff, [])),
+    ?assertMatch(
+        {#{mode := {input, {flow_back, 2}, ~""}}, []}, shikisha_screen:key({char, $s}, Diff, [])
+    ),
+    ?assertMatch({#{mode := inbox}, []}, shikisha_screen:key(esc, Diff, [])),
+    Plan = type([tab], Diff),
+    Shown = fun(File) ->
+        Seen = Base#{file => {2, ~"plan-1.md", File}},
+        [
+            trimmed(Line)
+         || Line <- shikisha_screen:frame(
+                shikisha_screen:seek(Plan, Seen, {80, 24}), Seen, {80, 24}
+            )
+        ]
+    end,
+    ?assert(lists:member(~"add x", Shown({ok, ~"# Goal\n\nadd x"}))),
+    ?assert(lists:member(~"  that file is not one the flow has read", Shown({error, no_file}))).
+
 called_test() ->
     ?assert(shikisha_screen:called([flow(2, reviewing)], [flow(2, at_gate)])),
     ?assert(shikisha_screen:called([flow(2, authoring)], [flow(2, failed)])),
@@ -917,7 +962,8 @@ flow(Id, State) ->
         sessions => #{},
         from => none,
         branch => none,
-        pr => none
+        pr => none,
+        files => []
     }.
 
 help_test() ->

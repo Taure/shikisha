@@ -161,6 +161,14 @@ when a flow comes to its gate or fails, as it does for a session. `status`
 carries the flows, each asked for its state with a limit of half a second:
 one busy longer is left out of that frame.
 
+`enter` on a flow reads its files in the console, the newest first: the
+review, then with `tab` or `]` and `[` the plan, the report, the diff, the
+spec. A diff is shown by its lines, anything else as markdown, and `a`, `x`
+and `s` decide the flow from there. The console asks for a file with
+`{flow_file, Id, Name}` once per name: the daemon answers only a name the
+flow has read itself (`files` of its info), read again trusting nothing,
+so no path from a console reaches the disk.
+
 ## Commands
 
 | Command | Action |
@@ -232,7 +240,7 @@ touches:
 4. `build` flows. Done: a worktree beside the repository, a report and a
    diff for the reviewer, and a ship step after approve. `review` flows are
    still to come.
-5. The inbox view in the console. Done.
+5. The inbox view in the console. Done, with a view of a flow's files.
 6. The OTLP exporter.
 
 From item 3 on, the work is planned with `shikisha flow plan` itself.

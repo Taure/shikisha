@@ -65,6 +65,7 @@ init(Client) ->
         seen => [],
         flows => [],
         title => none,
+        file => none,
         kept => none,
         spin => false
     },
@@ -328,7 +329,13 @@ render(#{ui := Ui, client := Client, seen := Seen, kept := Kept} = State) ->
     Flows = flows(Status),
     #{selected := Selected} = Settled = shikisha_screen:settle(Ui, Sessions),
     Log = log(Client, Selected, Kept),
-    View = Status#{log => lines(Log), first => first(Log)},
+    File = file(Client, Settled, maps:get(file, State)),
+    Logged = Status#{log => lines(Log), first => first(Log)},
+    View =
+        case File of
+            none -> Logged;
+            _ -> Logged#{file => File}
+        end,
     Size = {dimension(io:columns(), 80), dimension(io:rows(), 24)},
     Sought = shikisha_screen:seek(Settled, View, Size),
     Rings =
@@ -340,8 +347,17 @@ render(#{ui := Ui, client := Client, seen := Seen, kept := Kept} = State) ->
     Frame = shikisha_screen:paint(shikisha_screen:frame(Sought#{beat := Beat}, View, Size)),
     ok = io:put_chars([Bell, Title, ?FRAME_START, Frame, ?FRAME_END]),
     spin(Sought, Sessions, State#{
-        ui := Sought, seen := Sessions, flows := Flows, title := Titled, kept := Log
+        ui := Sought, seen := Sessions, flows := Flows, title := Titled, kept := Log, file := File
     }).
+
+%% The file the flow view shows, asked for once: a flow writes each file
+%% once, under a name of its own.
+file(_Client, #{mode := {flow, Id, Name, _}}, {Id, Name, _} = Kept) ->
+    Kept;
+file(Client, #{mode := {flow, Id, Name, _}}, _Kept) when Name =/= <<>> ->
+    {Id, Name, shikisha_client:call(Client, {flow_file, Id, Name})};
+file(_Client, _Ui, _Kept) ->
+    none.
 
 flows(#{flows := Flows}) when is_list(Flows) -> Flows;
 flows(_Status) -> [].

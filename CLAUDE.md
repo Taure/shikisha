@@ -206,6 +206,10 @@ console is a client that attaches over a unix socket and can detach.
   picked in the last frame. A session's request is answered in that
   session's view, never from the inbox. Keep `inbox_test` and
   `inbox_pick_test` passing.
+- A file of a flow is served by its name only when that name is among the
+  files the flow has read itself, and is read again with
+  `shikisha_flow_file:read/1`. A name from a peer is never joined to a path
+  before that check. Keep the file checks of `flow_accept` passing.
 - The request view is of one request, named by its id in the mode. It closes
   when that request is no longer the oldest of the selected session, and a
   key pressed before it closed answers nothing. Keep
