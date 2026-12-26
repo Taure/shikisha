@@ -33,7 +33,10 @@
 
 -export_type([request/0]).
 
--define(VERSION, 18).
+-define(VERSION, 19).
+%% A console asks for its status every second; a flow busy with a step for
+%% longer is left out of that one.
+-define(FLOW_MS, 500).
 -define(TURN_MS, 5000).
 
 -spec start_link(gen_tcp:socket()) -> pid().
@@ -182,7 +185,8 @@ handle(status) ->
     #{
         sessions => shikisha:sessions(),
         free_mb => shikisha_admission:free_mb(),
-        now => erlang:monotonic_time(second)
+        now => erlang:monotonic_time(second),
+        flows => shikisha_flows:list(?FLOW_MS)
     };
 handle({log, Id}) when is_integer(Id) ->
     shikisha:styled(Id);

@@ -1,7 +1,7 @@
 -module(shikisha_tui).
 -behaviour(gen_server).
 
--export([run/1, read/3, fired/2, held/1, dropped/1]).
+-export([run/1, read/3, fired/2, held/1, dropped/1, title/2]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
 -define(ENTER, ~"\e[?1049h\e[?25l\e[?7l\e[?2004h\e[2J").
@@ -10,6 +10,10 @@
 %% is written goes to the terminal's own scrollback.
 -define(OUT, ~"\e[?7h\e[?25h\e[?1049l\r\n").
 -define(BELL, ~"\a").
+%% The window title is pushed when the console starts and popped when it
+%% ends, so that the terminal gets back the one it had.
+-define(TITLE_PUSH, ~"\e[22;0t").
+-define(TITLE_POP, ~"\e[23;0t").
 %% A terminal that knows synchronized output shows a frame whole or not at all.
 -define(FRAME_START, ~"\e[?2026h").
 -define(FRAME_END, ~"\e[?2026l").
@@ -35,13 +39,13 @@
 run(Client) ->
     ok = shell:start_interactive({noshell, raw}),
     ok = io:setopts([binary, {encoding, unicode}]),
-    ok = io:put_chars(?ENTER),
+    ok = io:put_chars([?TITLE_PUSH, ?ENTER]),
     {ok, Pid} = gen_server:start(?MODULE, Client, []),
     Ref = monitor(process, Pid),
     receive
         {'DOWN', Ref, process, Pid, _Reason} -> ok
     end,
-    io:put_chars(?LEAVE).
+    io:put_chars([?LEAVE, ?TITLE_POP]).
 
 init(Client) ->
     _ = shikisha_client:watch(Client),
@@ -59,6 +63,8 @@ init(Client) ->
         unread => <<>>,
         held => none,
         seen => [],
+        flows => [],
+        title => none,
         kept => none,
         spin => false
     },
@@ -264,6 +270,14 @@ press([], Ui, _Client) ->
 
 act([quit | _], _Ui, _Client) ->
     quit;
+act([{decide, Id, Decision} = Action | Actions], Ui, Client) ->
+    Note =
+        case shikisha_client:call(Client, Action) of
+            ok -> decided(Id, Decision);
+            {error, Reason} -> shikisha_screen:reason(Reason);
+            _ -> shikisha_screen:reason(unknown)
+        end,
+    act(Actions, Ui#{note := Note}, Client);
 act([{flow, _} = Action | Actions], Ui, Client) ->
     Note =
         case shikisha_client:call(Client, Action) of
@@ -280,6 +294,10 @@ act([Action | Actions], Ui, Client) ->
     end;
 act([], Ui, _Client) ->
     Ui.
+
+decided(Id, approve) -> <<"flow ", (integer_to_binary(Id))/binary, " approved">>;
+decided(Id, {reject, _}) -> <<"flow ", (integer_to_binary(Id))/binary, " rejected">>;
+decided(Id, {back, _}) -> <<"flow ", (integer_to_binary(Id))/binary, " sent back">>.
 
 %% `o` leaves the alternate screen and writes the log there; the next key comes
 %% back to it.
@@ -307,16 +325,37 @@ render(#{ui := #{mode := transcript}} = State) ->
     State;
 render(#{ui := Ui, client := Client, seen := Seen, kept := Kept} = State) ->
     #{sessions := Sessions} = Status = status(Client),
+    Flows = flows(Status),
     #{selected := Selected} = Settled = shikisha_screen:settle(Ui, Sessions),
     Log = log(Client, Selected, Kept),
     View = Status#{log => lines(Log), first => first(Log)},
     Size = {dimension(io:columns(), 80), dimension(io:rows(), 24)},
     Sought = shikisha_screen:seek(Settled, View, Size),
-    Bell = [?BELL || shikisha_screen:rings(Sought, Seen, Sessions)],
+    Rings =
+        shikisha_screen:rings(Sought, Seen, Sessions) orelse
+            (maps:get(bell, Sought) andalso shikisha_screen:called(maps:get(flows, State), Flows)),
+    Bell = [?BELL || Rings],
+    {Title, Titled} = title(shikisha_screen:waiting(Sought), maps:get(title, State)),
     Beat = erlang:system_time(millisecond) div ?SPIN_MS,
     Frame = shikisha_screen:paint(shikisha_screen:frame(Sought#{beat := Beat}, View, Size)),
-    ok = io:put_chars([Bell, ?FRAME_START, Frame, ?FRAME_END]),
-    spin(Sought, Sessions, State#{ui := Sought, seen := Sessions, kept := Log}).
+    ok = io:put_chars([Bell, Title, ?FRAME_START, Frame, ?FRAME_END]),
+    spin(Sought, Sessions, State#{
+        ui := Sought, seen := Sessions, flows := Flows, title := Titled, kept := Log
+    }).
+
+flows(#{flows := Flows}) when is_list(Flows) -> Flows;
+flows(_Status) -> [].
+
+%% The window title says how many things wait on the operator, and is
+%% written only when that changes. It holds a number and nothing a session
+%% wrote.
+-spec title(non_neg_integer(), non_neg_integer() | none) -> {iodata(), non_neg_integer()}.
+title(Waiting, Waiting) ->
+    {[], Waiting};
+title(0, _Was) ->
+    {~"\e]0;shikisha\a", 0};
+title(Waiting, _Was) ->
+    {[~"\e]0;shikisha · ", integer_to_binary(Waiting), ~" waiting\a"], Waiting}.
 
 %% While a session works its spinner moves, so the frame is drawn again
 %% every ?SPIN_MS, and only then.
@@ -334,7 +373,7 @@ spin(_Ui, _Sessions, State) ->
 status(Client) ->
     case shikisha_client:call(Client, status) of
         #{sessions := _} = Status -> Status;
-        {error, _} -> #{sessions => [], free_mb => undefined, now => 0}
+        {error, _} -> #{sessions => [], free_mb => undefined, now => 0, flows => []}
     end.
 
 %% The console keeps the log of the selected session and asks only for the

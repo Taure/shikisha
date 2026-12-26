@@ -3,7 +3,7 @@
 
 -include_lib("kernel/include/logger.hrl").
 
--export([start_link/2, info/1, decide/2]).
+-export([start_link/2, info/1, info/2, decide/2]).
 -export([roles/1, verdict/1, mode/1, prompt/1]).
 -export([init/1, callback_mode/0, handle_event/4, code_change/4]).
 
@@ -68,8 +68,12 @@ start_link(Id, Opts) ->
 
 -spec info(pid()) -> info() | {error, no_flow}.
 info(Pid) ->
+    info(Pid, infinity).
+
+-spec info(pid(), timeout()) -> info() | {error, no_flow}.
+info(Pid, Ms) ->
     try
-        call(Pid, info)
+        call(Pid, info, Ms)
     catch
         exit:_ -> {error, no_flow}
     end.
@@ -86,7 +90,10 @@ decide(Pid, Decision) ->
 %% No spec: what comes back depends on the request (`info()` for `info`,
 %% otherwise `ok` or `{error, atom()}`), so each caller says what it expects.
 call(Pid, Request) ->
-    gen_statem:call(Pid, Request).
+    call(Pid, Request, infinity).
+
+call(Pid, Request, Ms) ->
+    gen_statem:call(Pid, Request, Ms).
 
 %% The agents of the two roles: from `Opts`, else the `flow_roles` env, else
 %% opencode writes and vibe reviews. A name is matched against the closed set

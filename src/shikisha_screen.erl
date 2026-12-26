@@ -11,6 +11,8 @@
     key/3,
     alert/2,
     rings/3,
+    called/2,
+    waiting/1,
     frame/3,
     paint/1,
     transcript/3,
@@ -38,12 +40,23 @@
     | directory
     | flow_directory
     | {flow_task, binary()}
+    | {flow_reject, pos_integer()}
+    | {flow_back, pos_integer()}
     | search
     | title
     | {prompt, binary(), binary()}
     | {answer, binary(), [shikisha_proto:question()], #{binary() => binary()}}.
 -type mode() ::
-    normal | help | transcript | {view, binary(), non_neg_integer()} | {input, kind(), binary()}.
+    normal
+    | help
+    | transcript
+    | inbox
+    | {view, binary(), non_neg_integer()}
+    | {input, kind(), binary()}.
+%% What waits on the operator, named by what it is, so that a key acts on the
+%% entry that was seen and not on whatever took its place.
+-type waits_key() :: {request, id()} | {turn, id()} | {gate, pos_integer()}.
+-type waiting() :: #{key := waits_key(), text := binary(), where := binary()}.
 %% A search of the log. `at` counts matching lines from the newest one. `seek/3`
 %% fills in how many there are and which log line `at` is, and scrolls to it
 %% when `jump` is set.
@@ -77,7 +90,9 @@
     agent := shikisha_driver:agent(),
     find := find() | none,
     page := {binary(), pos_integer(), [line()]} | none,
-    beat := non_neg_integer()
+    beat := non_neg_integer(),
+    inbox := [waiting()],
+    pick := waits_key() | none
 }.
 -type key() ::
     up
@@ -111,6 +126,7 @@
     | {interrupt, id()}
     | {close, id()}
     | {flow, #{cwd => binary(), task => binary(), from => id()}}
+    | {decide, pos_integer(), shikisha_flow:decision()}
     | quit.
 %% `log` holds the lines from `first` on, the oldest first.
 -type view() :: #{
@@ -118,7 +134,8 @@
     log := [entry()],
     first => non_neg_integer(),
     free_mb := non_neg_integer() | undefined,
-    now := integer()
+    now := integer(),
+    flows => [term()]
 }.
 -type sgr() ::
     bold
@@ -187,7 +204,7 @@
     {~"up down j k", ~"select a session"},
     {~"tab", ~"jump to the next session that waits on you"},
     {~"n", ~"new session: directory, then a first prompt; tab picks the agent, then its mode"},
-    {~"f  h", ~"new flow: directory, then the task; h hands this session's talk to a flow"},
+    {~"f  h  w", ~"new flow; h hands this session's talk to a flow; w what waits on you"},
     {~"i enter", ~"write a message; alt+enter adds a line"},
     {~"a  d  D", ~"allow or deny the oldest permission request; D says why"},
     {~"v", ~"read the whole request before you answer"},
@@ -224,7 +241,9 @@ new(Cwd, Home) ->
         agent => claude,
         find => none,
         page => none,
-        beat => 0
+        beat => 0,
+        inbox => [],
+        pick => none
     }.
 
 %% Returns the keys and what is left of a paste whose end has not been read
@@ -382,11 +401,80 @@ pending(#{selected := Selected}, Sessions) ->
 %% where a search stands, where the log is read and how far a request can be
 %% scrolled.
 -spec seek(ui(), view(), {pos_integer(), pos_integer()}) -> ui().
-seek(#{mode := {view, Request, Scroll}} = Ui, #{sessions := Sessions}, {Cols, Rows}) ->
+seek(Ui, View, Size) ->
+    sought(boxed(Ui, View), View, Size).
+
+%% The inbox as the frame shows it. The picked entry stays picked while it
+%% waits; when it is gone the first one is picked.
+boxed(#{pick := Pick} = Ui, View) ->
+    Entries = entries(View),
+    Keys = [Key || #{key := Key} <- Entries],
+    Picked =
+        case {lists:member(Pick, Keys), Keys} of
+            {true, _} -> Pick;
+            {false, [First | _]} -> First;
+            {false, []} -> none
+        end,
+    Ui#{inbox := Entries, pick := Picked}.
+
+%% Requests and finished turns, the oldest first, then the flows at their
+%% gate. What a daemon sends is matched field by field.
+entries(#{sessions := Sessions} = View) ->
+    Asked = [
+        {Since, #{
+            key => {request, Id},
+            text => format("~b asks: ~ts ~ts", [Id, Tool, Summary]),
+            where => Cwd
+        }}
+     || #{id := Id, state := awaiting_permission, since := Since, cwd := Cwd} = Info <- Sessions,
+        [#{tool := Tool, summary := Summary} | _] <- [maps:get(pending, Info, [])],
+        is_binary(Tool),
+        is_binary(Summary)
+    ],
+    Turns = [
+        {Since, #{key => {turn, Id}, text => format("~b finished its turn", [Id]), where => Cwd}}
+     || #{id := Id, state := idle, since := Since, cwd := Cwd} = Info <- Sessions,
+        waits(Info)
+    ],
+    Gates = [
+        #{key => {gate, Id}, text => gate(Info), where => Cwd}
+     || #{id := Id, state := at_gate, cwd := Cwd} = Info <- maps:get(flows, View, []),
+        is_integer(Id),
+        Id > 0,
+        is_binary(Cwd)
+    ],
+    [Entry || {_Since, Entry} <- lists:keysort(1, Asked ++ Turns)] ++ Gates.
+
+gate(#{id := Id} = Info) ->
+    Kind =
+        case maps:get(kind, Info, plan) of
+            build -> ~"build";
+            _ -> ~"plan"
+        end,
+    Reason =
+        case maps:get(reason, Info, none) of
+            accepted -> ~"the reviewer accepted it";
+            round_limit -> ~"out of rounds";
+            Other when is_atom(Other) -> atom_to_binary(Other);
+            _ -> ~"-"
+        end,
+    Round =
+        case maps:get(round, Info, 1) of
+            Number when is_integer(Number) -> Number;
+            _ -> 1
+        end,
+    format("flow ~b at its gate: ~ts, ~ts, round ~b", [Id, Kind, Reason, Round]).
+
+%% How many things wait on the operator.
+-spec waiting(ui()) -> non_neg_integer().
+waiting(#{inbox := Entries}) ->
+    length(Entries).
+
+sought(#{mode := {view, Request, Scroll}} = Ui, #{sessions := Sessions}, {Cols, Rows}) ->
     {_Room, Body} = layout(Ui, Sessions, Rows),
     Paged = paged(Ui#{height := most(1, Body)}, Sessions, most(2, Cols)),
     Paged#{mode := {view, Request, least(Scroll, most(0, length(page(Paged)) - Body))}};
-seek(Ui, #{sessions := Sessions} = View, {Cols, Rows}) ->
+sought(Ui, #{sessions := Sessions} = View, {Cols, Rows}) ->
     {_Room, Body} = layout(Ui, Sessions, Rows),
     Found = found(Ui#{height := most(1, Body)}, View, most(2, Cols)),
     Log = log(Found, View, most(2, Cols)),
@@ -716,6 +804,8 @@ key(_Key, #{mode := help} = Ui, _Sessions) ->
     {Ui#{mode := normal}, []};
 key(_Key, #{mode := transcript} = Ui, _Sessions) ->
     {Ui#{mode := normal}, []};
+key(Key, #{mode := inbox} = Ui, _Sessions) ->
+    inbox(Key, Ui#{note := ~""});
 key(Key, #{mode := {view, Request, Scroll}} = Ui, Sessions) ->
     case pending(Ui, Sessions) of
         [#{id := Request}] when Key =:= {char, $a}, is_integer(map_get(selected, Ui)) ->
@@ -767,6 +857,8 @@ normal(Key, Ui, _Sessions) when Key =:= bottom; Key =:= {char, $G} ->
     {Ui#{scroll := follow, move := 0, hop := 0}, []};
 normal({char, $n}, Ui, _Sessions) ->
     {Ui#{mode := {input, directory, ~""}, agent := claude}, []};
+normal({char, $w}, Ui, _Sessions) ->
+    {Ui#{mode := inbox}, []};
 normal({char, $f}, Ui, _Sessions) ->
     {Ui#{mode := {input, flow_directory, ~""}}, []};
 normal({char, $q}, Ui, _Sessions) ->
@@ -928,6 +1020,10 @@ input(backspace, Kind, Text, Ui) ->
     {Ui#{mode := {input, Kind, Shorter}}, []};
 input(enter, Kind, Text, Ui) ->
     submit(Kind, Text, Ui#{mode := normal});
+input(Key, {Flow, _Id}, _Text, Ui) when
+    (Key =:= esc orelse Key =:= stop), (Flow =:= flow_reject orelse Flow =:= flow_back)
+->
+    {Ui#{mode := inbox}, []};
 input(Key, _Kind, _Text, Ui) when Key =:= esc; Key =:= stop ->
     {Ui#{mode := normal}, []};
 input(_Key, _Kind, _Text, Ui) ->
@@ -941,6 +1037,13 @@ submit({flow_task, Dir}, Text, Ui) ->
     case string:trim(Text) of
         <<>> -> {Ui#{note := ~"a flow needs a task"}, []};
         _ -> {Ui, [{flow, #{cwd => Dir, task => Text}}]}
+    end;
+submit({flow_reject, Id}, Text, Ui) ->
+    {Ui#{mode := inbox}, [{decide, Id, {reject, Text}}]};
+submit({flow_back, Id}, Text, Ui) ->
+    case string:trim(Text) of
+        <<>> -> {Ui#{mode := {input, {flow_back, Id}, Text}, note := ~"say what to change"}, []};
+        _ -> {Ui#{mode := inbox}, [{decide, Id, {back, Text}}]}
     end;
 submit({prompt, Dir, Mode}, Text, #{agent := Agent} = Ui) ->
     Opts = #{cwd => Dir, prompt => Text, mode => Mode},
@@ -1082,6 +1185,50 @@ waiting(#{selected := Selected} = Ui, Sessions) ->
         {[], []} -> Ui
     end.
 
+%% The inbox. A key acts only on the entry that is picked, which is one the
+%% operator saw: a session is gone to, where its request is answered as
+%% always, and a flow at its gate is decided here.
+inbox(Key, Ui) when Key =:= up; Key =:= {char, $k} ->
+    {picked(-1, Ui), []};
+inbox(Key, Ui) when Key =:= down; Key =:= {char, $j} ->
+    {picked(1, Ui), []};
+inbox(Key, Ui) when Key =:= esc; Key =:= stop; Key =:= {char, $w}; Key =:= {char, $q} ->
+    {Ui#{mode := normal}, []};
+inbox(Key, #{pick := Pick} = Ui) ->
+    case Pick of
+        {Session, Id} when Session =:= request; Session =:= turn ->
+            inbox_session(Key, Id, Ui);
+        {gate, Id} ->
+            inbox_gate(Key, Id, Ui);
+        none ->
+            {Ui, []}
+    end.
+
+inbox_session(enter, Id, Ui) ->
+    {(chosen(Id, Ui))#{mode := normal}, []};
+inbox_session(_Key, _Id, Ui) ->
+    {Ui, []}.
+
+inbox_gate({char, $a}, Id, Ui) ->
+    {Ui, [{decide, Id, approve}]};
+inbox_gate({char, $x}, Id, Ui) ->
+    {Ui#{mode := {input, {flow_reject, Id}, ~""}}, []};
+inbox_gate({char, $s}, Id, Ui) ->
+    {Ui#{mode := {input, {flow_back, Id}, ~""}}, []};
+inbox_gate(_Key, _Id, Ui) ->
+    {Ui, []}.
+
+picked(_Step, #{inbox := []} = Ui) ->
+    Ui;
+picked(Step, #{inbox := Entries, pick := Pick} = Ui) ->
+    Keys = [Key || #{key := Key} <- Entries],
+    At =
+        case position(Pick, Keys) of
+            undefined -> 1;
+            Index -> Index
+        end,
+    Ui#{pick := lists:nth(most(1, least(length(Keys), At + Step)), Keys)}.
+
 %% A session waits on the operator when it asks for permission, or when its
 %% turn ended and nobody has read it yet. One that was read is only idle.
 waits(#{state := awaiting_permission}) -> true;
@@ -1107,6 +1254,21 @@ alert(Before, After) ->
     lists:any(
         fun(#{id := Id, state := State} = Info) ->
             State =/= working andalso is_map_key(Id, Was) andalso maps:get(Id, Was) =/= asks(Info)
+        end,
+        After
+    ).
+
+%% True when a flow came to its gate or failed between two views. A flow not
+%% seen before is not one that changed.
+-spec called([term()], [term()]) -> boolean().
+called(Before, After) ->
+    Was = #{Id => State || #{id := Id, state := State} <- Before},
+    lists:any(
+        fun
+            (#{id := Id, state := State}) when State =:= at_gate; State =:= failed ->
+                is_map_key(Id, Was) andalso maps:get(Id, Was) =/= State;
+            (_Flow) ->
+                false
         end,
         After
     ).
@@ -1152,8 +1314,8 @@ layout(_Ui, Sessions, Rows) ->
     Listed = most(1, least(Room, length(Sessions))),
     {Room, most(0, Rows - Listed - 4)}.
 
-header(#{bell := Bell}, #{sessions := Sessions, free_mb := Free}) ->
-    Waiting = length([Info || Info <- Sessions, waits(Info)]),
+header(#{bell := Bell} = Ui, #{sessions := Sessions, free_mb := Free}) ->
+    Waiting = length([Info || Info <- Sessions, waits(Info)]) + gates(Ui),
     Used = lists:sort(fun most_used/2, [Usage || #{usage := #{used := _} = Usage} <- Sessions]),
     Parts =
         [
@@ -1165,6 +1327,9 @@ header(#{bell := Bell}, #{sessions := Sessions, free_mb := Free}) ->
             [limit(hd(Used)) || Used =/= []] ++
             [~"bell off" || not Bell],
     [{[bold], join(Parts, ~"  ·  ")}].
+
+gates(#{inbox := Entries}) ->
+    length([Key || #{key := {gate, _} = Key} <- Entries]).
 
 count(1, Noun) -> <<"1 ", Noun/binary>>;
 count(Count, Noun) -> format("~b ~ts", [Count, <<Noun/binary, "s">>]).
@@ -1291,6 +1456,8 @@ age(Seconds) -> format("~bh", [Seconds div 3600]).
 
 rule(#{mode := help}, _Chosen, Cols, _Body, _Behind) ->
     titled(~"── keys ", Cols);
+rule(#{mode := inbox, inbox := Entries}, _Chosen, Cols, _Body, _Behind) ->
+    titled(format("── waiting on you: ~b ", [length(Entries)]), Cols);
 rule(
     #{mode := {view, _, Scroll}} = Ui,
     [#{id := Id, pending := [#{tool := Tool} | _]}],
@@ -1354,12 +1521,34 @@ matches(At, Count) -> format("~b of ~b, [ older ] newer, esc clears", [At, Count
 dashes(Cols) ->
     binary:copy(~"─", Cols).
 
+entry(#{key := Pick, text := Text, where := Where}, Pick) ->
+    [{[reverse, bold], <<" ", Text/binary, " ">>}, {[dim], <<"  ", Where/binary>>}];
+entry(#{key := Key, text := Text, where := Where}, _Pick) ->
+    Style =
+        case Key of
+            {gate, _} -> [accent];
+            {request, _} -> [red];
+            {turn, _} -> []
+        end,
+    [{Style, <<" ", Text/binary, " ">>}, {[dim], <<"  ", Where/binary>>}].
+
 body(#{mode := help}, _View, _Cols, Body) ->
     Keys = [
         [{[bold], shikisha_width:pad(<<"  ", Key/binary>>, 16)}, {[], Text}]
      || {Key, Text} <- ?KEYS
     ],
     filled(lists:sublist(Keys, Body), Body);
+body(#{mode := inbox, inbox := []}, _View, _Cols, Body) ->
+    filled([[{[dim], ~"  nothing waits on you"}]], Body);
+body(#{mode := inbox, inbox := Entries, pick := Pick}, _View, _Cols, Body) ->
+    Keys = [Key || #{key := Key} <- Entries],
+    Skip =
+        case position(Pick, Keys) of
+            undefined -> 0;
+            Index -> most(0, Index - Body)
+        end,
+    Rows = [entry(Entry, Pick) || Entry <- lists:sublist(Entries, Skip + 1, Body)],
+    filled(Rows, Body);
 body(#{mode := {input, {answer, _, [Question | _], _}, _}}, _View, Cols, Body) ->
     Rows = [Row || Line <- asking(Question), Row <- wrap(Line, most(2, Cols))],
     filled(lists:sublist(Rows, Body), Body);
@@ -1638,6 +1827,19 @@ footer(#{mode := {input, Kind, Text}, agent := Agent}, _Chosen, Cols) ->
     Shown = binary:replace(Text, ~"\n", ~"↵", [global]),
     Tail = shikisha_width:tail(Shown, Room),
     [{[bold], <<Label/binary, Tail/binary, "▏"/utf8>>}];
+footer(#{mode := inbox, note := Note}, _Chosen, _Cols) when Note =/= ~"" ->
+    [{[yellow], <<" ", Note/binary>>}];
+footer(#{mode := inbox, pick := {gate, _}}, _Chosen, _Cols) ->
+    [
+        {
+            [bold, accent],
+            ~" a approve · x reject · s send back with a note · up down pick · esc back"
+        }
+    ];
+footer(#{mode := inbox, pick := {_, _}}, _Chosen, _Cols) ->
+    [{[bold], ~" enter goes to it · up down pick · esc back"}];
+footer(#{mode := inbox}, _Chosen, _Cols) ->
+    [{[dim], ~" esc back"}];
 footer(#{mode := help}, _Chosen, _Cols) ->
     [{[dim], ~" any key closes this"}];
 footer(#{mode := {view, _, _}}, _Chosen, _Cols) ->
@@ -1683,6 +1885,8 @@ heading(Kind, _Agent) ->
 prompt(message) -> ~" message> ";
 prompt(flow_directory) -> ~" flow directory (enter for here)> ";
 prompt({flow_task, _Dir}) -> ~" task for the flow> ";
+prompt({flow_reject, Id}) -> format(" reject flow ~b, why (enter for no reason)> ", [Id]);
+prompt({flow_back, Id}) -> format(" send flow ~b back, what to change> ", [Id]);
 prompt({reason, _}) -> ~" deny, tell it why (enter for no reason)> ";
 prompt(search) -> ~" search the log (enter for none)> ";
 prompt(title) -> ~" title> ";

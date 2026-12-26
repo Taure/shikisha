@@ -1,7 +1,7 @@
 -module(shikisha_flows).
 -behaviour(gen_server).
 
--export([start_link/0, start/1, pid/1, list/0]).
+-export([start_link/0, start/1, pid/1, list/0, list/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, code_change/3]).
 
 -spec start_link() -> gen_server:start_ret().
@@ -51,18 +51,23 @@ pid(Id) ->
 %% In the order of their ids.
 -spec list() -> [shikisha_flow:info()].
 list() ->
+    list(infinity).
+
+%% Leaves out a flow that does not answer within `Ms`.
+-spec list(timeout()) -> [shikisha_flow:info()].
+list(Ms) ->
     Pids =
         case gen_server:call(?MODULE, pids) of
             Given when is_list(Given) -> [Pid || Pid <- Given, is_pid(Pid)]
         end,
-    infos(Pids).
+    infos(Pids, Ms).
 
-infos([]) ->
+infos([], _Ms) ->
     [];
-infos([Pid | Pids]) ->
-    case shikisha_flow:info(Pid) of
-        {error, no_flow} -> infos(Pids);
-        Info -> [Info | infos(Pids)]
+infos([Pid | Pids], Ms) ->
+    case shikisha_flow:info(Pid, Ms) of
+        {error, no_flow} -> infos(Pids, Ms);
+        Info -> [Info | infos(Pids, Ms)]
     end.
 
 init([]) ->

@@ -147,3 +147,11 @@ read_unfinished_paste_test() ->
     ?assertMatch({[], {skip, _, 3000}}, shikisha_tui:read(Skip, ~"a q", 3000)),
     ?assertEqual({[{char, $q}], <<>>}, shikisha_tui:read(Skip, ~"de\e[201~q", 3000)),
     ?assertEqual({[{char, $q}], <<>>}, shikisha_tui:read(Skip, ~"q", 4500)).
+
+%% The title is written when what waits changes, and holds only a number.
+title_test() ->
+    ?assertEqual({~"\e]0;shikisha\a", 0}, shikisha_tui:title(0, none)),
+    ?assertEqual({[], 0}, shikisha_tui:title(0, 0)),
+    {Title, 2} = shikisha_tui:title(2, 0),
+    ?assertEqual(~"\e]0;shikisha · 2 waiting\a", iolist_to_binary(Title)),
+    ?assertEqual({[], 2}, shikisha_tui:title(2, 2)).
