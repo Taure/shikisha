@@ -12,6 +12,7 @@
     | {wait, id(), pos_integer() | none}
     | {renew, id()}
     | {fresh, id()}
+    | {close, id()}
     | {allow, id(), binary()}
     | {deny, id(), binary()}
     | {deny, id(), binary(), binary()}
@@ -47,6 +48,7 @@ usage() ->
     "       shikisha wait ID [SECONDS]           wait until a session waits on you; prints its state\n"
     "       shikisha renew ID                    let a session that spent its budget go on\n"
     "       shikisha fresh ID                    start a session over from a handoff it writes\n"
+    "       shikisha close ID                    close a session for good, as x does in the console\n"
     "       shikisha allow ID REQUEST            allow that request, named as ls and show print it\n"
     "       shikisha deny ID REQUEST [REASON]    deny it, and tell the session why\n"
     "       shikisha flow plan [--author AGENT] [--reviewer AGENT] DIR TEXT\n"
@@ -176,6 +178,8 @@ verb(~"renew", Id, []) ->
     {ok, {renew, Id}};
 verb(~"fresh", Id, []) ->
     {ok, {fresh, Id}};
+verb(~"close", Id, []) ->
+    {ok, {close, Id}};
 verb(~"title", Id, Words) ->
     case spaced(Words) of
         blank -> usage;
@@ -282,6 +286,7 @@ request({title, _Id, _Text} = Title) -> Title;
 request({wait, Id, _Seconds}) -> {wait, Id};
 request({renew, _Id} = Renew) -> Renew;
 request({fresh, _Id} = Fresh) -> Fresh;
+request({close, _Id} = Close) -> Close;
 request({allow, _Id, _Request} = Allow) -> Allow;
 request({deny, _Id, _Request} = Deny) -> Deny;
 request({deny, _Id, _Request, _Text} = Deny) -> Deny;

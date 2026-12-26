@@ -55,6 +55,7 @@ _build/default/bin/shikisha
 | `shikisha wait ID [SECONDS]` | wait until a session waits on you, and print its state: `idle`, `awaiting_permission` or `exited`; status 1 when the time runs out |
 | `shikisha renew ID` | let a session that spent its budget go on |
 | `shikisha fresh ID` | start a session over from a handoff it writes |
+| `shikisha close ID` | close a session for good, as `x` does in the console; a flow it belongs to fails |
 | `shikisha allow ID REQUEST` | allow that permission request |
 | `shikisha deny ID REQUEST [REASON]` | deny it, and tell the session why |
 | `shikisha flow plan [--author AGENT] [--reviewer AGENT] DIR TEXT` | start a plan flow in `DIR`; prints its id |
