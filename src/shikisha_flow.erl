@@ -239,6 +239,10 @@ handle_event(info, {shikisha, Session, gone}, State, #{sessions := Sessions} = D
         true -> failed(session_gone, Data);
         false -> keep_state_and_data
     end;
+handle_event(internal, close, _State, Data) ->
+    Closed = close(Data),
+    notify(Closed),
+    {keep_state, Closed};
 handle_event(info, _Other, _State, _Data) ->
     keep_state_and_data;
 handle_event({timeout, poll}, poll, State, Data) when State =:= authoring; State =:= reviewing ->
@@ -347,11 +351,13 @@ decided({back, Note}, From, #{round := Round} = Data) when is_binary(Note), Note
 decided(_Decision, From, _Data) ->
     {keep_state_and_data, [{reply, From, {error, invalid_text}}]}.
 
+%% The operator is answered before the sessions are closed: stopping one
+%% can take seconds. The close is the next event, before any other.
 ended(State, Decision, Extra, From, Data) ->
     _ = event(Data, Extra#{event => decision, decision => Decision}),
-    Closed = close(Data),
-    notify(Data),
-    {next_state, State, Closed#{reason := Decision}, [{reply, From, ok}]}.
+    {next_state, State, Data#{reason := Decision}, [
+        {reply, From, ok}, {next_event, internal, close}
+    ]}.
 
 gate(Reason, Data) ->
     _ = event(Data, #{event => gate, reason => Reason}),
