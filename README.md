@@ -59,6 +59,8 @@ _build/default/bin/shikisha
 | `shikisha deny ID REQUEST [REASON]` | deny it, and tell the session why |
 | `shikisha flow plan [--author AGENT] [--reviewer AGENT] DIR TEXT` | start a plan flow in `DIR`; prints its id |
 | `shikisha flow plan [--author AGENT] [--reviewer AGENT] --from ID` | have session `ID` write a spec of what you talked about, then plan from it |
+| `shikisha flow build [--author AGENT] [--reviewer AGENT] DIR TEXT` | start a build flow in a worktree beside `DIR`'s repository |
+| `shikisha flow build [--author AGENT] [--reviewer AGENT] --plan ID` | build the plan of approved plan flow `ID` |
 | `shikisha flows` | list the flows, one per line |
 | `shikisha flow wait ID [SECONDS]` | wait until a flow is at its gate or ended, and print its state |
 | `shikisha flow approve ID` | approve a flow at its gate |
@@ -193,8 +195,17 @@ To think something through first, talk it over in an ordinary session, then
 press `h` on it (or `shikisha flow plan --from ID`). That session writes a
 short `spec.md` (goal, decisions, constraints, out of scope, done when, open
 questions) and the flow plans from it. The session stays yours: the flow
-does not close it. The design, and what is still to come, is in
-[docs/flows.md](docs/flows.md).
+does not close it.
+
+`shikisha flow build --plan ID` takes an approved plan to a pull request.
+shikisha fetches, makes a git worktree beside the repository on a branch
+`flow/<stamp>` from the remote's default branch, and the author implements
+the plan there, commits and runs the checks. The reviewer reads the report
+and the diff, which shikisha writes for it, so it runs nothing. Approve at
+the gate and the author pushes the branch and opens the pull request; its
+URL is the last field of `shikisha flows`. The worktree stays for you to
+remove. `flow build DIR TEXT` builds from a text instead of a plan. The
+design, and what is still to come, is in [docs/flows.md](docs/flows.md).
 
 ## Other agents
 

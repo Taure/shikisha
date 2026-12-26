@@ -65,10 +65,14 @@ console is a client that attaches over a unix socket and can detach.
   OTP crash and supervisor reports to the process, the error and the stack.
 - `shikisha_tui`: raw-mode terminal process. Reads keys, runs the reducer,
   performs the actions through `shikisha_client`, paints the frame.
-- `shikisha_flow`: one `gen_statem` per flow (`docs/flows.md`). Opens its
-  sessions through the fleet, gives each step a prompt that names the file
-  to write, reads that file and the verdict line, and waits at the gate for
-  the operator. It never answers a permission request.
+- `shikisha_flow`: one `gen_statem` per flow (`docs/flows.md`), of kind
+  `plan` or `build`. Opens its sessions through the fleet, gives each step a
+  prompt that names the file to write, reads that file and the verdict line,
+  and waits at the gate for the operator. It never answers a permission
+  request.
+- `shikisha_flow_git`: the `git` a build runs: the worktree beside the
+  repository from the remote's default branch, and the diff for the
+  reviewer. Nothing that pushes.
 - `shikisha_flow_file`: the files of a flow: its directory, reading what an
   agent wrote trusting nothing, `events.jsonl`, and `.shikisha/` in the
   repository's exclude file, found without running `git`.

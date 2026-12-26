@@ -54,6 +54,13 @@ command_test_() ->
                 ["flow", "plan", "--reviewer", "claude", "--from", "7"],
                 {flow_plan, #{reviewer => claude, from => 7}}
             },
+            {["flow", "build", "/w", "add", "x"], {flow_build, #{cwd => ~"/w", task => ~"add x"}}},
+            {["flow", "build", "app", "go"], {flow_build, #{cwd => ~"/here/app", task => ~"go"}}},
+            {["flow", "build", "--plan", "3"], {flow_build, #{plan => 3}}},
+            {
+                ["flow", "build", "--author", "claude", "--plan", "3"],
+                {flow_build, #{author => claude, plan => 3}}
+            },
             {["flow", "wait", "2"], {flow_wait, 2, none}},
             {["flow", "wait", "2", "60"], {flow_wait, 2, 60}},
             {["flow", "approve", "2"], {flow_approve, 2}},
@@ -92,6 +99,11 @@ usage_test_() ->
             ["flow", "plan", "--from", "7", "/w"],
             ["flow", "plan", "--author", "gpt", "/w", "go"],
             ["flow", "plan", "--author", "vibe", "--author", "vibe", "/w", "go"],
+            ["flow", "plan", "--plan", "3"],
+            ["flow", "build", "--from", "7"],
+            ["flow", "build", "--plan", "x"],
+            ["flow", "build", "--plan", "3", "/w"],
+            ["flow", "build", "/w"],
             ["flow", "back", "2"],
             ["flow", "approve", "2", "now"],
             ["flow", "wait", "x"],
@@ -171,7 +183,9 @@ request_test_() ->
             {{send, 3, ~"hi"}, {send, 3, ~"hi"}},
             {{allow, 3, ~"r"}, {allow, 3, ~"r"}},
             {{deny, 3, ~"r"}, {deny, 3, ~"r"}},
-            {{deny, 3, ~"r", ~"no"}, {deny, 3, ~"r", ~"no"}}
+            {{deny, 3, ~"r", ~"no"}, {deny, 3, ~"r", ~"no"}},
+            {{flow_plan, #{from => 3}}, {flow, #{from => 3}}},
+            {{flow_build, #{plan => 3}}, {flow, #{plan => 3, kind => build}}}
         ]
     ].
 

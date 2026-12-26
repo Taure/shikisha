@@ -16,6 +16,7 @@
     | {deny, id(), binary()}
     | {deny, id(), binary(), binary()}
     | {flow_plan, map()}
+    | {flow_build, map()}
     | flows
     | {flow_wait, shikisha_flow:id(), pos_integer() | none}
     | {flow_approve, shikisha_flow:id()}
@@ -52,6 +53,10 @@ usage() ->
     "                                            start a plan flow in DIR; prints its id\n"
     "       shikisha flow plan [--author AGENT] [--reviewer AGENT] --from ID\n"
     "                                            have session ID write a spec, then plan from it\n"
+    "       shikisha flow build [--author AGENT] [--reviewer AGENT] DIR TEXT\n"
+    "                                            start a build flow in a worktree beside DIR's repository\n"
+    "       shikisha flow build [--author AGENT] [--reviewer AGENT] --plan ID\n"
+    "                                            build the plan of an approved plan flow\n"
     "       shikisha flows                       list the flows, one per line\n"
     "       shikisha flow wait ID [SECONDS]      wait until a flow is at its gate or ended; prints its state\n"
     "       shikisha flow approve ID             approve a flow at its gate\n"
@@ -77,11 +82,11 @@ placed({ok, {new, #{cwd := Dir} = Opts}}, Here) ->
         {_, none} -> usage;
         {_, _} -> {ok, {new, Opts#{cwd := filename:absname(Dir, Here)}}}
     end;
-placed({ok, {flow_plan, #{cwd := Dir} = Opts}}, Here) ->
+placed({ok, {Flow, #{cwd := Dir} = Opts}}, Here) when Flow =:= flow_plan; Flow =:= flow_build ->
     case {filename:pathtype(Dir), Here} of
-        {absolute, _} -> {ok, {flow_plan, Opts}};
+        {absolute, _} -> {ok, {Flow, Opts}};
         {_, none} -> usage;
-        {_, _} -> {ok, {flow_plan, Opts#{cwd := filename:absname(Dir, Here)}}}
+        {_, _} -> {ok, {Flow, Opts#{cwd := filename:absname(Dir, Here)}}}
     end;
 placed(Command, _Here) ->
     Command.
@@ -102,7 +107,9 @@ words([~"new" | Rest]) ->
 words([~"flows"]) ->
     {ok, flows};
 words([~"flow", ~"plan" | Rest]) ->
-    planned(Rest, #{});
+    planned(flow_plan, Rest, #{});
+words([~"flow", ~"build" | Rest]) ->
+    planned(flow_build, Rest, #{});
 words([~"flow", Verb, Arg | Rest]) ->
     case id(Arg) of
         {ok, Id} -> flow(Verb, Id, Rest);
@@ -192,30 +199,34 @@ named(_Request, _Command) ->
     usage.
 
 %% The roles' agents are matched against the closed set here, each flag at
-%% most once and before the directory; the task is the rest.
-planned([Flag, Name | Rest], Opts) when Flag =:= ~"--author"; Flag =:= ~"--reviewer" ->
+%% most once and before the directory; the task is the rest. A plan flow
+%% may start from a session, a build from a plan flow.
+planned(Flow, [Flag, Name | Rest], Opts) when Flag =:= ~"--author"; Flag =:= ~"--reviewer" ->
     Role =
         case Flag of
             ~"--author" -> author;
             ~"--reviewer" -> reviewer
         end,
     case {is_map_key(Role, Opts), shikisha_driver:agent(Name)} of
-        {false, {ok, Agent}} -> planned(Rest, Opts#{Role => Agent});
+        {false, {ok, Agent}} -> planned(Flow, Rest, Opts#{Role => Agent});
         _ -> usage
     end;
-planned([~"--from", Session], Opts) ->
+planned(flow_plan, [~"--from", Session], Opts) ->
     case id(Session) of
         {ok, From} -> {ok, {flow_plan, Opts#{from => From}}};
         error -> usage
     end;
-planned([Dir | Words], Opts) when
-    Dir =/= <<>>, Dir =/= ~"--author", Dir =/= ~"--reviewer", Dir =/= ~"--from"
-->
+planned(flow_build, [~"--plan", Plan], Opts) ->
+    case id(Plan) of
+        {ok, Id} -> {ok, {flow_build, Opts#{plan => Id}}};
+        error -> usage
+    end;
+planned(Flow, [<<C, _/binary>> = Dir | Words], Opts) when C =/= $- ->
     case spaced(Words) of
         blank -> usage;
-        Task -> {ok, {flow_plan, Opts#{cwd => Dir, task => Task}}}
+        Task -> {ok, {Flow, Opts#{cwd => Dir, task => Task}}}
     end;
-planned(_Words, _Opts) ->
+planned(_Flow, _Words, _Opts) ->
     usage.
 
 flow(~"wait", Id, []) ->
@@ -275,6 +286,7 @@ request({allow, _Id, _Request} = Allow) -> Allow;
 request({deny, _Id, _Request} = Deny) -> Deny;
 request({deny, _Id, _Request, _Text} = Deny) -> Deny;
 request({flow_plan, Opts}) -> {flow, Opts};
+request({flow_build, Opts}) -> {flow, Opts#{kind => build}};
 request(flows) -> flows;
 request({flow_wait, Id, _Seconds}) -> {flow_wait, Id};
 request({flow_approve, Id}) -> {decide, Id, approve};
@@ -309,7 +321,9 @@ replied({wait, _Id, _Seconds}, {ok, State}) when is_atom(State) ->
     {ok, [atom_to_binary(State), $\n]};
 replied({new, _Opts}, {ok, Id}) when is_integer(Id) ->
     {ok, [integer_to_binary(Id), $\n]};
-replied({flow_plan, _Opts}, {ok, Id}) when is_integer(Id) ->
+replied({Flow, _Opts}, {ok, Id}) when
+    is_integer(Id), (Flow =:= flow_plan orelse Flow =:= flow_build)
+->
     {ok, [integer_to_binary(Id), $\n]};
 replied(flows, Flows) when is_list(Flows) ->
     {ok, [flowed(Info) || Info <- Flows]};
@@ -321,6 +335,7 @@ replied(Command, ok) when
     element(1, Command) =/= new,
     element(1, Command) =/= wait,
     element(1, Command) =/= flow_plan,
+    element(1, Command) =/= flow_build,
     element(1, Command) =/= flow_wait
 ->
     {ok, []};
@@ -351,7 +366,8 @@ listed(#{id := Id, state := State, turns := Turns, cost := Cost} = Info) when
     [tabbed(Fields), $\n].
 
 %% id, state, round, reason, directory, author and its session, reviewer
-%% and its session, the flow's directory.
+%% and its session, the flow's directory, its kind, the branch and the pull
+%% request of a build.
 flowed(#{id := Id, state := State, round := Round, sessions := Sessions} = Info) when
     is_integer(Id), is_atom(State), is_integer(Round), is_map(Sessions)
 ->
@@ -363,9 +379,15 @@ flowed(#{id := Id, state := State, round := Round, sessions := Sessions} = Info)
         field(maps:get(cwd, Info, <<>>)),
         role(maps:get(author, Info, none), maps:get(author, Sessions, none)),
         role(maps:get(reviewer, Info, none), maps:get(reviewer, Sessions, none)),
-        field(maps:get(dir, Info, <<>>))
+        field(maps:get(dir, Info, <<>>)),
+        kind(maps:get(kind, Info, plan)),
+        field(maps:get(branch, Info, none)),
+        field(maps:get(pr, Info, none))
     ],
     [tabbed(Fields), $\n].
+
+kind(build) -> ~"build";
+kind(_Kind) -> ~"plan".
 
 reason(Reason) when is_atom(Reason) -> atom_to_binary(Reason);
 reason(_Reason) -> ~"-".

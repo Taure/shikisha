@@ -59,6 +59,17 @@ output_max_test() ->
     ?assertEqual(~"abc\n", shikisha_admission:output("/bin/echo", ["abc"], 4)),
     ?assertEqual(undefined, shikisha_admission:output("/bin/echo", ["abcd"], 4)).
 
+%% A program that may reach the network has a time limit of its own, and
+%% what it writes to stderr is read, never left to the daemon's terminal.
+output_limit_test_() ->
+    {timeout, 20, fun() ->
+        ?assertEqual(<<>>, shikisha_admission:output("/bin/sleep", ["2.5"], 16, 4000)),
+        ?assertEqual(undefined, shikisha_admission:output("/bin/sleep", ["2.5"], 16, 500)),
+        ?assertEqual(
+            ~"oops\n", shikisha_admission:output("/bin/sh", ["-c", "echo oops >&2"], 16, 1000)
+        )
+    end}.
+
 %% A name that is not a full path would be looked for in the directory the
 %% daemon runs in, which is wherever its first console was started.
 output_full_path_test() ->

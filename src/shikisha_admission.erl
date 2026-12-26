@@ -1,6 +1,6 @@
 -module(shikisha_admission).
 
--export([check/1, setting/2, free_mb/0, parse/1, pages/1, output/2, output/3]).
+-export([check/1, setting/2, free_mb/0, parse/1, pages/1, output/2, output/3, output/4]).
 
 -define(VM_STAT, "/usr/bin/vm_stat").
 -define(OUTPUT_MAX, 8192).
@@ -68,13 +68,24 @@ output(Program, Args) ->
 
 -spec output(file:filename(), [string()], pos_integer()) -> binary() | undefined.
 output(Program, Args, Max) ->
+    run(Program, Args, Max, ?OUTPUT_MS, []).
+
+%% With a time limit of its own, for a program that may reach the network,
+%% and with what it writes to stderr read as output: `git` writes its
+%% errors there, and the daemon's stderr may be a terminal.
+-spec output(file:filename(), [string()], pos_integer(), pos_integer()) -> binary() | undefined.
+output(Program, Args, Max, Ms) ->
+    run(Program, Args, Max, Ms, [stderr_to_stdout]).
+
+run(Program, Args, Max, Ms, Extra) ->
     case filename:pathtype(Program) of
         absolute ->
-            try open_port({spawn_executable, Program}, [{args, Args}, binary, exit_status, in]) of
+            Opts = [{args, Args}, binary, exit_status, in | Extra],
+            try open_port({spawn_executable, Program}, Opts) of
                 Port ->
                     %% A caller that traps exits is not told that the port closed.
                     true = unlink(Port),
-                    printed(Port, <<>>, Max, erlang:monotonic_time(millisecond) + ?OUTPUT_MS)
+                    printed(Port, <<>>, Max, erlang:monotonic_time(millisecond) + Ms)
             catch
                 error:_ -> undefined
             end;

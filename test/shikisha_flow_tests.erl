@@ -48,6 +48,11 @@ prompt_test_() ->
         {reviewer, ~"task", ~"/d/plan-1.md", ~"/d/review-1.md"},
         {revise, ~"/d/review-1.md", ~"/d/plan-2.md"},
         {back, ~"note", ~"/d/plan-2.md"},
+        {build, ~"flow/x", ~"task", ~"/d/report-1.md"},
+        {build_reviewer, ~"task", ~"/d/report-1.md", ~"/d/diff-1.md", ~"/d/review-1.md"},
+        {fix, ~"/d/review-1.md", ~"/d/report-2.md"},
+        {back_build, ~"note", ~"/d/report-2.md"},
+        {ship, ~"flow/x", ~"/d/pr.md"},
         {missing, ~"/d/plan-1.md"},
         {no_verdict, ~"/d/review-1.md"}
     ],

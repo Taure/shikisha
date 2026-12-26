@@ -111,6 +111,37 @@ directory and nothing else. On a daemon restart the flow supervisor reads it
 and resumes each flow from its `flow.json`, as `shikisha_store` does for
 sessions.
 
+## Build
+
+    preparing -> authoring -> reviewing -> ... -> at_gate -> shipping -> done
+
+Built. A build works in a git worktree of its own, beside the repository:
+`<repo>-flow-<stamp>` on branch `flow/<stamp>`, where the stamp is the time
+and the flow id. In `preparing` a process of the flow runs `git fetch
+origin` (at most 30 seconds), takes `origin/HEAD`, or `HEAD` without a
+remote, as the base commit, and adds the worktree. Nobody waits on the flow
+meanwhile. `git` is run by its full path, without a shell, its stderr read
+with its output.
+
+The flow's files are in `.shikisha/flows/` of the worktree:
+
+    plan.md          the approved plan, copied from the plan flow
+    report-1.md      what the author did, its commits and checks
+    diff-1.md        `git diff <base>`, written by the flow
+    review-1.md
+    pr.md            the pull request's URL
+
+The author commits and runs the repository's checks, and does not push. The
+reviewer reads the report and the diff and runs nothing, so a reviewer in a
+mode that asks is never stopped by a request. `REVISE` asks the author to
+fix, commit and report again. Approving at the gate sends the author to push
+the branch and open a pull request with `gh`: those commands ask the
+operator as any other. A failed or rejected build leaves its worktree.
+
+A build of a plan flow needs that flow approved (`done`), and is given its
+last plan. The plan is read before the flow starts, so that the flow never
+calls the registry that is starting it.
+
 ## The operator's inbox
 
 One view lists what waits on the operator, oldest first:
@@ -128,7 +159,7 @@ becomes the next round's input. The inbox replaces watching sessions.
 | --- | --- |
 | `shikisha new --agent AGENT [--mode MODE] DIR [TEXT]` | as today, with the agent picked |
 | `shikisha flow plan DIR TEXT` | start a plan flow; prints its id |
-| `shikisha flow build DIR [--plan ID] [TEXT]` | start a build flow, from an accepted plan or a text |
+| `shikisha flow build DIR TEXT`, `shikisha flow build --plan ID` | start a build flow, from a text or an approved plan |
 | `shikisha flow review DIR [PR]` | start a review flow |
 | `shikisha flows` | list the flows, one per line |
 | `shikisha flow approve ID` | approve at the gate |
@@ -171,7 +202,8 @@ touches:
   `shikisha_driver:agent/1`, never made into an atom.
 - `.shikisha/` goes into the exclude file of the repository's common git
   directory, which in a worktree is not the `.git` in the working directory.
-  shikisha writes that file itself; it runs no `git`.
+  shikisha writes that file itself. The only `git` it runs is a build's:
+  fetch, rev-parse, worktree add and diff, and never push.
 - The OTLP exporter is off unless its endpoint is set. It is the daemon's
   only outbound connection, and it sends hashes, never content.
 - Tests run flows against `fake_acp`. The live suite is not needed for a
@@ -189,7 +221,9 @@ touches:
    when, Open questions; the layout of GitHub Spec Kit's spec), and the flow
    plans from it. A plan ends with a Tasks section.
 3. Saved flows that resume after a daemon restart, and `.shikisha/flows.json`.
-4. `build` and `review` flows.
+4. `build` flows. Done: a worktree beside the repository, a report and a
+   diff for the reviewer, and a ship step after approve. `review` flows are
+   still to come.
 5. The inbox view in the console.
 6. The OTLP exporter.
 
