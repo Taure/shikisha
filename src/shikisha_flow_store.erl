@@ -13,10 +13,17 @@
     nudged := boolean(),
     prompt := binary()
 }.
+%% A step the daemon had no room for, tried again until it has.
+-type held() :: #{
+    state := briefing | authoring | reviewing | shipping,
+    role := author | reviewer,
+    file := binary(),
+    prompt := binary()
+}.
 -type entry() :: #{
     id := pos_integer(),
     kind := shikisha_flow:kind(),
-    state := briefing | authoring | reviewing | at_gate | shipping,
+    state := briefing | authoring | reviewing | waiting | at_gate | shipping,
     cwd := binary(),
     dir := binary(),
     task := binary(),
@@ -32,7 +39,8 @@
     pr := binary() | none,
     files := [binary()],
     started := integer(),
-    spent := #{shikisha_session:id() => {non_neg_integer(), number()}}
+    spent := #{shikisha_session:id() => {non_neg_integer(), number()}},
+    held := held() | none
 }.
 
 -export_type([entry/0, step/0]).
@@ -44,7 +52,8 @@
 -define(ROUNDS_MAX, 100).
 -define(TEXT_BYTES, 65536).
 -define(URL_BYTES, 2048).
--define(STATES, [briefing, authoring, reviewing, at_gate, shipping]).
+-define(STATES, [briefing, authoring, reviewing, waiting, at_gate, shipping]).
+-define(HELD_STATES, [briefing, authoring, reviewing, shipping]).
 %% What a flow at its gate or done may give as its reason.
 -define(REASONS, [
     none,
@@ -57,7 +66,9 @@
     not_text,
     approved,
     rejected,
-    shipped
+    shipped,
+    at_capacity,
+    low_memory
 ]).
 -define(ROLES, [sparring, author, reviewer]).
 -define(FILE_NAME, ~B"^[a-z]{2,8}(-[0-9]{1,6})?\.md\z").
@@ -116,13 +127,14 @@ parsed(Bytes) ->
         error:_ -> {error, not_a_flows_file}
     end.
 
-json(#{step := Step, spent := Spent, reason := Reason} = Entry) ->
+json(#{step := Step, spent := Spent, reason := Reason, held := Held} = Entry) ->
     Plain = maps:map(
-        fun(_Key, Value) -> nullable(Value) end, maps:without([step, spent, reason], Entry)
+        fun(_Key, Value) -> nullable(Value) end, maps:without([step, spent, reason, held], Entry)
     ),
     Plain#{
         reason => Reason,
         step => step_json(Step),
+        held => step_json(Held),
         spent => [
             #{session => Session, turns => Turns, cost => Cost}
          || Session := {Turns, Cost} <- maps:iterator(Spent, ordered)
@@ -142,7 +154,7 @@ entry(#{~"id" := Id} = Json) when is_integer(Id), Id > 0, Id =< ?COUNT_MAX ->
         Dir = path(maps:get(~"dir", Json)),
         {ok, Author} = shikisha_driver:agent(maps:get(~"author", maps:get(~"agents", Json))),
         {ok, Reviewer} = shikisha_driver:agent(maps:get(~"reviewer", maps:get(~"agents", Json))),
-        {ok, #{
+        Entry = #{
             id => Id,
             kind => named(maps:get(~"kind", Json), [plan, build]),
             state => named(maps:get(~"state", Json), ?STATES),
@@ -161,13 +173,20 @@ entry(#{~"id" := Id} = Json) when is_integer(Id), Id > 0, Id =< ?COUNT_MAX ->
             pr => url(maps:get(~"pr", Json)),
             files => [name(Name) || Name <- list(maps:get(~"files", Json))],
             started => started(maps:get(~"started", Json)),
-            spent => spent(maps:get(~"spent", Json))
-        }}
+            spent => spent(maps:get(~"spent", Json)),
+            held => held(maps:get(~"held", Json, null), Dir)
+        },
+        true = waits(Entry),
+        {ok, Entry}
     catch
         error:_ -> error
     end;
 entry(_Json) ->
     error.
+
+%% A flow waits for a session exactly when it holds a step.
+waits(#{state := waiting, held := Held}) -> Held =/= none;
+waits(#{held := Held}) -> Held =:= none.
 
 named(Name, Allowed) when is_binary(Name) ->
     [Atom] = [Atom || Atom <- Allowed, atom_to_binary(Atom) =:= Name],
@@ -200,12 +219,16 @@ sessions(Json) when is_map(Json) ->
 
 %% The file of a step is in the flow's directory and is named as a flow
 %% names its files.
+in_dir(Path, Dir) ->
+    File = path(Path),
+    true = filename:dirname(File) =:= Dir,
+    _ = name(filename:basename(File)),
+    File.
+
 step(null, _Dir) ->
     none;
 step(#{} = Json, Dir) ->
-    File = path(maps:get(~"file", Json)),
-    true = filename:dirname(File) =:= Dir,
-    _ = name(filename:basename(File)),
+    File = in_dir(maps:get(~"file", Json), Dir),
     Nudged = maps:get(~"nudged", Json),
     true = is_boolean(Nudged),
     #{
@@ -214,6 +237,17 @@ step(#{} = Json, Dir) ->
         turns => count(maps:get(~"turns", Json)),
         file => File,
         nudged => Nudged,
+        prompt => text(maps:get(~"prompt", Json))
+    }.
+
+%% A file of a flow written before steps were held has none.
+held(null, _Dir) ->
+    none;
+held(#{} = Json, Dir) ->
+    #{
+        state => named(maps:get(~"state", Json), ?HELD_STATES),
+        role => named(maps:get(~"role", Json), [author, reviewer]),
+        file => in_dir(maps:get(~"file", Json), Dir),
         prompt => text(maps:get(~"prompt", Json))
     }.
 

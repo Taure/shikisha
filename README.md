@@ -207,6 +207,10 @@ the gate and the author pushes the branch and opens the pull request; its
 URL is the eleventh field of `shikisha flows`. The worktree stays for you
 to remove. `flow build DIR TEXT` builds from a text instead of a plan.
 
+A flow that needs a session when `max_sessions` are live, or memory is
+short, waits for one in state `waiting` and goes on by itself once you
+close a session.
+
 Flows are saved beside the socket and go on after a daemon restart: one at
 its gate waits there again, and a step at work is asked again once its
 session is back. `shikisha flows` ends with the turns, cost and seconds

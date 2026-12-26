@@ -10,7 +10,16 @@
 
 -type id() :: pos_integer().
 -type state() ::
-    preparing | briefing | authoring | reviewing | at_gate | shipping | done | rejected | failed.
+    preparing
+    | briefing
+    | authoring
+    | reviewing
+    | waiting
+    | at_gate
+    | shipping
+    | done
+    | rejected
+    | failed.
 -type kind() :: plan | build.
 -type role() :: author | reviewer.
 -type decision() :: approve | {reject, binary()} | {back, binary()}.
@@ -60,6 +69,7 @@
 -export_type([id/0, state/0, kind/0, decision/0, opts/0, info/0]).
 
 -define(POLL_MS, 5000).
+-define(SLOT_MS, 5000).
 -define(WORKING(State),
     (State =:= briefing orelse State =:= authoring orelse State =:= reviewing orelse
         State =:= shipping)
@@ -291,13 +301,14 @@ callback_mode() ->
 init({Id, #{resume := #{id := Id, state := State} = Entry}}) ->
     ok = pg:join(shikisha, watchers, self()),
     Data = maps:merge(
-        #{spec => none, ended => none, kept => Entry}, maps:without([state], Entry)
+        #{spec => none, ended => none, held => none, kept => Entry}, maps:without([state], Entry)
     ),
     ?LOG_INFO(#{msg => flow_resumed, flow => Id, state => State}),
     Actions =
-        case ?WORKING(State) of
-            true -> [{next_event, internal, resumed} | poll()];
-            false -> []
+        case State of
+            waiting -> slot();
+            _ when ?WORKING(State) -> [{next_event, internal, resumed} | poll()];
+            _ -> []
         end,
     {ok, State, Data, Actions};
 init({Id, Opts}) ->
@@ -327,6 +338,7 @@ init({Id, Opts}) ->
             started => erlang:system_time(second),
             ended => none,
             spent => #{},
+            held => none,
             kept => none
         },
         initial(started(Kind, Data))
@@ -378,9 +390,7 @@ prepared(#{path := Path, branch := Branch, base := Base}, #{id := Id} = Data) ->
         {ok, Task, Briefed} ?= brief(Ready),
         _ = event(Briefed, opened(Briefed)),
         Report = file(Briefed, report),
-        {ok, Opened} ?= open(author, prompt({build, Branch, Task, Report}), Report, Briefed),
-        notify(Opened),
-        {next_state, authoring, Opened#{task := Task}, poll()}
+        to(authoring, author, prompt({build, Branch, Task, Report}), Report, Briefed#{task := Task})
     else
         {error, Reason} -> failed(Reason, Data#{cwd := Path})
     end.
@@ -449,6 +459,9 @@ rounds() ->
 poll() ->
     [{{timeout, poll}, ?POLL_MS, poll}].
 
+slot() ->
+    [{{timeout, slot}, ?SLOT_MS, slot}].
+
 %% Every event that changes what the flow is has it saved, through the
 %% registry, before the next one.
 handle_event(Type, Content, State, Data) ->
@@ -503,7 +516,8 @@ saved(State, Data) ->
         pr,
         files,
         started,
-        spent
+        spent,
+        held
     ],
     (maps:with(Keys, Data))#{state => State}.
 
@@ -538,6 +552,8 @@ handle({call, From}, {file, Name}, _State, #{files := Files, dir := Dir}) ->
     {keep_state_and_data, [{reply, From, Reply}]};
 handle({call, From}, {decide, Decision}, at_gate, Data) ->
     decided(Decision, From, Data);
+handle({call, From}, {decide, {reject, _} = Decision}, waiting, Data) ->
+    decided(Decision, From, Data);
 handle({call, From}, {decide, _}, State, _Data) when
     State =:= done; State =:= rejected; State =:= failed
 ->
@@ -550,7 +566,7 @@ handle(
     settled(Session),
     checked(State, Data);
 handle(info, {shikisha, Session, gone}, State, #{sessions := Sessions} = Data) when
-    ?WORKING(State); State =:= at_gate
+    ?WORKING(State); State =:= at_gate; State =:= waiting
 ->
     Step =
         case Data of
@@ -582,6 +598,14 @@ handle({timeout, poll}, poll, State, Data) when ?WORKING(State) ->
         {next_state, Next, NewData, Actions} -> {next_state, Next, NewData, Actions ++ poll()}
     end;
 handle({timeout, poll}, poll, _State, _Data) ->
+    keep_state_and_data;
+handle({timeout, slot}, slot, waiting, #{held := Held} = Data) ->
+    #{state := Next, role := Role, prompt := Prompt, file := File} = Held,
+    case to(Next, Role, Prompt, File, Data) of
+        {next_state, waiting, _Still, _Actions} -> {keep_state_and_data, slot()};
+        Moved -> Moved
+    end;
+handle({timeout, slot}, slot, _State, _Data) ->
     keep_state_and_data.
 
 %% A flow of a build without the build's keys is a plan flow.
@@ -596,6 +620,7 @@ code_change(_Old, State, Data, _Extra) ->
         started => erlang:system_time(second),
         ended => none,
         spent => #{},
+        held => none,
         kept => none
     },
     {ok, State, maps:merge(Defaults, Data)}.
@@ -791,6 +816,8 @@ failed(Reason, Data) ->
     {next_state, failed, Closed#{reason := Reason, step := none}}.
 
 %% Hands the next step to the session of `Role`, opening it the first time.
+%% A session the daemon has no room for is waited for: the step is held and
+%% tried again until there is.
 to(State, Role, Prompt, File, #{sessions := Sessions} = Data) ->
     Given =
         case Sessions of
@@ -798,12 +825,28 @@ to(State, Role, Prompt, File, #{sessions := Sessions} = Data) ->
             #{} -> open(Role, Prompt, File, Data)
         end,
     case Given of
-        {ok, Next} ->
+        {ok, #{held := none} = Next} ->
             notify(Next),
             {next_state, State, Next, poll()};
+        {ok, Next} ->
+            notify(Next),
+            {next_state, State, Next#{held := none, reason := none}, poll()};
+        {error, {Full, _}} when Full =:= at_capacity; Full =:= low_memory ->
+            held(State, Role, Prompt, File, Full, Data);
         {error, Reason} ->
             failed(Reason, Data)
     end.
+
+held(State, Role, Prompt, File, Full, Data) ->
+    case Data of
+        #{held := none} ->
+            _ = event(Data, #{event => waiting, role => Role, reason => Full}),
+            notify(Data);
+        #{} ->
+            ok
+    end,
+    Held = #{state => State, role => Role, prompt => Prompt, file => File},
+    {next_state, waiting, Data#{held := Held, reason := Full, step := none}, slot()}.
 
 open(Role, Prompt, File, #{agents := Agents, sessions := Sessions, cwd := Cwd} = Data) ->
     Agent = maps:get(Role, Agents),
