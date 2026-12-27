@@ -38,6 +38,7 @@ command_test_() ->
             {["wait", "3"], {wait, 3, none}},
             {["wait", "3", "90"], {wait, 3, 90}},
             {["renew", "3"], {renew, 3}},
+            {["flow", "approve", "3", "--build"], {flow_approve_build, 3}},
             {["close", "3"], {close, 3}},
             {["fresh", "3"], {fresh, 3}},
             {["allow", "3", "req-1"], {allow, 3, ~"req-1"}},
@@ -133,6 +134,8 @@ usage_test_() ->
             ["wait", "3", "5", "6"],
             ["renew"],
             ["renew", "3", "now"],
+            ["flow", "approve", "3", "--ship"],
+            ["flow", "approve", "3", "--build", "now"],
             ["close"],
             ["close", "3", "now"],
             ["close", "x"],
@@ -354,6 +357,15 @@ new_reply_test_() ->
             shikisha_cli:reply(New, ok)
         )
     ].
+
+approve_build_test() ->
+    ?assertEqual({build, 3}, shikisha_cli:request({flow_approve_build, 3})),
+    ?assertEqual({ok, [~"5", $\n]}, shikisha_cli:reply({flow_approve_build, 3}, {ok, 5})),
+    ?assertMatch({error, _}, shikisha_cli:reply({flow_approve_build, 3}, ok)),
+    ?assertEqual(
+        {error, ~"only a plan flow is built from its gate"},
+        shikisha_cli:reply({flow_approve_build, 3}, {error, not_a_plan})
+    ).
 
 wait_test() ->
     ?assertEqual({wait, 3}, shikisha_cli:request({wait, 3, none})),

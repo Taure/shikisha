@@ -65,6 +65,7 @@ _build/default/bin/shikisha
 | `shikisha flows` | list the flows, one per line |
 | `shikisha flow wait ID [SECONDS]` | wait until a flow is at its gate or ended, and print its state |
 | `shikisha flow approve ID` | approve a flow at its gate |
+| `shikisha flow approve ID --build` | approve a plan flow at its gate and start its build; prints the build's id |
 | `shikisha flow reject ID [REASON]` | end a flow at its gate |
 | `shikisha flow back ID TEXT` | send a flow at its gate back for another round |
 
@@ -73,7 +74,7 @@ _build/default/bin/shikisha
 | `n` | new session: directory, then an optional first prompt; `tab` at the directory picks the agent |
 | `f` | new flow: directory, then the task |
 | `h` | hand the selected session's talk to a flow: it writes `spec.md`, the flow plans from it |
-| `w` | what waits on you: permission requests (a flow's say which flow and role), finished turns, flows at their gate or waiting for a session; on a flow `enter` reads its files (`tab` the next one), `a` approves it, `x` rejects it, `s` sends it back with a note |
+| `w` | what waits on you: permission requests (a flow's say which flow and role), finished turns, flows at their gate or waiting for a session; on a flow `enter` reads its files (`tab` the next one), `a` approves it, `b` approves a plan and starts its build, `x` rejects it, `s` sends it back with a note |
 | `i` or `enter` | send a message to the selected session |
 | `a` / `d` | allow or deny the oldest permission request |
 | `D` | deny and tell the session why |
@@ -199,7 +200,9 @@ short `spec.md` (goal, decisions, constraints, out of scope, done when, open
 questions) and the flow plans from it. The session stays yours: the flow
 does not close it.
 
-`shikisha flow build --plan ID` takes an approved plan to a pull request.
+`shikisha flow build --plan ID` takes an approved plan to a pull request;
+`b` at a plan's gate in the console, or `shikisha flow approve ID --build`,
+approves the plan and starts its build in one step.
 shikisha fetches, makes a git worktree beside the repository on a branch
 `flow/<stamp>` from the remote's default branch, and the author implements
 the plan there, commits and runs the checks. The reviewer reads the report

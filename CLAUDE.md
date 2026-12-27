@@ -210,7 +210,9 @@ console is a client that attaches over a unix socket and can detach.
   session, which can only be read or rejected), and a key there acts only
   on the entry picked in the last frame. A session's request is answered in that
   session's view, never from the inbox. Keep `inbox_test` and
-  `inbox_pick_test` passing.
+  `inbox_pick_test` passing. `b` (approve and build) acts only on a plan
+  flow, in the console and in `shikisha:build/1` alike: on a build it
+  would ship. Keep `approve_build_test` and `flow_approve_build` passing.
 - A file of a flow is served by its name only when that name is among the
   files the flow has read itself, and is read again with
   `shikisha_flow_file:read/1`. A name from a peer is never joined to a path

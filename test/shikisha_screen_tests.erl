@@ -864,7 +864,7 @@ inbox_test() ->
     ?assertMatch(#{pick := {gate, 8}}, type([down, down, down], Gate)),
     ?assertMatch(#{pick := {request, 3}}, type([up, up, up], Gate)),
     ?assertMatch(
-        ~" enter reads it · a approve · x reject · s send back · up down pick · esc back",
+        ~" enter reads it · a approve · b and build · x reject · s send back · esc back",
         text(lists:last(shikisha_screen:frame(Gate, View, {80, 24})))
     ),
     ?assertMatch({_, [{decide, 2, approve}]}, shikisha_screen:key({char, $a}, Gate, [])),
@@ -935,6 +935,33 @@ inbox_flows_test() ->
     ?assertMatch({#{mode := inbox}, []}, shikisha_screen:key({char, $a}, Slot, [])),
     ?assertMatch({#{mode := inbox}, []}, shikisha_screen:key({char, $s}, Slot, [])).
 
+%% `b` approves a plan at its gate and builds it, in the inbox and in the
+%% view of its files. On a build at its gate it does nothing.
+approve_build_test() ->
+    Flows = [flow(2, at_gate), (flow(4, at_gate))#{kind := build}],
+    View = (view([], []))#{flows => Flows},
+    Plan = (shikisha_screen:seek(ui(), View, {120, 24}))#{mode := inbox},
+    ?assertMatch(#{pick := {gate, 2}}, Plan),
+    ?assertMatch({_, [{build, 2}]}, shikisha_screen:key({char, $b}, Plan, [])),
+    ?assertEqual(
+        ~" enter reads it · a approve · b and build · x reject · s send back · esc back",
+        text(lists:last(shikisha_screen:frame(Plan, View, {120, 24})))
+    ),
+    Build = shikisha_screen:seek(type([down], Plan), View, {120, 24}),
+    ?assertMatch(#{pick := {gate, 4}}, Build),
+    ?assertMatch({_, []}, shikisha_screen:key({char, $b}, Build, [])),
+    ?assertEqual(
+        ~" enter reads it · a approve · x reject · s send back · up down pick · esc back",
+        text(lists:last(shikisha_screen:frame(Build, View, {120, 24})))
+    ),
+    {Open, []} = shikisha_screen:key(enter, Plan, []),
+    Read = shikisha_screen:seek(Open, View, {120, 24}),
+    ?assertMatch({_, [{build, 2}]}, shikisha_screen:key({char, $b}, Read, [])),
+    {Other, []} = shikisha_screen:key(enter, Build, []),
+    ?assertMatch(
+        {_, []}, shikisha_screen:key({char, $b}, shikisha_screen:seek(Other, View, {120, 24}), [])
+    ).
+
 inbox_pick_test() ->
     View = (view([], []))#{flows => [flow(2, at_gate), flow(4, at_gate)]},
     Ui = type([down], (shikisha_screen:seek(ui(), View, {80, 24}))#{mode := inbox}),
@@ -968,7 +995,7 @@ flow_view_test() ->
     ?assert(lists:member(~"── end of diff-1.md", [trimmed(Line) || Line <- Frame])),
     ?assertEqual([], [T || T <- Texts, is_binary(T), binary:match(T, ~"\e") =/= nomatch]),
     ?assertEqual(
-        ~" a approve · x reject · s send back · tab next file, [ the one before · esc back",
+        ~" a approve · b and build · x reject · s send back · tab next file · esc back",
         lists:last(Texts)
     ),
     ?assertMatch(#{mode := {flow, 2, ~"plan-1.md", 0}}, type([tab], Diff)),

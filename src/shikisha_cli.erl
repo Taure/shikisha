@@ -21,6 +21,7 @@
     | flows
     | {flow_wait, shikisha_flow:id(), pos_integer() | none}
     | {flow_approve, shikisha_flow:id()}
+    | {flow_approve_build, shikisha_flow:id()}
     | {flow_reject, shikisha_flow:id(), binary()}
     | {flow_back, shikisha_flow:id(), binary()}.
 
@@ -62,6 +63,7 @@ usage() ->
     "       shikisha flows                       list the flows, one per line\n"
     "       shikisha flow wait ID [SECONDS]      wait until a flow is at its gate or ended; prints its state\n"
     "       shikisha flow approve ID             approve a flow at its gate\n"
+    "       shikisha flow approve ID --build     approve a plan flow and build it; prints the build's id\n"
     "       shikisha flow reject ID [REASON]     end a flow at its gate\n"
     "       shikisha flow back ID TEXT           send a flow at its gate back for another round\n".
 
@@ -242,6 +244,8 @@ flow(~"wait", Id, [Seconds]) ->
     end;
 flow(~"approve", Id, []) ->
     {ok, {flow_approve, Id}};
+flow(~"approve", Id, [~"--build"]) ->
+    {ok, {flow_approve_build, Id}};
 flow(~"reject", Id, Words) ->
     case spaced(Words) of
         blank -> {ok, {flow_reject, Id, <<>>}};
@@ -295,6 +299,7 @@ request({flow_build, Opts}) -> {flow, Opts#{kind => build}};
 request(flows) -> flows;
 request({flow_wait, Id, _Seconds}) -> {flow_wait, Id};
 request({flow_approve, Id}) -> {decide, Id, approve};
+request({flow_approve_build, Id}) -> {build, Id};
 request({flow_reject, Id, Reason}) -> {decide, Id, {reject, Reason}};
 request({flow_back, Id, Text}) -> {decide, Id, {back, Text}}.
 
@@ -332,6 +337,8 @@ replied({Flow, _Opts}, {ok, Id}) when
     {ok, [integer_to_binary(Id), $\n]};
 replied(flows, Flows) when is_list(Flows) ->
     {ok, [flowed(Info) || Info <- Flows]};
+replied({flow_approve_build, _Id}, {ok, Id}) when is_integer(Id) ->
+    {ok, [integer_to_binary(Id), $\n]};
 replied({flow_wait, _Id, _Seconds}, {ok, State}) when is_atom(State) ->
     {ok, [atom_to_binary(State), $\n]};
 replied(Command, ok) when
@@ -341,6 +348,7 @@ replied(Command, ok) when
     element(1, Command) =/= wait,
     element(1, Command) =/= flow_plan,
     element(1, Command) =/= flow_build,
+    element(1, Command) =/= flow_approve_build,
     element(1, Command) =/= flow_wait
 ->
     {ok, []};

@@ -279,6 +279,22 @@ act([{decide, Id, Decision} = Action | Actions], Ui, Client) ->
             _ -> shikisha_screen:reason(unknown)
         end,
     act(Actions, Ui#{note := Note}, Client);
+act([{build, Plan} = Action | Actions], Ui, Client) ->
+    Note =
+        case shikisha_client:call(Client, Action) of
+            {ok, Id} when is_integer(Id) ->
+                iolist_to_binary([
+                    ~"flow ",
+                    integer_to_binary(Plan),
+                    ~" approved, building it as flow ",
+                    integer_to_binary(Id)
+                ]);
+            {error, Reason} ->
+                shikisha_screen:reason(Reason);
+            _ ->
+                shikisha_screen:reason(unknown)
+        end,
+    act(Actions, Ui#{note := Note}, Client);
 act([{flow, _} = Action | Actions], Ui, Client) ->
     Note =
         case shikisha_client:call(Client, Action) of
