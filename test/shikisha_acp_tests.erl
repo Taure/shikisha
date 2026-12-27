@@ -155,6 +155,61 @@ mode_at_start_test() ->
     {[{init, _, _, ~""}], Set, _} = feed(reply(2, #{sessionId => ~"s1"}), Ready),
     ?assertMatch([#{~"method" := ~"session/set_mode"}], sent(Set)).
 
+%% The model picked is asked for once the session is open, and a prompt
+%% waits for it. The session shows the model the agent is on until it takes
+%% the one picked. One the agent is already on is not asked for again.
+model_test() ->
+    Picked = (start())#{model := ~"small"},
+    {_, Opened} = shikisha_acp:open(Picked),
+    {[], Waiting} = shikisha_acp:user(~"go", Opened),
+    {[], _, Initialized} = feed(reply(1, initialized(#{})), Waiting),
+    Opens = fun(Model) ->
+        feed(reply(2, #{sessionId => ~"s1", configOptions => options(Model)}), Initialized)
+    end,
+    {[{init, ~"s1", ~"large", ~""}], Out, Asked} = Opens(~"large"),
+    ?assertMatch(
+        [
+            #{
+                ~"id" := 3,
+                ~"method" := ~"session/set_config_option",
+                ~"params" := #{~"sessionId" := ~"s1", ~"configId" := ~"model", ~"value" := ~"small"}
+            }
+        ],
+        sent(Out)
+    ),
+    {[{model, ~"small"}], Prompt, _} = feed(reply(3, #{configOptions => options(~"small")}), Asked),
+    ?assertMatch([#{~"method" := ~"session/prompt"}], sent(Prompt)),
+    {[{init, ~"s1", ~"small", ~""}], Same, _} = Opens(~"small"),
+    ?assertMatch([#{~"method" := ~"session/prompt"}], sent(Same)).
+
+%% Without a model picked, the session shows the one the agent is on, and
+%% the agent's name when it says none.
+model_shown_test() ->
+    {[], _, Initialized} = initialized(start(), #{}),
+    Opens = fun(Result) -> feed(reply(2, Result#{sessionId => ~"s1"}), Initialized) end,
+    {[{init, ~"s1", ~"large", ~""}], [], _} = Opens(#{configOptions => options(~"large")}),
+    {[{init, ~"s1", ~"fake", ~""}], [], _} = Opens(#{configOptions => options(42)}),
+    {[{init, ~"s1", ~"fake", ~""}], [], _} = Opens(#{configOptions => [#{id => ~"mode"}]}),
+    {[{init, ~"s1", ~"fake", ~""}], [], _} = Opens(#{configOptions => ~"large"}),
+    Long = binary:copy(~"m", 300),
+    {[{init, ~"s1", ~"fake", ~""}], [], _} = Opens(#{configOptions => options(Long)}).
+
+%% A model the agent will not switch to leaves the prompts that waited
+%% unsent: they would run on a model nobody picked.
+model_refused_test() ->
+    {_, Opened} = shikisha_acp:open((start())#{model := ~"small"}),
+    {[], Waiting} = shikisha_acp:user(~"go", Opened),
+    {[], _, Initialized} = feed(reply(1, initialized(#{})), Waiting),
+    {[{init, _, _, _}], _, Asked} = feed(
+        reply(2, #{sessionId => ~"s1", configOptions => options(~"large")}), Initialized
+    ),
+    {[{result, #{ok := false, reason := Reason}}], [], Dropped} = feed(
+        failure(3, ~"Unknown model"), Asked
+    ),
+    ?assertEqual(~"the agent did not change its model: Unknown model", Reason),
+    {Later, _} = shikisha_acp:user(~"next", Dropped),
+    ?assertMatch([#{~"params" := #{~"prompt" := [#{~"text" := ~"next"}]}}], sent(Later)).
+
 %% An answer comes in chunks and reaches the log as one message, before what
 %% follows it.
 chunks_test() ->
@@ -961,6 +1016,9 @@ failure(Id, Message) ->
 
 failure(Id, Code, Message) ->
     #{jsonrpc => ~"2.0", id => Id, error => #{code => Code, message => Message}}.
+
+options(Model) ->
+    [#{id => ~"model", category => ~"model", type => ~"select", currentValue => Model}].
 
 update(Update) ->
     #{

@@ -51,6 +51,8 @@
     acp_mode/1,
     acp_mode_kept/1,
     acp_mode_refused/1,
+    acp_model/1,
+    acp_model_refused/1,
     acp_late/1,
     acp_cost/1,
     acp_told/1,
@@ -124,6 +126,8 @@ all() ->
         acp_mode,
         acp_mode_kept,
         acp_mode_refused,
+        acp_model,
+        acp_model_refused,
         acp_late,
         acp_cost,
         acp_told,
@@ -171,6 +175,7 @@ init_per_testcase(_Case, Config) ->
 end_per_testcase(_Case, _Config) ->
     ok = application:unset_env(shikisha, budget_turns),
     ok = application:unset_env(shikisha, flow_rounds),
+    ok = application:unset_env(shikisha, models),
     _ = [shikisha:stop_session(Id) || #{id := Id} <- shikisha:sessions()],
     until(fun() -> shikisha:sessions() =:= [] end).
 
@@ -626,13 +631,14 @@ driven_interrupt(_Config) ->
     ?assertEqual({error, another_request}, shikisha:allow(Id, ~"req-a")).
 
 %% An agent that speaks the Agent Client Protocol is a session like any
-%% other: a handshake nobody sees, then prompts and turns.
+%% other: a handshake nobody sees, then prompts and turns. It shows the
+%% model the agent says it is on.
 acp_echo(_Config) ->
     {ok, Id} = shikisha:start_session(#{agent => opencode, prompt => ~"hi"}),
     #{
         agent := opencode,
         session_id := <<"acp-", _/binary>>,
-        model := ~"fake-acp",
+        model := ~"fake-default",
         mode := ~"accept-edits"
     } =
         First = state(Id, idle),
@@ -831,6 +837,32 @@ acp_mode_kept(_Config) ->
     ok = shikisha:send(Id, ~"mode"),
     until(fun() -> lists:member(~"in mode ask", log(Id)) end),
     #{mode := ~"ask"} = state(Id, idle).
+
+%% An agent is given only a model listed for it, set once its session is
+%% open and again when it is started anew.
+acp_model(_Config) ->
+    ?assertEqual({error, invalid_model}, start(#{agent => vibe, model => ~"fake-small"})),
+    ok = application:set_env(shikisha, models, #{vibe => [~"fake-small", ~"fake-huge"]}),
+    ?assertEqual({error, invalid_model}, start(#{agent => vibe, model => ~"fake-large"})),
+    {ok, Id} = shikisha:start_session(#{agent => vibe, model => ~"fake-small", prompt => ~"model?"}),
+    #{model := ~"fake-small"} = state(Id, idle),
+    ?assert(said(Id, ~"fake-small")),
+    ok = shikisha:send(Id, ~"crash"),
+    until(fun() -> maps:get(restarts, info(Id)) =:= 1 end),
+    ok = shikisha:send(Id, ~"model?"),
+    until(fun() -> length([Line || Line <- log(Id), Line =:= ~"fake-small"]) =:= 2 end),
+    ?assertNot(said(Id, ~"fake-default")),
+    {ok, Plain} = shikisha:start_session(#{agent => vibe, prompt => ~"model?"}),
+    #{model := ~"fake-default"} = state(Plain, idle).
+
+%% A model the agent will not switch to gets no prompt on the one it has,
+%% and the session shows the one it is on.
+acp_model_refused(_Config) ->
+    ok = application:set_env(shikisha, models, #{vibe => [~"fake-huge"]}),
+    {ok, Id} = shikisha:start_session(#{agent => vibe, model => ~"fake-huge", prompt => ~"hi"}),
+    #{turns := 0, model := ~"fake-default"} = state(Id, idle),
+    ?assertEqual(~"✗ the agent did not change its model: Unknown model", lists:last(log(Id))),
+    ?assertNot(said(Id, ~"echo: hi")).
 
 %% An agent that does not take the mode gets no prompt in the one it has,
 %% and what the operator picked is still what the session asks for.

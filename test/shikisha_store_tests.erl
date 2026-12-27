@@ -56,6 +56,20 @@ no_flags_test_() ->
         ?_assertMatch([#{model := ~""}], decode([(entry())#{model := 7}]))
     ].
 
+%% A saved model of an agent other than claude is kept only while it is
+%% among the models listed for that agent.
+models_test() ->
+    Other = (entry())#{agent := opencode, session_id := ~"ses_1", mode := ~""},
+    ?assertMatch([#{model := ~""}], decode([Other#{model := ~"berget/flash"}])),
+    application:set_env(shikisha, models, #{opencode => [~"berget/flash"]}),
+    try
+        ?assertMatch([#{model := ~"berget/flash"}], decode([Other#{model := ~"berget/flash"}])),
+        ?assertMatch([#{model := ~""}], decode([Other#{model := ~"opencode/free"}])),
+        ?assertMatch([#{model := ~""}], decode([Other#{model := ~"OpenCode"}]))
+    after
+        application:unset_env(shikisha, models)
+    end.
+
 %% The file cannot put a session in a mode an operator may not pick.
 modes_test_() ->
     [
@@ -71,7 +85,7 @@ modes_test_() ->
 %% from before there were other agents names none, and an agent with no
 %% modes to pick from gets none from the file either.
 agents_test_() ->
-    Other = (entry())#{agent := opencode, session_id := ~"ses_1:a/b", mode := ~""},
+    Other = (entry())#{agent := opencode, session_id := ~"ses_1:a/b", mode := ~"", model := ~""},
     [
         ?_assertEqual([Other], decode([Other])),
         ?_assertEqual([entry()], decode([maps:remove(agent, entry())])),

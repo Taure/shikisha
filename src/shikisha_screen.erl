@@ -2272,6 +2272,8 @@ reason(exited) ->
     ~"that session has exited";
 reason(not_found) ->
     ~"that session is gone";
+reason(invalid_model) ->
+    ~"that model is not one this agent may be given (see models in the app env)";
 reason(invalid_mode) ->
     ~"that permission mode cannot be set from here";
 reason(over_budget) ->

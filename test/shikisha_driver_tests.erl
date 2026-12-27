@@ -32,6 +32,40 @@ agent_test_() ->
         ?_assertEqual(["claude"], shikisha_driver:command(claude))
     ].
 
+%% Claude takes the name of any model. Another agent takes only the models
+%% listed for it in the app env, none by default: it could be switched to a
+%% model served outside the providers the operator chose.
+models_test() ->
+    ?assertEqual(any, shikisha_driver:models(claude)),
+    ?assertEqual([], shikisha_driver:models(opencode)),
+    ?assertEqual(~"haiku", shikisha_driver:model(claude, ~"haiku")),
+    ?assertEqual(~"", shikisha_driver:model(opencode, ~"berget/flash")),
+    application:set_env(shikisha, models, #{opencode => [~"berget/flash", 7], vibe => none}),
+    try
+        ?assertEqual([~"berget/flash"], shikisha_driver:models(opencode)),
+        ?assertEqual([], shikisha_driver:models(vibe)),
+        ?assertEqual(~"berget/flash", shikisha_driver:model(opencode, ~"berget/flash")),
+        ?assertEqual(~"", shikisha_driver:model(opencode, ~"opencode/free")),
+        ?assertEqual(~"", shikisha_driver:model(vibe, ~"berget/flash")),
+        ?assertEqual(~"", shikisha_driver:model(opencode, 7))
+    after
+        application:unset_env(shikisha, models)
+    end.
+
+listed_test_() ->
+    [
+        ?_assertEqual(
+            [~"berget/zai-org/GLM-5.3-Flash", ~"mistral-5-0-flash"],
+            shikisha_driver:listed("berget/zai-org/GLM-5.3-Flash, mistral-5-0-flash")
+        ),
+        ?_assertEqual([~"a", ~"b"], shikisha_driver:listed(" a\tb ,, ")),
+        ?_assertEqual([], shikisha_driver:listed("")),
+        ?_assertEqual([~"ok"], shikisha_driver:listed("--yolo,ok")),
+        ?_assertEqual([], shikisha_driver:listed([97, 7, 98])),
+        ?_assertEqual([], shikisha_driver:listed(binary_to_list(binary:copy(~"m", 257)))),
+        ?_assertEqual([], shikisha_driver:listed([16#110000]))
+    ].
+
 %% No agent has a mode an operator may pick that answers requests by itself.
 modes_test_() ->
     [

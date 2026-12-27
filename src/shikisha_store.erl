@@ -143,7 +143,7 @@ entry(Agent, Id, Cwd, Json) ->
                 agent => Agent,
                 cwd => Cwd,
                 session_id => session(Session),
-                model => model(Model),
+                model => shikisha_driver:model(Agent, model(Agent, Model)),
                 mode => mode(Agent, maps:get(~"mode", Json, ~"")),
                 title => title(maps:get(~"title", Json, ~"")),
                 turns => count(maps:get(~"turns", Json, 0)),
@@ -167,11 +167,17 @@ named(Name, Pattern) ->
 session(Session) when is_binary(Session) -> Session;
 session(_) -> undefined.
 
-model(Model) ->
+%% A model of claude becomes an argument and is matched as one. The model of
+%% another agent is one the operator listed, checked by the caller.
+model(claude, Model) ->
     case named(Model, ?MODEL) of
         true when is_binary(Model) -> Model;
         _ -> ~""
-    end.
+    end;
+model(_Agent, Model) when is_binary(Model), byte_size(Model) =< 256 ->
+    Model;
+model(_Agent, _Model) ->
+    ~"".
 
 %% Only a mode an operator may pick comes back, so the file cannot switch a
 %% session to one that the driver of its agent leaves out.

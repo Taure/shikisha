@@ -13,7 +13,7 @@
 %% permission by itself. That is written only in `allow/2`, which the session
 %% calls for the request an operator named.
 
--export([module/1, modules/0, agents/0, agent/1, modes/1, command/1]).
+-export([module/1, modules/0, agents/0, agent/1, modes/1, models/1, model/2, listed/1, command/1]).
 
 -type agent() :: claude | opencode | vibe.
 -type state() :: term().
@@ -85,6 +85,56 @@ modes(Name) ->
         {ok, Agent} -> (module(Agent)):modes(Agent);
         error -> []
     end.
+
+%% The models a session of that agent may be given. Claude takes the name
+%% as an argument and the store checks it; an agent of `shikisha_acp` can
+%% switch to models served outside the providers the operator chose, so it
+%% gets only those listed in `models` in the app env, none by default.
+-spec models(agent()) -> any | [binary()].
+models(claude) ->
+    any;
+models(Agent) ->
+    case application:get_env(shikisha, models) of
+        {ok, #{Agent := Models}} when is_list(Models) ->
+            [Model || Model <- Models, is_binary(Model)];
+        _ ->
+            []
+    end.
+
+%% The model as given when the agent may have it, else none: the agent's own.
+-spec model(agent(), term()) -> binary().
+model(Agent, Model) when is_binary(Model) ->
+    case models(Agent) of
+        any -> Model;
+        Models -> picked(lists:member(Model, Models), Model)
+    end;
+model(_Agent, _Model) ->
+    ~"".
+
+picked(true, Model) -> Model;
+picked(false, _Model) -> ~"".
+
+%% The models of a list as an operator writes it in the environment,
+%% separated by commas or blanks. A name that could read as a flag, or is
+%% not one word of text, is left out.
+-spec listed(string()) -> [binary()].
+listed(Text) ->
+    case unicode:characters_to_binary(Text) of
+        Given when is_binary(Given) ->
+            [
+                Model
+             || Model <- binary:split(Given, [~",", ~" ", ~"\t", ~"\n"], [global, trim_all]),
+                named(Model)
+            ];
+        _ ->
+            []
+    end.
+
+named(<<"-", _/binary>>) ->
+    false;
+named(Model) ->
+    byte_size(Model) =< 256 andalso shikisha_proto:valid(Model) andalso
+        nomatch =:= re:run(Model, ~"[[:space:][:cntrl:]]", [unicode]).
 
 %% What starts the agent when nothing else is configured.
 -spec command(agent()) -> [string()].

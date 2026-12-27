@@ -191,6 +191,7 @@ main(["daemon"]) ->
     ok = log_to_file(),
     ok = application:load(shikisha),
     ok = commands(),
+    ok = models(),
     ok = limits(),
     ok = application:set_env(shikisha, socket, socket()),
     ok = script(),
@@ -576,6 +577,23 @@ commands() ->
      || {Setting, Command} <- Given, is_list(Command)
     ],
     ok.
+
+%% The models an agent other than claude may be given, where the
+%% environment lists them. None is the default: such an agent keeps its own.
+models() ->
+    Listed =
+        #{
+            Agent => shikisha_driver:listed(Text)
+         || {Agent, Name} <- [
+                {opencode, "SHIKISHA_OPENCODE_MODELS"}, {vibe, "SHIKISHA_VIBE_MODELS"}
+            ],
+            Text <- [os:getenv(Name)],
+            is_list(Text)
+        },
+    case map_size(Listed) of
+        0 -> ok;
+        _ -> application:set_env(shikisha, models, Listed)
+    end.
 
 %% The admission limits, where the environment says so. A value that is no
 %% whole number keeps the limit of the build, and the log says so.

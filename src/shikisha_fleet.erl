@@ -331,6 +331,7 @@ admit(Opts, Pids) ->
         {ok, Agent} ?= agent(Opts),
         ok ?= texts(Opts),
         ok ?= mode(Agent, Opts),
+        ok ?= model(Agent, Opts),
         {ok, Cwd} ?= directory(Opts),
         {ok, Command} ?= command(Agent),
         ok ?= shikisha_admission:check(load(Pids)),
@@ -352,6 +353,16 @@ texts(Opts) ->
         true -> ok;
         false -> {error, invalid_text}
     end.
+
+%% A model the agent may not be given is refused, not dropped: the operator
+%% asked for that one.
+model(Agent, #{model := Model}) when Model =/= ~"" ->
+    case shikisha_driver:model(Agent, Model) of
+        Model -> ok;
+        _ -> {error, invalid_model}
+    end;
+model(_Agent, _Opts) ->
+    ok.
 
 mode(Agent, #{mode := Mode}) ->
     case lists:member(Mode, shikisha_driver:modes(Agent)) of

@@ -59,8 +59,14 @@ handle(#{
     ~"method" := ~"session/new", ~"id" := Id, ~"params" := #{~"cwd" := Cwd, ~"mcpServers" := []}
 }) when is_binary(Cwd) ->
     case can("--locked") of
-        true -> refuse(Id, -32000, ~"Authentication required");
-        false -> reply(Id, #{sessionId => session(), modes => modes(~"accept-edits")})
+        true ->
+            refuse(Id, -32000, ~"Authentication required");
+        false ->
+            reply(Id, #{
+                sessionId => session(),
+                modes => modes(~"accept-edits"),
+                configOptions => options(get_or(model, ~"fake-default"))
+            })
     end;
 handle(#{
     ~"method" := ~"session/resume",
@@ -68,9 +74,12 @@ handle(#{
     ~"params" := #{~"sessionId" := Session, ~"cwd" := _, ~"mcpServers" := []}
 }) ->
     case {can("--resume"), Session} of
-        {true, ~"gone"} -> refuse(Id, -32002, ~"Resource not found");
-        {true, _} -> opened(Id, #{modes => modes(~"accept-edits")});
-        {false, _} -> refuse(Id, -32601, ~"Method not found")
+        {true, ~"gone"} ->
+            refuse(Id, -32002, ~"Resource not found");
+        {true, _} ->
+            opened(Id, #{modes => modes(~"accept-edits"), configOptions => options(~"fake-default")});
+        {false, _} ->
+            refuse(Id, -32601, ~"Method not found")
     end;
 handle(#{
     ~"method" := ~"session/load",
@@ -116,6 +125,18 @@ handle(#{
             update(#{sessionUpdate => current_mode_update, currentModeId => Mode});
         false ->
             refuse(Id, -32602, ~"Invalid params")
+    end;
+handle(#{
+    ~"method" := ~"session/set_config_option",
+    ~"id" := Id,
+    ~"params" := #{~"sessionId" := _, ~"configId" := ~"model", ~"value" := Model}
+}) ->
+    case lists:member(Model, models()) of
+        true ->
+            put(model, Model),
+            reply(Id, #{configOptions => options(Model)});
+        false ->
+            refuse(Id, -32602, ~"Unknown model")
     end;
 handle(#{~"method" := ~"session/cancel", ~"params" := #{~"sessionId" := _}} = Json) ->
     false = is_map_key(~"id", Json),
@@ -172,6 +193,9 @@ answered(Id, Outcome) ->
             ok
     end.
 
+prompt(~"model?") ->
+    say(get_or(model, ~"fake-default")),
+    done(end_turn);
 prompt(~"perm") ->
     Input = #{command => ~"touch x"},
     call(~"t1", ~"bash", Input),
@@ -341,6 +365,22 @@ options() ->
         #{optionId => ~"always", name => ~"Always", kind => allow_always},
         #{optionId => ~"once", name => ~"Allow", kind => allow_once},
         #{optionId => ~"no", name => ~"Reject", kind => reject_once}
+    ].
+
+%% The models a session can switch to, as a session config option.
+models() ->
+    [~"fake-default", ~"fake-small", ~"fake-large"].
+
+options(Model) ->
+    [
+        #{
+            id => ~"model",
+            name => ~"Model",
+            category => ~"model",
+            type => ~"select",
+            currentValue => Model,
+            options => [#{value => Value, name => Value} || Value <- models()]
+        }
     ].
 
 modes(Current) ->
