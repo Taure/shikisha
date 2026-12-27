@@ -631,13 +631,14 @@ driven_interrupt(_Config) ->
     ?assertEqual({error, another_request}, shikisha:allow(Id, ~"req-a")).
 
 %% An agent that speaks the Agent Client Protocol is a session like any
-%% other: a handshake nobody sees, then prompts and turns.
+%% other: a handshake nobody sees, then prompts and turns. It shows the
+%% model the agent says it is on.
 acp_echo(_Config) ->
     {ok, Id} = shikisha:start_session(#{agent => opencode, prompt => ~"hi"}),
     #{
         agent := opencode,
         session_id := <<"acp-", _/binary>>,
-        model := ~"fake-acp",
+        model := ~"fake-default",
         mode := ~"accept-edits"
     } =
         First = state(Id, idle),
