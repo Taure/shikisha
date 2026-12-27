@@ -56,7 +56,8 @@
     | {input, kind(), binary()}.
 %% What waits on the operator, named by what it is, so that a key acts on the
 %% entry that was seen and not on whatever took its place.
--type waits_key() :: {request, id()} | {turn, id()} | {gate, pos_integer()}.
+-type waits_key() ::
+    {request, id()} | {turn, id()} | {gate, pos_integer()} | {slot, pos_integer()}.
 -type waiting() :: #{
     key := waits_key(), text := binary(), where := binary(), files => [binary()]
 }.
@@ -426,12 +427,16 @@ boxed(#{pick := Pick} = Ui, View) ->
     Ui#{inbox := Entries, pick := Picked}.
 
 %% Requests and finished turns, the oldest first, then the flows at their
-%% gate. What a daemon sends is matched field by field.
+%% gate and those waiting for a session. A request of a flow's session says
+%% whose it is; a turn a flow's session finished is the flow's to read, not
+%% the operator's. What a daemon sends is matched field by field.
 entries(#{sessions := Sessions} = View) ->
+    Flows = flows(View),
+    Roles = roles(Flows),
     Asked = [
         {Since, #{
             key => {request, Id},
-            text => format("~b asks: ~ts ~ts", [Id, Tool, Summary]),
+            text => format("~b asks~ts: ~ts ~ts", [Id, whose(Id, Roles), Tool, Summary]),
             where => Cwd
         }}
      || #{id := Id, state := awaiting_permission, since := Since, cwd := Cwd} = Info <- Sessions,
@@ -442,16 +447,60 @@ entries(#{sessions := Sessions} = View) ->
     Turns = [
         {Since, #{key => {turn, Id}, text => format("~b finished its turn", [Id]), where => Cwd}}
      || #{id := Id, state := idle, since := Since, cwd := Cwd} = Info <- Sessions,
-        waits(Info)
+        waits(Info),
+        operators(Info, Id, Roles)
     ],
     Gates = [
         #{key => {gate, Id}, text => gate(Info), where => Cwd, files => names(Info)}
-     || #{id := Id, state := at_gate, cwd := Cwd} = Info <- maps:get(flows, View, []),
+     || #{id := Id, state := at_gate, cwd := Cwd} = Info <- Flows
+    ],
+    Slots = [
+        #{key => {slot, Id}, text => slot(Info), where => Cwd, files => names(Info)}
+     || #{id := Id, state := waiting, cwd := Cwd} = Info <- Flows
+    ],
+    [Entry || {_Since, Entry} <- lists:keysort(1, Asked ++ Turns)] ++ Gates ++ Slots.
+
+flows(View) ->
+    [
+        Flow
+     || #{id := Id, cwd := Cwd} = Flow <- maps:get(flows, View, []),
         is_integer(Id),
         Id > 0,
         is_binary(Cwd)
-    ],
-    [Entry || {_Since, Entry} <- lists:keysort(1, Asked ++ Turns)] ++ Gates.
+    ].
+
+%% A session waits on the operator unless it is a flow's and only finished
+%% a turn: the flow reads that.
+operators(#{state := idle}, Id, Roles) -> not is_map_key(Id, Roles);
+operators(_Info, _Id, _Roles) -> true.
+
+flowing(#{inbox := Entries}) ->
+    length([Key || #{key := {Kind, _} = Key} <- Entries, Kind =:= gate orelse Kind =:= slot]).
+
+%% The flow and role of each session a flow opened.
+roles(Flows) ->
+    #{
+        Session => {Id, Role}
+     || #{id := Id, sessions := Sessions} <- Flows,
+        is_map(Sessions),
+        Role := Session <- Sessions,
+        is_integer(Session),
+        Role =:= author orelse Role =:= reviewer
+    }.
+
+whose(Session, Roles) ->
+    case Roles of
+        #{Session := {Flow, Role}} -> format(" for flow ~b (~ts)", [Flow, Role]);
+        #{} -> <<>>
+    end.
+
+slot(#{id := Id} = Info) ->
+    Why =
+        case maps:get(reason, Info, none) of
+            low_memory -> ~"memory is short";
+            _ -> ~"all sessions are taken"
+        end,
+    format("flow ~b waits for a session: ~ts, close one to go on", [Id, Why]).
 
 names(#{files := Files}) when is_list(Files) -> [Name || Name <- Files, is_binary(Name)];
 names(_Info) -> [].
@@ -1234,6 +1283,8 @@ inbox(Key, #{pick := Pick} = Ui) ->
             inbox_session(Key, Id, Ui);
         {gate, Id} ->
             inbox_gate(Key, Id, Ui);
+        {slot, Id} ->
+            inbox_slot(Key, Id, Ui);
         none ->
             {Ui, []}
     end.
@@ -1245,7 +1296,7 @@ inbox_session(_Key, _Id, Ui) ->
 
 inbox_gate(enter, Id, #{inbox := Entries} = Ui) ->
     Files =
-        case [Names || #{key := {gate, Gate}, files := Names} <- Entries, Gate =:= Id] of
+        case [Names || #{key := {_, Gate}, files := Names} <- Entries, Gate =:= Id] of
             [Given | _] -> Given;
             [] -> []
         end,
@@ -1262,6 +1313,12 @@ inbox_gate({char, $x}, Id, Ui) ->
 inbox_gate({char, $s}, Id, Ui) ->
     {Ui#{mode := {input, {flow_back, Id}, ~""}}, []};
 inbox_gate(_Key, _Id, Ui) ->
+    {Ui, []}.
+
+%% A flow waiting for a session can be read and rejected, nothing more.
+inbox_slot(Key, Id, Ui) when Key =:= enter; Key =:= {char, $x} ->
+    inbox_gate(Key, Id, Ui);
+inbox_slot(_Key, _Id, Ui) ->
     {Ui, []}.
 
 %% The view of a flow's files: one file at a time, the newest first. It
@@ -1332,19 +1389,28 @@ position(Wanted, Ids) ->
         [] -> undefined
     end.
 
-%% True when a session started to need the operator between two views: it
-%% stopped working, or it asks about another tool call.
-%% Whether the terminal bell rings for what changed between two views.
--spec rings(ui(), [shikisha_session:info()], [shikisha_session:info()]) -> boolean().
+%% Whether the terminal bell rings for what changed between two views. The
+%% first view after attaching has nothing before it and rings for nothing.
+-spec rings(ui(), [shikisha_session:info()] | none, [shikisha_session:info()]) -> boolean().
+rings(_Ui, none, _After) ->
+    false;
 rings(#{bell := Bell}, Before, After) ->
     Bell andalso alert(Before, After).
 
 -spec alert([shikisha_session:info()], [shikisha_session:info()]) -> boolean().
+%% True when a session started to need the operator between two views: it
+%% stopped working, or it asks about another tool call. A session that was
+%% not there before and already asks rings too: a flow opens one and its
+%% agent can ask before the next view.
 alert(Before, After) ->
     Was = #{Id => asks(Info) || #{id := Id} = Info <- Before},
     lists:any(
-        fun(#{id := Id, state := State} = Info) ->
-            State =/= working andalso is_map_key(Id, Was) andalso maps:get(Id, Was) =/= asks(Info)
+        fun
+            (#{id := Id, state := awaiting_permission}) when not is_map_key(Id, Was) ->
+                true;
+            (#{id := Id, state := State} = Info) ->
+                State =/= working andalso is_map_key(Id, Was) andalso
+                    maps:get(Id, Was) =/= asks(Info)
         end,
         After
     ).
@@ -1407,8 +1473,11 @@ layout(_Ui, Sessions, Rows) ->
     Listed = most(1, least(Room, length(Sessions))),
     {Room, most(0, Rows - Listed - 4)}.
 
-header(#{bell := Bell} = Ui, #{sessions := Sessions, free_mb := Free}) ->
-    Waiting = length([Info || Info <- Sessions, waits(Info)]) + gates(Ui),
+header(#{bell := Bell} = Ui, #{sessions := Sessions, free_mb := Free} = View) ->
+    Roles = roles(flows(View)),
+    Waiting =
+        length([Info || #{id := Id} = Info <- Sessions, waits(Info), operators(Info, Id, Roles)]) +
+            flowing(Ui),
     Used = lists:sort(fun most_used/2, [Usage || #{usage := #{used := _} = Usage} <- Sessions]),
     Parts =
         [
@@ -1420,9 +1489,6 @@ header(#{bell := Bell} = Ui, #{sessions := Sessions, free_mb := Free}) ->
             [limit(hd(Used)) || Used =/= []] ++
             [~"bell off" || not Bell],
     [{[bold], join(Parts, ~"  ·  ")}].
-
-gates(#{inbox := Entries}) ->
-    length([Key || #{key := {gate, _} = Key} <- Entries]).
 
 count(1, Noun) -> <<"1 ", Noun/binary>>;
 count(Count, Noun) -> format("~b ~ts", [Count, <<Noun/binary, "s">>]).
@@ -1631,6 +1697,7 @@ entry(#{key := Key, text := Text, where := Where}, _Pick) ->
     Style =
         case Key of
             {gate, _} -> [accent];
+            {slot, _} -> [yellow];
             {request, _} -> [red];
             {turn, _} -> []
         end,
@@ -1986,6 +2053,8 @@ footer(#{mode := inbox, pick := {gate, _}}, _Chosen, _Cols) ->
             ~" enter reads it · a approve · x reject · s send back · up down pick · esc back"
         }
     ];
+footer(#{mode := inbox, pick := {slot, _}}, _Chosen, _Cols) ->
+    [{[bold, yellow], ~" enter reads it · x reject · up down pick · esc back"}];
 footer(#{mode := inbox, pick := {_, _}}, _Chosen, _Cols) ->
     [{[bold], ~" enter goes to it · up down pick · esc back"}];
 footer(#{mode := inbox}, _Chosen, _Cols) ->

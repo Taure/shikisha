@@ -62,7 +62,7 @@ init(Client) ->
         client => Client,
         unread => <<>>,
         held => none,
-        seen => [],
+        seen => none,
         flows => [],
         title => none,
         file => none,
