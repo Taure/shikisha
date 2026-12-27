@@ -259,7 +259,8 @@ console is a client that attaches over a unix socket and can detach.
   read back trusting nothing (`shikisha_flow_file:read/1`); a conductor's
   prompt marks notes as its own and below the rules. Keep the
   `shikisha_notes_tests` passing.
-- A flow merges a pull request only on the operator's `merge` (`m`), only
+- A flow merges a pull request only on the operator's `merge` (`M`, never
+  `m`, which switches a session's mode in the list), only
   from a gate whose checks passed or reported none, and only by running
   `gh pr merge` itself; `approve` never merges. A URL reaches `gh` only
   when `shikisha_flow_gh:pr/1` takes it, on every call, so a flows file

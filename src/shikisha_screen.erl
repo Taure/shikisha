@@ -1445,7 +1445,7 @@ inbox_gate(enter, Id, #{inbox := Entries} = Ui) ->
     {Ui#{mode := {flow, Id, Name, 0}, files := Files, page := none}, []};
 inbox_gate({char, $a}, Id, Ui) ->
     approved(Id, Ui);
-inbox_gate({char, $m}, Id, Ui) ->
+inbox_gate({char, $M}, Id, Ui) ->
     merged(Id, Ui);
 inbox_gate({char, $b}, Id, Ui) ->
     built(Id, Ui);
@@ -1458,8 +1458,9 @@ inbox_gate({char, $s}, Id, Ui) ->
 inbox_gate(_Key, _Id, Ui) ->
     {Ui, []}.
 
-%% A flow whose pull request is open is merged with `m` and nothing else:
-%% `a`, which approves the gates before it, does not merge.
+%% A flow whose pull request is open is merged with `M` and nothing else:
+%% `a`, which approves the gates before it, does not merge, and `m`, which
+%% switches a session's mode in the list, does nothing here.
 approved(Id, Ui) ->
     case kind(Id, Ui) of
         landing -> {Ui, []};
@@ -1528,7 +1529,7 @@ flow_view({char, $[}, Id, Name, _Scroll, #{files := Files} = Ui) ->
     {Ui#{mode := {flow, Id, beside(-1, Name, Files), 0}, page := none}, []};
 flow_view({char, $a}, Id, _Name, _Scroll, Ui) ->
     approved(Id, Ui);
-flow_view({char, $m}, Id, _Name, _Scroll, Ui) ->
+flow_view({char, $M}, Id, _Name, _Scroll, Ui) ->
     merged(Id, Ui);
 flow_view({char, $b}, Id, _Name, _Scroll, Ui) ->
     built(Id, Ui);
@@ -2260,7 +2261,7 @@ footer(#{mode := {flow, Id, _, _}} = Ui, _Chosen, _Cols) ->
         conduct ->
             [{[bold, accent], ~" a start it · 1 2 3 size · x drop · s answer · tab file · esc"}];
         landing ->
-            [{[bold, accent], ~" m merge · x leave it open · s send back · tab file · esc"}];
+            [{[bold, accent], ~" M merge · x leave it open · s send back · tab file · esc"}];
         _ ->
             flow_footer()
     end;
@@ -2278,7 +2279,7 @@ footer(#{mode := inbox, pick := {gate, Id}} = Ui, _Chosen, _Cols) when is_intege
         conduct ->
             [{[bold, accent], ~" enter reads · a start it · 1 2 3 size · x drop · s answer · esc"}];
         landing ->
-            [{[bold, accent], ~" enter reads · m merge · x leave it open · s send back · esc"}];
+            [{[bold, accent], ~" enter reads · M merge · x leave it open · s send back · esc"}];
         _ ->
             gate_footer()
     end;
@@ -2524,7 +2525,7 @@ reason(invalid_proposal) ->
 reason(proposal_too_long) ->
     ~"the proposal is too long to start a flow from";
 reason(use_merge) ->
-    ~"its pull request is open: m merges it, x leaves it open";
+    ~"its pull request is open: M merges it, x leaves it open";
 reason(not_green) ->
     ~"its pull request's checks have not passed";
 reason(not_a_plan) ->

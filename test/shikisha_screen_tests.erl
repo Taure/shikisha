@@ -1013,8 +1013,9 @@ task_gate_test() ->
         binary:match(Said, ~"flow 5 proposes a task: add x · small: opencode writes, no reviewer")
     ).
 
-%% A flow whose pull request is open is merged with `m`; `a`, `b` and the
-%% size keys do nothing there, in the inbox and in its files alike.
+%% A flow whose pull request is open is merged with `M`; `m` (a session's
+%% mode in the list), `a`, `b` and the size keys do nothing there, in the
+%% inbox and in its files alike.
 landing_gate_test() ->
     Green = (flow(4, at_gate))#{
         kind := build, reason := green, round := 2, pr := ~"https://github.com/o/r/pull/1"
@@ -1030,19 +1031,22 @@ landing_gate_test() ->
         )
     ),
     ?assertEqual(
-        ~" enter reads · m merge · x leave it open · s send back · esc",
+        ~" enter reads · M merge · x leave it open · s send back · esc",
         text(lists:last(shikisha_screen:frame(Ui, View, {200, 24})))
     ),
-    ?assertMatch({_, [{decide, 4, merge}]}, shikisha_screen:key({char, $m}, Ui, [])),
+    ?assertMatch({_, [{decide, 4, merge}]}, shikisha_screen:key({char, $M}, Ui, [])),
+    ?assertMatch({_, []}, shikisha_screen:key({char, $m}, Ui, [])),
     ?assertMatch({_, []}, shikisha_screen:key({char, $a}, Ui, [])),
     ?assertMatch({_, []}, shikisha_screen:key({char, $b}, Ui, [])),
     ?assertMatch({_, []}, shikisha_screen:key({char, $2}, Ui, [])),
     {Open, []} = shikisha_screen:key(enter, Ui, []),
     Read = shikisha_screen:seek(Open, View, {200, 24}),
-    ?assertMatch({_, [{decide, 4, merge}]}, shikisha_screen:key({char, $m}, Read, [])),
+    ?assertMatch({_, [{decide, 4, merge}]}, shikisha_screen:key({char, $M}, Read, [])),
+    ?assertMatch({_, []}, shikisha_screen:key({char, $m}, Read, [])),
     ?assertMatch({_, []}, shikisha_screen:key({char, $a}, Read, [])),
     Plan = (view([], []))#{flows => [flow(2, at_gate)]},
     OnPlan = (shikisha_screen:seek(ui(), Plan, {200, 24}))#{mode := inbox},
+    ?assertMatch({_, []}, shikisha_screen:key({char, $M}, OnPlan, [])),
     ?assertMatch({_, []}, shikisha_screen:key({char, $m}, OnPlan, [])).
 
 %% `1`, `2` and `3` set the size a plan at its gate is built at; a gate
