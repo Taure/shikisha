@@ -815,6 +815,8 @@ acp_mode(_Config) ->
     ok = shikisha:mode(Id, ~"accept-edits"),
     until(fun() -> maps:get(mode, info(Id)) =:= ~"accept-edits" end),
     ?assertEqual({error, invalid_mode}, shikisha:mode(Id, ~"auto-approve")),
+    ok = shikisha:mode(Id, ~"smart-approve"),
+    until(fun() -> maps:get(mode, info(Id)) =:= ~"smart-approve" end),
     ok = shikisha:mode(Id, ~"ask"),
     until(fun() -> maps:get(mode, info(Id)) =:= ~"ask" end),
     %% The agent comes back in the mode it starts in, and is told again.

@@ -156,8 +156,9 @@ console is a client that attaches over a unix socket and can detach.
   asked for.
 - The modes of an agent of `shikisha_acp` are the agent's own, and some of
   them answer requests by themselves. `modes/1` holds, for each agent, only
-  those that are known to ask: for `vibe` the one it starts in and `ask`,
-  for `opencode` none until it has been run. A mode outside that list is
+  those that are known to ask: for `vibe` the one it starts in, `ask` and
+  `smart-approve` (a classifier that still asks, as claude's `auto` does;
+  its `auto-approve` never), for `opencode` none until it has been run. A mode outside that list is
   never written, and a prompt waits for the answer to `session/set_mode`: it
   does not run in a mode that asks less. The mode such a session asks for
   after a restart is the one the operator picked, never one the agent opened

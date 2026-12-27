@@ -4,7 +4,7 @@
 
 static_test() ->
     ?assertEqual([], shikisha_acp:modes(opencode)),
-    ?assertEqual([~"accept-edits", ~"ask"], shikisha_acp:modes(vibe)),
+    ?assertEqual([~"accept-edits", ~"ask", ~"smart-approve"], shikisha_acp:modes(vibe)),
     ?assertEqual(apart, shikisha_acp:stderr()),
     ?assertEqual(["--x"], shikisha_acp:args((start())#{args := ["--x"], model := ~"m"})),
     State = ready(),
@@ -102,7 +102,7 @@ mode_test() ->
     ),
     _ = [
         ?assertEqual({[], State}, shikisha_acp:mode(Mode, State))
-     || Mode <- [~"auto-approve", ~"smart-approve", ~"plan", ~""]
+     || Mode <- [~"auto-approve", ~"plan", ~"yolo", ~""]
     ].
 
 %% An interrupt stops the prompt that waits for the mode. It does not run

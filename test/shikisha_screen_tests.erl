@@ -497,7 +497,10 @@ start_agent_test() ->
         {_, [{start, #{agent := vibe, mode := ~"ask"}}]}, shikisha_screen:key(enter, Strict, [])
     ),
     ?assertMatch(
-        #{mode := {input, {prompt, ~"/work", ~"accept-edits"}, ~"g"}}, type([tab], Strict)
+        #{mode := {input, {prompt, ~"/work", ~"smart-approve"}, ~"g"}}, type([tab], Strict)
+    ),
+    ?assertMatch(
+        #{mode := {input, {prompt, ~"/work", ~"accept-edits"}, ~"g"}}, type([tab, tab], Strict)
     ).
 
 %% A session whose agent has named no model yet is listed by its agent.
@@ -527,7 +530,8 @@ mode_agent_test() ->
     end,
     ?assertEqual([{mode, 1, ~"ask"}], Vibe(~"accept-edits")),
     ?assertEqual([{mode, 1, ~"ask"}], Vibe(~"")),
-    ?assertEqual([{mode, 1, ~"accept-edits"}], Vibe(~"ask")),
+    ?assertEqual([{mode, 1, ~"smart-approve"}], Vibe(~"ask")),
+    ?assertEqual([{mode, 1, ~"accept-edits"}], Vibe(~"smart-approve")),
     ?assertEqual([{mode, 1, ~"accept-edits"}], Vibe(~"auto-approve")),
     ?assertEqual({Ui, []}, shikisha_screen:key({char, $m}, Ui, [stranger(Other)])).
 
