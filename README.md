@@ -212,6 +212,12 @@ short `spec.md` (goal, decisions, constraints, out of scope, done when, open
 questions) and the flow plans from it. The session stays yours: the flow
 does not close it.
 
+A plan is read in a worktree of the latest default branch beside the
+repository (`<repo>-plan-<stamp>`), not in your checkout, so it describes
+the code its build will start from; a build of a plan on a default branch
+that has moved since is told so. A conductor stays in your checkout and is
+told its branch and how far it is from the default branch.
+
 `shikisha flow build --plan ID` takes an approved plan to a pull request;
 `b` at a plan's gate in the console, or `shikisha flow approve ID --build`,
 approves the plan and starts its build in one step.

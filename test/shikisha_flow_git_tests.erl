@@ -28,7 +28,7 @@ worktree_test_() ->
             ?_assertEqual(Branch, git(Path, "rev-parse --abbrev-ref HEAD")),
             ?_assertMatch({_, _}, binary:match(Diff, ~"+y")),
             ?_assertEqual(
-                {error, git_failed}, shikisha_flow_git:worktree(None, 4)
+                {error, not_a_repo}, shikisha_flow_git:worktree(None, 4)
             )
         ]
     end}.
@@ -60,6 +60,34 @@ remote_test_() ->
             ?_assertEqual({error, fetch_failed}, shikisha_flow_git:worktree(Clone, 7)),
             ?_assertMatch(<<_:40/binary>>, git(Trunk, "rev-parse trunk")),
             ?_assertEqual({error, no_default_branch}, shikisha_flow_git:worktree(Trunk, 8))
+        ]
+    end}.
+
+%% A plan reads a worktree on no branch at the latest default branch, made
+%% beside the main checkout also when asked from a worktree of it. How far
+%% a branch moved is counted, and a checkout says where it stands.
+snapshot_test_() ->
+    {setup, fun repo/0, fun rm/1, fun(Repo) ->
+        Main = git(Repo, "rev-parse main"),
+        _ = commit(Repo, "feature", ~"f\n"),
+        ok = file:write_file(filename:join(Repo, "README"), ~"dirty\n"),
+        {ok, #{path := Path, base := Base, branch := none}} = shikisha_flow_git:snapshot(Repo, 9),
+        {ok, #{path := Again}} = shikisha_flow_git:snapshot(Path, 10),
+        Standing = shikisha_flow_git:standing(Repo),
+        [
+            ?_assertEqual(Main, Base),
+            ?_assertEqual(Main, git(Path, "rev-parse HEAD")),
+            ?_assertEqual(~"HEAD", git(Path, "rev-parse --abbrev-ref HEAD")),
+            ?_assertMatch(<<_/binary>>, binary:part(Path, 0, byte_size(Repo))),
+            ?_assertEqual(filename:dirname(Repo), filename:dirname(Again)),
+            ?_assertMatch(<<"repo-plan-", _/binary>>, filename:basename(Again)),
+            ?_assertEqual({ok, 1}, shikisha_flow_git:moved(Repo, Main, ~"feature")),
+            ?_assertEqual({ok, 0}, shikisha_flow_git:moved(Repo, ~"feature", Main)),
+            ?_assertEqual(
+                ~"The checkout is on branch feature, 0 commits behind and 1 ahead of main as last fetched, with changes that are not committed.",
+                Standing
+            ),
+            ?_assertEqual(none, shikisha_flow_git:standing(bin(filename:dirname(Repo))))
         ]
     end}.
 

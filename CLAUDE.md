@@ -73,7 +73,9 @@ console is a client that attaches over a unix socket and can detach.
 - `shikisha_flow_git`: the `git` a build runs: the worktree beside the
   repository from the remote's default branch after a fetch that must
   succeed (`main` or `master` without a remote, never the checked-out
-  branch; keep `remote_test_` passing), and the diff for the
+  branch; keep `remote_test_` passing), the detached worktree a plan reads
+  at the same commit (`snapshot/2`), where a checkout stands for the
+  conductor (`standing/1`), and the diff for the
   reviewer. Nothing that pushes.
 - `shikisha_flow_file`: the files of a flow: its directory, reading what an
   agent wrote trusting nothing, `events.jsonl`, and `.shikisha/` in the
@@ -336,6 +338,10 @@ console is a client that attaches over a unix socket and can detach.
 - Text from a caller is checked with `shikisha_proto:valid/1` before it is
   encoded, in the fleet for a new session and in the session for `send` and
   `deny`. A bad value is an `invalid_text` error, never a crash.
+- A test that starts a plan or build flow gives it a real repository
+  (`git_repo/2`, `repo/2`) or a directory outside the checkout the suites
+  run from: git looks up from a directory that is in no repository, finds
+  that checkout, and the flow makes worktrees of it beside it.
 - Never run the console against the default socket from a test or a script.
   Set `SHIKISHA_SOCKET` to a private path, as `/try` does.
 - `<<"…">>` with non-ASCII text truncates code points. Use `~"…"` or a

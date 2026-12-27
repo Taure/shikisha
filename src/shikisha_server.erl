@@ -248,16 +248,25 @@ accept(#{listen := closed} = State) ->
 accept(#{listen := Listen} = State) ->
     State#{acceptor := shikisha_conn:start_link(Listen)}.
 
+%% Done when no console is attached, no session runs and no flow is making
+%% its worktree: such a flow opens its sessions once it has.
 idle(#{listen := Listen, clients := []} = State) when Listen =/= closed ->
-    case shikisha_session_sup:pids() of
-        [] ->
+    case shikisha_session_sup:pids() =:= [] andalso not preparing() of
+        true ->
             ?LOG_NOTICE(#{msg => daemon_idle}),
             close(State);
-        _ ->
+        false ->
             State
     end;
 idle(State) ->
     State.
+
+preparing() ->
+    try shikisha_flows:list(500) of
+        Flows -> [Id || #{id := Id, state := preparing} <- Flows] =/= []
+    catch
+        exit:_ -> false
+    end.
 
 close(#{listen := closed} = State) ->
     State;

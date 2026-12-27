@@ -72,6 +72,7 @@
     flow_refused/1,
     flow_from/1,
     flow_build/1,
+    flow_plan_fresh/1,
     flow_build_plan/1,
     flow_approve_build/1,
     flow_sizes/1,
@@ -151,6 +152,7 @@ all() ->
         flow_refused,
         flow_from,
         flow_build,
+        flow_plan_fresh,
         flow_build_plan,
         flow_approve_build,
         flow_sizes,
@@ -1149,7 +1151,13 @@ flow_from(Config) ->
     #{round := 1, reason := accepted, dir := Dir, from := Talk, sessions := Sessions} =
         flow(Flow, at_gate),
     ?assertNot(lists:member(Talk, maps:values(Sessions))),
+    %% The session wrote the spec in its checkout; the plan was read in a
+    %% worktree of the default branch, with the spec and the log copied in.
+    <<Prefix:(byte_size(Repo))/binary, "-plan-", _/binary>> = Dir,
+    ?assertEqual(Repo, Prefix),
     {ok, ~"a plan\n"} = file:read_file(filename:join(Dir, "spec.md")),
+    [~"started", ~"written", ~"snapshot", ~"step" | _] =
+        [Event || #{~"event" := Event} <- events(Dir)],
     {ok, _} = file:read_file(filename:join(Dir, "plan-1.md")),
     [~"spec.md", ~"plan-1.md", ~"review-1.md"] =
         [File || #{~"event" := ~"written", ~"file" := File} <- events(Dir)],
@@ -1187,6 +1195,42 @@ flow_build(Config) ->
     #{files := [~"report-1.md", ~"diff-1.md", ~"review-1.md", ~"pr.md"]} = shikisha:flow(Flow),
     ?assertEqual(#{}, Closed),
     until(fun() -> shikisha:sessions() =:= [] end).
+
+%% A plan reads the default branch as a fetch finds it, not the branch the
+%% checkout is on, which it leaves as it was. A build of it on a default
+%% branch that moved since is told so.
+flow_plan_fresh(Config) ->
+    Origin = git_repo(Config, "fresh-origin"),
+    Clone = bin(filename:join(config(priv_dir, Config), "fresh-clone")),
+    _ = sh(["git clone -q ", Origin, " ", Clone]),
+    Newest = commit(Origin, "main", "newer"),
+    _ = commit(Clone, "feature", "mine"),
+    {ok, Plan} = shikisha:start_flow(#{cwd => Clone, task => ~"add x"}),
+    #{cwd := Read, dir := Dir} = flow(Plan, at_gate),
+    <<Prefix:(byte_size(Clone))/binary, "-plan-", _/binary>> = Read,
+    ?assertEqual(Clone, Prefix),
+    ?assertEqual(Newest, git(Read, "rev-parse HEAD")),
+    ?assertEqual(~"feature", git(Clone, "rev-parse --abbrev-ref HEAD")),
+    [#{~"base" := Newest} | _] = events(Dir),
+    _ = commit(Origin, "main", "later"),
+    ok = shikisha:decide(Plan, approve),
+    _ = flow(Plan, done),
+    {ok, Build} = shikisha:start_flow(#{kind => build, plan => Plan}),
+    until(fun() -> authoring(shikisha:flow(Build)) end),
+    #{sessions := #{author := Author}} = shikisha:flow(Build),
+    until(fun() ->
+        said(Author, ~"The default branch has 1 commits that the plan was not written against")
+    end),
+    _ = flow(Build, at_gate),
+    ok = shikisha:decide(Build, {reject, ~"done"}),
+    until(fun() -> shikisha:sessions() =:= [] end).
+
+commit(Repo, Branch, Text) ->
+    _ = sh(["git -C ", Repo, " checkout -q -B ", Branch]),
+    ok = file:write_file(filename:join(Repo, "README"), Text),
+    _ = sh(["git -C ", Repo, " add README"]),
+    _ = sh(["git -C ", Repo, " -c user.name=t -c user.email=t@example.invalid commit -q -m c"]),
+    git(Repo, "rev-parse HEAD").
 
 %% A build of an approved plan flow gets its last plan.
 flow_build_plan(Config) ->
@@ -1301,6 +1345,7 @@ flow_conduct(Config) ->
         dir := Dir
     } = flow(Id, at_gate),
     #{title := Title, agent := vibe} = info(Session),
+    ?assert(said(Session, ~"The checkout is on branch main")),
     ?assertEqual(<<"conductor of flow ", (integer_to_binary(Id))/binary>>, Title),
     until(fun() -> said(Session, ~"shikisha: the proposal could not be read: KIND") end),
     ok = sized(Id, large),
@@ -1356,7 +1401,7 @@ flow_build_refused(_Config) ->
     ),
     ok = filelib:ensure_path(NoRepo),
     {ok, Flow} = shikisha:start_flow(#{kind => build, cwd => NoRepo, task => ~"x"}),
-    #{reason := git_failed} = flow(Flow, failed),
+    #{reason := not_a_repo} = flow(Flow, failed),
     ok = file:del_dir(NoRepo),
     [] = shikisha:sessions().
 
@@ -1384,11 +1429,13 @@ bin(Chars) ->
         Bin when is_binary(Bin) -> Bin
     end.
 
+%% A real repository: a plan reads a worktree of it, and a directory with a
+%% `.git` that is not one would have git find the checkout the suite runs
+%% from.
 repo(Config, Name) ->
-    Repo = filename:join(config(priv_dir, Config), Name),
-    ok = filelib:ensure_path(filename:join([Repo, ".git", "info"])),
+    Repo = git_repo(Config, Name),
     ok = file:write_file(filename:join([Repo, ".git", "info", "exclude"]), ~"# kept"),
-    unicode:characters_to_binary(Repo).
+    Repo.
 
 flow(Id, Wanted) ->
     until(fun() -> state_of(shikisha:flow(Id)) =:= Wanted end, 1500),

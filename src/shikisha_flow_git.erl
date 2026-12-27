@@ -1,6 +1,6 @@
 -module(shikisha_flow_git).
 
--export([worktree/2, diff/2, name/2]).
+-export([worktree/2, snapshot/2, moved/3, standing/1, diff/2, name/2]).
 
 -define(GIT, ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"]).
 -define(OUT_MAX, 65536).
@@ -9,7 +9,7 @@
 -define(DIFF_MAX, 4194304).
 -define(SYMREF, ~B"^ref: refs/heads/([A-Za-z0-9][A-Za-z0-9._/-]{0,200})\tHEAD$").
 
--type tree() :: #{root := binary(), path := binary(), branch := binary(), base := binary()}.
+-type tree() :: #{root := binary(), path := binary(), branch := binary() | none, base := binary()}.
 
 -export_type([tree/0]).
 
@@ -36,7 +36,7 @@ diff(Cwd, Base) ->
 worktree(Cwd, Id) ->
     maybe
         {ok, Git} ?= git(),
-        {ok, Root} ?= line(run(Git, ["-C", Cwd, "rev-parse", "--show-toplevel"], ?GIT_MS)),
+        {ok, Root} ?= root(Git, Cwd),
         {ok, Base} ?= latest(Git, Root),
         {Path, Branch} = name(Root, Id),
         Add = ["-C", Root, "worktree", "add", "--quiet", "-b", Branch, Path, Base],
@@ -44,6 +44,112 @@ worktree(Cwd, Id) ->
         {ok, #{root => Root, path => Path, branch => Branch, base => Base}}
     else
         {error, Reason} -> {error, Reason}
+    end.
+
+%% A worktree to read, for a plan: beside the repository, on no branch, at
+%% the latest default branch, as a build starts from.
+-spec snapshot(binary(), pos_integer()) -> {ok, tree()} | {error, term()}.
+snapshot(Cwd, Id) ->
+    maybe
+        {ok, Git} ?= git(),
+        {ok, Root} ?= root(Git, Cwd),
+        {ok, Base} ?= latest(Git, Root),
+        Path = <<Root/binary, "-plan-", (stamp(Id))/binary>>,
+        Add = ["-C", Root, "worktree", "add", "--quiet", "--detach", Path, Base],
+        {ok, _} ?= ran(run(Git, Add, ?GIT_MS)),
+        {ok, #{root => Root, path => Path, branch => none, base => Base}}
+    else
+        {error, Reason} -> {error, Reason}
+    end.
+
+%% How many commits `To` has that `From` has not.
+-spec moved(binary(), binary(), binary()) -> {ok, non_neg_integer()} | {error, term()}.
+moved(Cwd, From, To) ->
+    maybe
+        {ok, Git} ?= git(),
+        Range = <<From/binary, "..", To/binary>>,
+        {ok, Count} ?= line(run(Git, ["-C", Cwd, "rev-list", "--count", Range], ?GIT_MS)),
+        {Number, <<>>} ?= string:to_integer(Count),
+        true ?= is_integer(Number) andalso Number >= 0,
+        {ok, Number}
+    else
+        _ -> {error, git_failed}
+    end.
+
+%% Where a checkout stands against its default branch as last fetched,
+%% without fetching: its branch, how far behind and ahead, and whether it
+%% has changes not committed. One line, or none outside a repository.
+-spec standing(binary()) -> binary() | none.
+standing(Cwd) ->
+    maybe
+        {ok, Git} ?= git(),
+        {ok, Branch} ?= line(run(Git, ["-C", Cwd, "rev-parse", "--abbrev-ref", "HEAD"], ?GIT_MS)),
+        Status = run(Git, ["-C", Cwd, "status", "--porcelain"], ?GIT_MS),
+        true ?= is_binary(Status),
+        Dirty =
+            case string:trim(Status) of
+                <<>> -> <<>>;
+                _ -> ~", with changes that are not committed"
+            end,
+        iolist_to_binary([~"The checkout is on ", on(Branch), against(Git, Cwd), Dirty, ~"."])
+    else
+        _ -> none
+    end.
+
+on(~"HEAD") -> ~"no branch";
+on(Branch) -> [~"branch ", Branch].
+
+against(Git, Cwd) ->
+    Refs = [~"origin/HEAD", ~"origin/main", ~"origin/master", ~"main", ~"master"],
+    case [Ref || Ref <- Refs, ran(run(Git, verify(Cwd, Ref), ?GIT_MS)) =/= {error, git_failed}] of
+        [Ref | _] ->
+            Name =
+                case line(run(Git, ["-C", Cwd, "rev-parse", "--abbrev-ref", Ref], ?GIT_MS)) of
+                    {ok, Named} -> Named;
+                    {error, _} -> Ref
+                end,
+            case {moved(Cwd, ~"HEAD", Ref), moved(Cwd, Ref, ~"HEAD")} of
+                {{ok, Behind}, {ok, Ahead}} ->
+                    [
+                        ~", ",
+                        integer_to_binary(Behind),
+                        ~" commits behind and ",
+                        integer_to_binary(Ahead),
+                        ~" ahead of ",
+                        Name,
+                        ~" as last fetched"
+                    ];
+                _ ->
+                    []
+            end;
+        [] ->
+            []
+    end.
+
+verify(Cwd, Ref) ->
+    ["-C", Cwd, "rev-parse", "--verify", "--quiet", <<Ref/binary, "^{commit}">>].
+
+%% The main checkout of the repository `Cwd` is in, also from a worktree of
+%% it, so that every worktree of a flow is made beside the repository.
+root(Git, Cwd) ->
+    maybe
+        {ok, Top} ?=
+            case line(run(Git, ["-C", Cwd, "rev-parse", "--show-toplevel"], ?GIT_MS)) of
+                {ok, Found} -> {ok, Found};
+                {error, _} -> {error, not_a_repo}
+            end,
+        Common = run(
+            Git, ["-C", Cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], ?GIT_MS
+        ),
+        case line(Common) of
+            {ok, Dir} ->
+                case filename:basename(Dir) of
+                    ~".git" -> {ok, filename:dirname(Dir)};
+                    _ -> {ok, Top}
+                end;
+            {error, _} ->
+                {ok, Top}
+        end
     end.
 
 %% With a remote `origin`: its default branch after a fetch that must
@@ -81,8 +187,7 @@ default(Git, Root) ->
     end.
 
 first(Git, Root, [Ref | Refs]) ->
-    Verify = ["-C", Root, "rev-parse", "--verify", "--quiet", <<Ref/binary, "^{commit}">>],
-    case line(run(Git, Verify, ?GIT_MS)) of
+    case line(run(Git, verify(Root, Ref), ?GIT_MS)) of
         {ok, Commit} -> {ok, Commit};
         {error, _} -> first(Git, Root, Refs)
     end;
@@ -94,12 +199,15 @@ first(_Git, _Root, []) ->
 %% ones.
 -spec name(binary(), pos_integer()) -> {binary(), binary()}.
 name(Root, Id) ->
-    {{Y, Mo, D}, {H, Mi, S}} = calendar:universal_time(),
-    Stamp = iolist_to_binary(
-        io_lib:format("~4..0B~2..0B~2..0B-~2..0B~2..0B~2..0B-~B", [Y, Mo, D, H, Mi, S, Id])
-    ),
+    Stamp = stamp(Id),
     Path = <<Root/binary, "-flow-", Stamp/binary>>,
     {Path, <<"flow/", Stamp/binary>>}.
+
+stamp(Id) ->
+    {{Y, Mo, D}, {H, Mi, S}} = calendar:universal_time(),
+    iolist_to_binary(
+        io_lib:format("~4..0B~2..0B~2..0B-~2..0B~2..0B~2..0B-~B", [Y, Mo, D, H, Mi, S, Id])
+    ).
 
 git() ->
     case [Git || Git <- ?GIT, filelib:is_regular(Git)] of

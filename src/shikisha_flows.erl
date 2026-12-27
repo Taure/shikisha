@@ -16,11 +16,15 @@ start_link() ->
 -spec start(map()) -> {ok, shikisha_flow:id()} | {error, term()}.
 start(#{kind := build, plan := Plan} = Opts) ->
     case planned(Plan) of
-        {ok, Cwd, Spec} -> started(maps:without([plan, task], Opts#{cwd => Cwd, spec => Spec}));
-        {error, Reason} -> {error, Reason}
+        {ok, Cwd, Spec, Base} ->
+            Given = Opts#{cwd => Cwd, spec => Spec},
+            Since = maps:from_list([{since, Base} || is_binary(Base)]),
+            started(maps:merge(maps:without([plan, task, since], Given), Since));
+        {error, Reason} ->
+            {error, Reason}
     end;
 start(Opts) ->
-    started(maps:without([spec], Opts)).
+    started(maps:without([spec, since], Opts)).
 
 %% A build from the spec of a conductor's proposal, which the conductor's
 %% flow read itself. Never reached from a peer: `start/1` drops a spec.
@@ -39,10 +43,11 @@ started(Opts) ->
 %% A plan flow the operator approved, and the plan it ended with.
 planned(Id) ->
     case shikisha:flow(Id) of
-        #{kind := plan, state := done, reason := approved, cwd := Cwd, dir := Dir, round := Round} ->
+        #{kind := plan, state := done, reason := approved, cwd := Cwd, dir := Dir, round := Round} =
+                Info ->
             Name = iolist_to_binary([~"plan-", integer_to_binary(Round), ~".md"]),
             case shikisha_flow_file:read(shikisha_flow_file:path(Dir, Name)) of
-                {ok, Spec} -> {ok, Cwd, Spec};
+                {ok, Spec} -> {ok, Cwd, Spec, maps:get(base, Info, none)};
                 {error, Reason} -> {error, Reason}
             end;
         #{} ->
@@ -154,7 +159,7 @@ file() ->
     end.
 
 handle_call({start, Opts}, _From, #{next := Id, flows := Flows} = State) when is_map(Opts) ->
-    Given = maps:with([kind, cwd, task, spec, from, author, reviewer, size], Opts),
+    Given = maps:with([kind, cwd, task, spec, since, from, author, reviewer, size], Opts),
     case shikisha_flow_sup:start(Id, Given) of
         {ok, Pid} when is_pid(Pid) ->
             _ = monitor(process, Pid),
