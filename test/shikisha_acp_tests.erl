@@ -62,12 +62,36 @@ queue_test() ->
     ?assertMatch([#{~"id" := 3, ~"method" := ~"session/prompt"}], sent(One)),
     {[], Queued} = shikisha_acp:user(~"two", Busy),
     {[{result, First}], Two, Second} = feed(reply(3, #{stopReason => ~"end_turn"}), Queued),
-    ?assertEqual(#{ok => true, cost => 0, turns => 1, queued => 1, reason => ~"end_turn"}, First),
+    ?assertEqual(
+        #{ok => true, cost => 0, turns => 1, queued => 1, reason => ~"end_turn", tokens => 0}, First
+    ),
     ?assertMatch(
         [#{~"id" := 4, ~"params" := #{~"prompt" := [#{~"text" := ~"two"}]}}], sent(Two)
     ),
     {[{result, Last}], [], _Idle} = feed(reply(4, #{stopReason => ~"cancelled"}), Second),
-    ?assertEqual(#{ok => false, cost => 0, turns => 1, queued => 0, reason => ~"cancelled"}, Last).
+    ?assertEqual(
+        #{ok => false, cost => 0, turns => 1, queued => 0, reason => ~"cancelled", tokens => 0},
+        Last
+    ).
+
+%% The tokens of a turn are the agent's total where it gives one, otherwise
+%% what it read and wrote.
+tokens_test() ->
+    Turn = fun(Usage) ->
+        {_, Busy} = shikisha_acp:user(~"one", ready()),
+        {[{result, #{tokens := Tokens}}], _, _} =
+            feed(reply(3, #{stopReason => ~"end_turn", usage => Usage}), Busy),
+        Tokens
+    end,
+    ?assertEqual(
+        1500,
+        Turn(#{
+            inputTokens => 1000, outputTokens => 200, cachedReadTokens => 800, totalTokens => 1500
+        })
+    ),
+    ?assertEqual(1200, Turn(#{inputTokens => 1000, outputTokens => 200})),
+    ?assertEqual(200, Turn(#{inputTokens => -5, outputTokens => 200})),
+    ?assertEqual(0, Turn(#{totalTokens => ~"many"})).
 
 %% A mode that asks is asked of the agent, and the prompt that comes after
 %% waits for the answer. A mode that answers requests by itself is never

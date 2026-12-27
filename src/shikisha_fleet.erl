@@ -14,7 +14,8 @@
     mode => binary(),
     args => [string()],
     owner => shikisha_flow:id(),
-    conductor => shikisha_flow:id()
+    conductor => shikisha_flow:id(),
+    tokens => non_neg_integer()
 }.
 -type refusal() ::
     shikisha_admission:refusal()

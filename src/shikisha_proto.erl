@@ -1,6 +1,6 @@
 -module(shikisha_proto).
 
--export([decode/1, valid/1, modes/0, user/1, allow/1, deny/2, interrupt/1, mode/2, full/1]).
+-export([count/1, decode/1, valid/1, modes/0, user/1, allow/1, deny/2, interrupt/1, mode/2, full/1]).
 -export([questions/2, answered/3]).
 -export([
     asked/3, called/2, said/1, says/1, gave/2, gave/3, summary/1, noise/1, brief/1, cost/1, cut/2
@@ -26,7 +26,8 @@
     cost := number(),
     turns := non_neg_integer(),
     queued := non_neg_integer(),
-    reason := binary()
+    reason := binary(),
+    tokens => non_neg_integer()
 }.
 -type event() ::
     {init, binary(), binary(), binary()}
@@ -162,7 +163,8 @@ event(#{~"type" := ~"result"} = Json) ->
         cost => cost(maps:get(~"total_cost_usd", Json, 0)),
         turns => number(maps:get(~"num_turns", Json, 0)),
         queued => number(maps:get(~"queued_turn_count", Json, 0)),
-        reason => maps:get(~"subtype", Json, ~"")
+        reason => maps:get(~"subtype", Json, ~""),
+        tokens => tokens(maps:get(~"usage", Json, #{}))
     }};
 event(#{~"type" := ~"rate_limit_event", ~"rate_limit_info" := Info}) ->
     usage(Info);
@@ -222,6 +224,28 @@ noise(Line) ->
 
 number(Value) when is_number(Value) -> Value;
 number(_) -> 0.
+
+%% The tokens a turn of `claude` took: what it read, from the cache or not,
+%% and what it wrote.
+tokens(#{} = Usage) ->
+    count(
+        lists:sum([
+            count(maps:get(Key, Usage, 0))
+         || Key <- [
+                ~"input_tokens",
+                ~"cache_creation_input_tokens",
+                ~"cache_read_input_tokens",
+                ~"output_tokens"
+            ]
+        ])
+    );
+tokens(_Usage) ->
+    0.
+
+%% A count of tokens an agent gives, or none where it is not one.
+-spec count(term()) -> non_neg_integer().
+count(Count) when is_integer(Count), Count >= 0, Count < 1 bsl 40 -> Count;
+count(_) -> 0.
 
 %% An amount of money that can be shown and added to. What a CLI says it
 %% spent is its own word, and one outside any real range is no amount.

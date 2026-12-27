@@ -1161,16 +1161,20 @@ gate_spent_test_() ->
     Plain = ~"flow 2 at its gate: plan, the reviewer accepted it, round 1",
     [
         ?_assertEqual(
-            <<Plain/binary, ", 4 turns, $0.12, 45s">>,
-            Text(#{turns => 4, cost => 0.123, seconds => 45})
+            <<Plain/binary, ", 4 turns, 950 tokens, $0.12, 45s">>,
+            Text(#{turns => 4, cost => 0.123, seconds => 45, tokens => 950})
         ),
         ?_assertEqual(
-            <<Plain/binary, ", 9 turns, $1.00, 12m">>,
-            Text(#{turns => 9, cost => 1, seconds => 754})
+            <<Plain/binary, ", 9 turns, 48k tokens, $1.00, 12m">>,
+            Text(#{turns => 9, cost => 1, seconds => 754, tokens => 48210})
         ),
         ?_assertEqual(
-            <<Plain/binary, ", 9 turns, $1.00, 2h05m">>,
-            Text(#{turns => 9, cost => 1, seconds => 7500})
+            <<Plain/binary, ", 9 turns, 3.4M tokens, $1.00, 2h05m">>,
+            Text(#{turns => 9, cost => 1, seconds => 7500, tokens => 3412000})
+        ),
+        ?_assertEqual(
+            <<Plain/binary, ", 9 turns, - tokens, $1.00, 2h05m">>,
+            Text(#{turns => 9, cost => 1, seconds => 7500, tokens => -3})
         ),
         ?_assertEqual(Plain, Text(#{turns => -1, cost => 1, seconds => 1})),
         ?_assertEqual(Plain, Text(#{turns => 1, cost => ~"1", seconds => 1}))

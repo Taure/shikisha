@@ -484,7 +484,9 @@ turn() ->
     Id.
 
 done(Reason) ->
-    reply(turn(), #{stopReason => Reason}).
+    reply(turn(), #{
+        stopReason => Reason, usage => #{inputTokens => 90, outputTokens => 10, totalTokens => 100}
+    }).
 
 reply(Id, Result) ->
     emit(#{jsonrpc => ~"2.0", id => Id, result => Result}).

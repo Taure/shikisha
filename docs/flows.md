@@ -242,9 +242,20 @@ as usual; if it is idle and did not, the step's prompt is given again; if
 the session exited or is gone, the flow fails. The next flow gets an id past
 every saved one.
 
-A flow counts the turns and cost of its own sessions and the seconds since
-it started, and shows them in `shikisha flows`, at its gate in the inbox,
-and in a `spent` event when it ends.
+A flow counts the turns, tokens and cost of its own sessions and the
+seconds since it started, and shows them in `shikisha flows`, at its gate
+in the inbox, and in a `spent` event when it ends, which also splits the
+tokens by role. A turn's tokens are all it read, from a cache or not, and
+all it wrote: for `claude` the four counts of its result's `usage`, for an
+ACP agent the `totalTokens` of the prompt's answer (input and output where
+it gives no total). Tokens are counted where the cost is not: vibe reports
+none.
+
+The prompts keep what the agents write short, since every token of a
+review is read again by the author and stays in both contexts for the
+rounds after: a review is findings only, at most ten; a revised plan
+changes only what the findings need; a report after a fix says what changed
+since the last one.
 
 ## Build
 

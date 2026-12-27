@@ -458,11 +458,12 @@ flows_test() ->
         cost => 0.5,
         seconds => 60,
         size => small,
-        models => #{author => ~"berget/glm", reviewer => <<>>}
+        models => #{author => ~"berget/glm", reviewer => <<>>},
+        tokens => 48210
     },
     ?assertEqual(
         {ok, [
-            ~"4\tat_gate\t2\taccepted\t/w\topencode:9\tvibe\t/w/.shikisha/flows/x\tbuild\tflow/x\t-\t3\t0.50\t60\tsmall\tberget/glm\t-\n"
+            ~"4\tat_gate\t2\taccepted\t/w\topencode:9\tvibe\t/w/.shikisha/flows/x\tbuild\tflow/x\t-\t3\t0.50\t60\tsmall\tberget/glm\t-\t48210\n"
         ]},
         printed_flows(shikisha_cli:reply(flows, [Flow]))
     ),

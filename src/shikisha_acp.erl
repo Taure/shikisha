@@ -304,14 +304,26 @@ result(prompt, Result, State) ->
             #{~"stopReason" := Stop} when is_binary(Stop) -> Stop;
             _ -> ~""
         end,
-    ended(Reason =:= ~"end_turn", Reason, State).
+    ended(Reason =:= ~"end_turn", Reason, tokens(Result), State).
+
+%% The tokens a turn took, as the agent counts them in the prompt's answer:
+%% its total where it gives one, otherwise what it read and wrote.
+tokens(#{~"usage" := #{~"totalTokens" := Total}}) ->
+    shikisha_proto:count(Total);
+tokens(#{~"usage" := #{} = Usage}) ->
+    shikisha_proto:count(
+        shikisha_proto:count(maps:get(~"inputTokens", Usage, 0)) +
+            shikisha_proto:count(maps:get(~"outputTokens", Usage, 0))
+    );
+tokens(_Result) ->
+    0.
 
 %% A conversation the agent no longer has, or cannot take up again after
 %% all, goes on as a new one. For any other reason it is kept: the agent may
 %% take it up the next time it is asked, once it is signed in again.
 -spec failed(call(), term(), state()) -> step().
 failed(prompt, Error, State) ->
-    ended(false, reason(Error), State);
+    ended(false, reason(Error), 0, State);
 failed({session, How}, #{~"code" := Code}, State) when
     How =/= new, (Code =:= ?NOT_FOUND orelse Code =:= ?NO_METHOD)
 ->
@@ -344,7 +356,7 @@ failed(_Opening, Error, State) ->
         State#{session := undefined, queued := [], busy := false}
     }.
 
-ended(Ok, Reason, State) ->
+ended(Ok, Reason, Tokens, State) ->
     {Said, #{queued := Queued} = Quiet} = said(State#{busy := false, asked := #{}, tools := #{}}),
     Ended =
         {result, #{
@@ -352,7 +364,8 @@ ended(Ok, Reason, State) ->
             cost => spent(State),
             turns => 1,
             queued => length(Queued),
-            reason => Reason
+            reason => Reason,
+            tokens => Tokens
         }},
     {Out, Sent} = sent(Quiet),
     {Said ++ [Ended], Out, Sent}.

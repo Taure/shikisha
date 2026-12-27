@@ -16,6 +16,7 @@
     title := binary(),
     turns := non_neg_integer(),
     cost := number(),
+    tokens := non_neg_integer(),
     owner => pos_integer(),
     conductor => pos_integer()
 }.
@@ -149,7 +150,8 @@ entry(Agent, Id, Cwd, Json) ->
                 mode => mode(Agent, maps:get(~"mode", Json, ~"")),
                 title => title(maps:get(~"title", Json, ~"")),
                 turns => count(maps:get(~"turns", Json, 0)),
-                cost => amount(maps:get(~"cost", Json, 0))
+                cost => amount(maps:get(~"cost", Json, 0)),
+                tokens => shikisha_proto:count(maps:get(~"tokens", Json, 0))
             },
             {ok, maps:merge(Entry, flows(Json))};
         false ->

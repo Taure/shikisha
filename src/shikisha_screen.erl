@@ -2,6 +2,7 @@
 
 -export([
     new/2,
+    kilo/1,
     keys/1,
     settle/2,
     select/2,
@@ -614,12 +615,21 @@ played(_Role) ->
     error.
 
 %% What the flow has taken so far, when the daemon says.
-spent(#{turns := Turns, cost := Cost, seconds := Seconds}) when
+spent(#{turns := Turns, cost := Cost, seconds := Seconds} = Info) when
     is_integer(Turns), Turns >= 0, is_number(Cost), Cost >= 0, is_integer(Seconds), Seconds >= 0
 ->
-    format(", ~b turns, $~.2f, ~ts", [Turns, float(Cost), took(Seconds)]);
+    format(", ~b turns, ~ts tokens, $~.2f, ~ts", [
+        Turns, kilo(maps:get(tokens, Info, 0)), float(Cost), took(Seconds)
+    ]);
 spent(_Info) ->
     <<>>.
+
+%% A count of tokens as a person reads it: 950, 12k, 3.4M.
+-spec kilo(term()) -> binary().
+kilo(Count) when is_integer(Count), Count >= 0, Count < 1000 -> integer_to_binary(Count);
+kilo(Count) when is_integer(Count), Count >= 0, Count < 1000000 -> format("~bk", [Count div 1000]);
+kilo(Count) when is_integer(Count), Count >= 0 -> format("~.1fM", [Count / 1000000]);
+kilo(_Count) -> ~"-".
 
 took(Seconds) when Seconds < 60 -> format("~bs", [Seconds]);
 took(Seconds) when Seconds < 3600 -> format("~bm", [Seconds div 60]);

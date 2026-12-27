@@ -35,7 +35,8 @@ call(_Arguments) ->
                         ~"seconds",
                         ~"size",
                         ~"author model",
-                        ~"reviewer model"
+                        ~"reviewer model",
+                        ~"tokens"
                     ],
                     Rows
                 )};
