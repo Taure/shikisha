@@ -23,7 +23,7 @@
 -type entry() :: #{
     id := pos_integer(),
     kind := shikisha_flow:kind(),
-    state := briefing | talking | authoring | reviewing | waiting | at_gate | shipping,
+    state := briefing | talking | authoring | reviewing | waiting | at_gate | shipping | landing,
     cwd := binary(),
     dir := binary(),
     task := binary(),
@@ -57,7 +57,7 @@
 -define(ROUNDS_MAX, 100).
 -define(TEXT_BYTES, 65536).
 -define(URL_BYTES, 2048).
--define(STATES, [briefing, talking, authoring, reviewing, waiting, at_gate, shipping]).
+-define(STATES, [briefing, talking, authoring, reviewing, waiting, at_gate, shipping, landing]).
 -define(HELD_STATES, [briefing, authoring, reviewing, shipping]).
 %% What a flow at its gate or done may give as its reason.
 -define(REASONS, [
@@ -65,6 +65,12 @@
     accepted,
     round_limit,
     ready,
+    green,
+    no_checks,
+    red,
+    conflict,
+    merge_failed,
+    unwatched,
     no_verdict,
     missing,
     too_big,
@@ -88,6 +94,8 @@
     waiting,
     at_gate,
     shipping,
+    landing,
+    merging,
     done,
     rejected,
     failed

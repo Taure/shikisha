@@ -73,6 +73,7 @@
     flow_from/1,
     flow_build/1,
     flow_task/1,
+    flow_land/1,
     flow_plan_fresh/1,
     flow_build_plan/1,
     flow_approve_build/1,
@@ -155,6 +156,7 @@ all() ->
         flow_from,
         flow_build,
         flow_task,
+        flow_land,
         flow_plan_fresh,
         flow_build_plan,
         flow_approve_build,
@@ -176,6 +178,8 @@ init_per_suite(Config) ->
     ok = application:set_env(shikisha, opencode_cmd, ["escript", Acp, "--resume"]),
     ok = application:set_env(shikisha, vibe_cmd, ["escript", Acp, "--load"]),
     ok = application:set_env(shikisha, min_free_mb, 0),
+    Gh = filename:join(config(data_dir, Config), "fake_gh"),
+    ok = application:set_env(shikisha, gh_cmd, ["escript", Gh]),
     {ok, _} = application:ensure_all_started(shikisha),
     Config.
 
@@ -192,6 +196,7 @@ end_per_testcase(_Case, _Config) ->
     ok = application:unset_env(shikisha, models),
     ok = application:unset_env(shikisha, flow_pairs),
     ok = application:unset_env(shikisha, conductor),
+    ok = application:unset_env(shikisha, flow_land_ms),
     _ = [shikisha:stop_session(Id) || #{id := Id} <- shikisha:sessions()],
     until(fun() -> shikisha:sessions() =:= [] end).
 
@@ -1246,6 +1251,74 @@ flow_task(Config) ->
     ok = shikisha:decide(Child, {reject, ~"no"}),
     ok = shikisha:stop_session(Session),
     #{reason := closed} = flow(Id, done),
+    until(fun() -> shikisha:sessions() =:= [] end).
+
+%% A shipped pull request of github.com is watched with gh, with the flow's
+%% sessions closed. A failed check goes to the gate with the checks in the
+%% flow's files; sent back, a new author fixes it and the flow watches
+%% again. Only `merge` merges, and only once the checks passed; a merge gh
+%% refuses comes back to the gate. A pull request no check reports on is
+%% taken as one without checks after a few looks.
+flow_land(Config) ->
+    Gh = bin(filename:join(config(priv_dir, Config), "gh")),
+    ok = filelib:ensure_path(Gh),
+    true = os:putenv("FAKE_GH_DIR", binary_to_list(Gh)),
+    ok = application:set_env(shikisha, flow_land_ms, 50),
+    Write = fun(Name, Text) -> ok = file:write_file(filename:join(Gh, Name), Text) end,
+    Write("view.json", ~"{\"state\":\"OPEN\",\"mergeable\":\"MERGEABLE\"}"),
+    Write("checks.json", ~"[{\"name\":\"ct\",\"bucket\":\"pending\",\"link\":\"\"}]"),
+    Origin = git_repo(Config, "land-origin"),
+    Clone = bin(filename:join(config(priv_dir, Config), "land-clone")),
+    _ = sh(["git clone -q ", Origin, " ", Clone]),
+    {ok, Flow} = shikisha:start_flow(#{kind => task, cwd => Clone, task => ~"land it"}),
+    _ = flow(Flow, at_gate),
+    ok = shikisha:decide(Flow, approve),
+    #{pr := ~"https://github.com/o/r/pull/1", sessions := Closed, dir := Dir} =
+        flow(Flow, landing),
+    ?assertEqual(#{}, Closed),
+    until(fun() -> shikisha:sessions() =:= [] end),
+    Write(
+        "checks.json",
+        ~"[{\"name\":\"ct\",\"bucket\":\"fail\",\"link\":\"https://x/1\"},{\"name\":\"fmt\",\"bucket\":\"pass\"}]"
+    ),
+    #{reason := red, files := Files} = flow(Flow, at_gate),
+    ?assert(lists:member(~"checks-1.md", Files)),
+    {ok, ~"fail\tct\thttps://x/1\npass\tfmt\t\n"} =
+        file:read_file(filename:join(Dir, "checks-1.md")),
+    {error, not_green} = shikisha:decide(Flow, merge),
+    {error, use_merge} = shikisha:decide(Flow, approve),
+    Write("checks.json", ~"[{\"name\":\"ct\",\"bucket\":\"pass\"}]"),
+    ok = shikisha:decide(Flow, {back, ~"fix ct"}),
+    until(fun() -> authoring(shikisha:flow(Flow)) end),
+    #{sessions := #{author := Fixer}} = shikisha:flow(Flow),
+    until(fun() -> said(Fixer, ~"push the branch to origin: the pull request follows it") end),
+    #{round := 2, reason := green} = flow(Flow, at_gate),
+    Write("merge_fails", ~""),
+    ok = shikisha:decide(Flow, merge),
+    #{reason := merge_failed, files := Failed} = flow(Flow, at_gate),
+    ?assert(lists:member(~"merge-2.md", Failed)),
+    ok = file:delete(filename:join(Gh, "merge_fails")),
+    ok = shikisha:decide(Flow, merge),
+    #{reason := merged} = flow(Flow, done),
+    {ok, ~"pr merge https://github.com/o/r/pull/1 --squash --delete-branch\n"} =
+        file:read_file(filename:join(Gh, "merged")),
+    ok = file:delete(filename:join(Gh, "checks.json")),
+    {ok, Quiet} = shikisha:start_flow(#{kind => task, cwd => Clone, task => ~"land it"}),
+    _ = flow(Quiet, at_gate),
+    ok = shikisha:decide(Quiet, approve),
+    #{reason := no_checks} = flow(Quiet, at_gate),
+    Write("view.json", ~"{\"state\":\"MERGED\",\"mergeable\":\"UNKNOWN\"}"),
+    ok = shikisha:decide(Quiet, {back, ~"again"}),
+    #{reason := merged} = flow(Quiet, done),
+    {ok, Command} = application:get_env(shikisha, gh_cmd),
+    ok = application:set_env(shikisha, gh_cmd, ["no-such-gh"]),
+    {ok, Blind} = shikisha:start_flow(#{kind => task, cwd => Clone, task => ~"land it"}),
+    _ = flow(Blind, at_gate),
+    ok = shikisha:decide(Blind, approve),
+    #{reason := unwatched} = flow(Blind, at_gate),
+    ok = application:set_env(shikisha, gh_cmd, Command),
+    {error, not_green} = shikisha:decide(Blind, merge),
+    ok = shikisha:decide(Blind, {reject, ~"by hand"}),
     until(fun() -> shikisha:sessions() =:= [] end).
 
 %% A plan reads the default branch as a fetch finds it, not the branch the

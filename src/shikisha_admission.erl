@@ -1,6 +1,6 @@
 -module(shikisha_admission).
 
--export([check/1, setting/2, free_mb/0, parse/1, pages/1, output/2, output/3, output/4]).
+-export([check/1, setting/2, free_mb/0, parse/1, pages/1, output/2, output/3, output/4, exited/4]).
 
 -define(VM_STAT, "/usr/bin/vm_stat").
 -define(OUTPUT_MAX, 8192).
@@ -77,7 +77,24 @@ output(Program, Args, Max) ->
 output(Program, Args, Max, Ms) ->
     run(Program, Args, Max, Ms, [stderr_to_stdout]).
 
+%% As `output/4`, with the exit status whatever it is, and run from `/`:
+%% for a program whose failure says something, and that must not take the
+%% daemon's directory for a repository of its own.
+-spec exited(file:filename(), [string()], pos_integer(), pos_integer()) ->
+    {ok, non_neg_integer(), binary()} | undefined.
+exited(Program, Args, Max, Ms) ->
+    case started(Program, Args, Max, Ms, [stderr_to_stdout, {cd, "/"}]) of
+        {Status, Printed} -> {ok, Status, Printed};
+        undefined -> undefined
+    end.
+
 run(Program, Args, Max, Ms, Extra) ->
+    case started(Program, Args, Max, Ms, Extra) of
+        {0, Printed} -> Printed;
+        _ -> undefined
+    end.
+
+started(Program, Args, Max, Ms, Extra) ->
     case filename:pathtype(Program) of
         absolute ->
             Opts = [{args, Args}, binary, exit_status, in | Extra],
@@ -98,8 +115,7 @@ printed(Port, Printed, Max, _Deadline) when byte_size(Printed) > Max ->
 printed(Port, Printed, Max, Deadline) ->
     receive
         {Port, {data, Data}} -> printed(Port, <<Printed/binary, Data/binary>>, Max, Deadline);
-        {Port, {exit_status, 0}} -> Printed;
-        {Port, {exit_status, _}} -> undefined
+        {Port, {exit_status, Status}} when is_integer(Status), Status >= 0 -> {Status, Printed}
     after left(Deadline) -> closed(Port)
     end.
 

@@ -55,6 +55,13 @@ output_test() ->
     ?assertEqual(undefined, shikisha_admission:output("/usr/bin/false", [])),
     ?assertEqual(undefined, shikisha_admission:output("/no/such/program", [])).
 
+exited_test() ->
+    ?assertEqual({ok, 0, ~"/\n"}, shikisha_admission:exited("/bin/pwd", [], 64, 2000)),
+    ?assertEqual({ok, 1, <<>>}, shikisha_admission:exited("/usr/bin/false", [], 64, 2000)),
+    ?assertEqual(undefined, shikisha_admission:exited("/bin/echo", ["abcd"], 2, 2000)),
+    ?assertEqual(undefined, shikisha_admission:exited("/no/such/program", [], 64, 2000)),
+    ?assertEqual(undefined, shikisha_admission:exited("false", [], 64, 2000)).
+
 output_max_test() ->
     ?assertEqual(~"abc\n", shikisha_admission:output("/bin/echo", ["abc"], 4)),
     ?assertEqual(undefined, shikisha_admission:output("/bin/echo", ["abcd"], 4)).

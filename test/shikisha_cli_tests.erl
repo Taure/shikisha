@@ -75,6 +75,7 @@ command_test_() ->
             {["flow", "wait", "2"], {flow_wait, 2, none}},
             {["flow", "wait", "2", "60"], {flow_wait, 2, 60}},
             {["flow", "approve", "2"], {flow_approve, 2}},
+            {["flow", "merge", "2"], {flow_merge, 2}},
             {["flow", "reject", "2"], {flow_reject, 2, <<>>}},
             {["flow", "reject", "2", "not", "now"], {flow_reject, 2, ~"not now"}},
             {["flow", "back", "2", "more", "tests"], {flow_back, 2, ~"more tests"}},
@@ -210,7 +211,8 @@ usage_test_() ->
             ["daemon", "3"],
             ["flow", "task", "--reviewer", "vibe", "/w", "go"],
             ["flow", "task", "--plan", "3"],
-            ["flow", "task", "/w"]
+            ["flow", "task", "/w"],
+            ["flow", "merge", "2", "now"]
         ]
     ].
 
@@ -249,6 +251,7 @@ request_test_() ->
             {{flow_build, #{plan => 3}}, {flow, #{plan => 3, kind => build}}},
             {{flow_task, #{cwd => ~"/w"}}, {flow, #{cwd => ~"/w", kind => task}}},
             {{flow_size, 3, small}, {decide, 3, {size, small}}},
+            {{flow_merge, 3}, {decide, 3, merge}},
             {{conduct, #{cwd => ~"/w"}}, {flow, #{cwd => ~"/w", kind => conduct}}}
         ]
     ].
