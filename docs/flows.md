@@ -236,7 +236,28 @@ operator as any other. A failed or rejected build leaves its worktree.
 
 A build of a plan flow needs that flow approved (`done`), and is given its
 last plan. The plan is read before the flow starts, so that the flow never
-calls the registry that is starting it.
+calls the registry that is starting it. Where the default branch has moved
+since the plan read it, the author is told by how many commits, and to
+check that the plan still fits.
+
+## Plans read the default branch
+
+A plan is written against the code its build will start from. In
+`preparing` a plan flow makes a worktree beside the repository,
+`<repo>-plan-<stamp>`, on no branch, at the latest default branch, found
+as a build finds it, and its author and reviewer work there; the flow's
+files are in its `.shikisha/flows/`. The base commit is in the `started`
+event and in the flow's info. A plan from a session (`h`, `--from`) has
+that session write `spec.md` in its own checkout first; the spec and the
+log so far are copied into the worktree, with a `snapshot` event. A
+directory in no repository is read as it is. The worktree stays when the
+flow ends, as a build's does.
+
+The conductor stays in the operator's checkout, since it talks about what
+the operator is working on, and its first prompt says where that checkout
+stands: its branch, how far behind and ahead of the default branch as last
+fetched, and changes not committed (`shikisha_flow_git:standing/1`, no
+fetch). What it proposes reads the latest default branch.
 
 ## The operator's inbox
 

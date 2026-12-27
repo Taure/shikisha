@@ -39,7 +39,8 @@
     from => shikisha_session:id(),
     author => term(),
     reviewer => term(),
-    size => term()
+    size => term(),
+    since => binary()
 }.
 -type info() :: #{
     id := id(),
@@ -61,6 +62,7 @@
     sessions := #{role() => shikisha_session:id()},
     from := shikisha_session:id() | none,
     branch := binary() | none,
+    base := binary() | none,
     pr := binary() | none,
     files := [binary()]
 }.
@@ -77,7 +79,7 @@
     | {ship, binary(), binary()}
     | {missing, binary()}
     | {no_verdict, binary()}
-    | {conduct, binary(), binary()}
+    | {conduct, binary(), binary(), binary() | none}
     | {unreadable, binary(), binary()}
     | {started, id(), plan | build}
     | {dropped, binary()}
@@ -438,7 +440,7 @@ prompt({ship, Branch, Pr}) ->
     ]);
 prompt({missing, File}) ->
     iolist_to_binary([~"The file was not written. Write it now.\n\n", written(File)]);
-prompt({conduct, Task, Proposal}) ->
+prompt({conduct, Task, Proposal, Standing}) ->
     iolist_to_binary([
         ~"You are the conductor in shikisha. Talk the work through with the operator: ask ",
         ~"what is unclear, read the code, weigh the options. Change no file other than the ",
@@ -452,6 +454,16 @@ prompt({conduct, Task, Proposal}) ->
         ~"Decisions, Constraints, Out of scope and Done when. Then say in a sentence that it ",
         ~"is written: the operator starts the flow from it. Lines that start with shikisha: ",
         ~"come from shikisha, not from the operator, and tell you how the flows go.\n\n",
+        case Standing of
+            none ->
+                [];
+            _ ->
+                [
+                    Standing,
+                    ~" A plan or build shikisha starts reads the latest default branch, not ",
+                    ~"this checkout: say so where what you read here is older or differs.\n\n"
+                ]
+        end,
         case string:trim(Task) of
             <<>> -> ~"Ask the operator what they want to work on.";
             _ -> [~"The operator says:\n\n", Task]
@@ -564,6 +576,7 @@ init({Id, Opts}) ->
             dir => <<>>,
             task => maps:get(task, Opts, <<>>),
             spec => spec(Opts),
+            since => since_of(Opts),
             from => From,
             round => 1,
             rounds => rounds(),
@@ -612,6 +625,15 @@ size(_Kind, _Opts) ->
 spec(#{spec := Spec}) when is_binary(Spec) -> Spec;
 spec(#{}) -> none.
 
+since_of(#{since := Since}) when is_binary(Since) -> Since;
+since_of(#{}) -> none.
+
+%% A plan is written against the latest default branch, read in a worktree
+%% of its own, as the build of it starts from. One that starts from a
+%% session has that session write the spec in its own checkout first.
+started(plan, #{from := none} = Data) ->
+    snapshot(Data),
+    {ok, preparing, Data};
 started(plan, #{id := Id, cwd := Cwd, from := From} = Data) ->
     case shikisha_flow_file:dir(Cwd, Id) of
         {ok, Dir} ->
@@ -629,7 +651,8 @@ started(conduct, #{id := Id, cwd := Cwd, task := Task} = Data) ->
             Started = Data#{dir := Dir},
             _ = event(Started, opened(Started)),
             Proposal = proposal_file(Dir),
-            case open(author, prompt({conduct, Task, Proposal}), Proposal, Started) of
+            Standing = shikisha_flow_git:standing(Cwd),
+            case open(author, prompt({conduct, Task, Proposal, Standing}), Proposal, Started) of
                 {ok, #{sessions := #{author := Session}} = Opened} ->
                     _ = shikisha:title(
                         Session, <<"conductor of flow ", (integer_to_binary(Id))/binary>>
@@ -647,6 +670,11 @@ started(build, #{id := Id, cwd := Cwd} = Data) ->
     _ = spawn_monitor(fun() -> Self ! {worktree, shikisha_flow_git:worktree(Cwd, Id)} end),
     {ok, preparing, Data}.
 
+snapshot(#{id := Id, cwd := Cwd}) ->
+    Self = self(),
+    _ = spawn_monitor(fun() -> Self ! {worktree, shikisha_flow_git:snapshot(Cwd, Id)} end),
+    ok.
+
 opened(#{agents := #{author := Author, reviewer := Reviewer}, from := From} = Data) ->
     #{models := Models, size := Size} = Data,
     Opened = #{
@@ -660,10 +688,37 @@ opened(#{agents := #{author := Author, reviewer := Reviewer}, from := From} = Da
     case Data of
         #{branch := Branch, base := Base} when is_binary(Branch) ->
             Opened#{branch => Branch, base => Base};
+        #{base := Base} when is_binary(Base) ->
+            Opened#{base => Base};
         #{} ->
             Opened
     end.
 
+%% The plan's worktree is there: the flow's files go in it, with the spec a
+%% session wrote and what the flow logged before, and the author starts. A
+%% directory in no repository is read as it is.
+prepared(#{path := Path, base := Base}, #{kind := plan, id := Id, dir := Was} = Data) ->
+    maybe
+        {ok, Dir} ?= shikisha_flow_file:dir(Path, Id),
+        _ = shikisha_flow_file:exclude(Path),
+        _ =
+            case Was of
+                <<>> -> ok;
+                Dir -> ok;
+                _ -> file:copy(events_file(Was), events_file(Dir))
+            end,
+        Ready = Data#{cwd := Path, dir := Dir, base := Base},
+        {ok, Task, Briefed} ?= specced(Ready),
+        _ =
+            case Was of
+                <<>> -> event(Briefed, opened(Briefed));
+                _ -> event(Briefed, #{event => snapshot, cwd => Path, base => Base})
+            end,
+        Plan = file(Briefed, plan),
+        to(authoring, author, prompt({author, Task, Plan}), Plan, Briefed#{task := Task})
+    else
+        {error, Reason} -> failed(Reason, Data#{cwd := Path})
+    end;
 %% The worktree is there: the flow's files go in it, and the author starts.
 prepared(#{path := Path, branch := Branch, base := Base}, #{id := Id} = Data) ->
     maybe
@@ -678,20 +733,52 @@ prepared(#{path := Path, branch := Branch, base := Base}, #{id := Id} = Data) ->
         {error, Reason} -> failed(Reason, Data#{cwd := Path})
     end.
 
+%% What the author of a plan is given: the spec a session wrote, copied
+%% into the flow's directory, or the task as it came.
+specced(#{spec := none, task := Task} = Data) ->
+    {ok, Task, Data};
+specced(#{spec := Spec, dir := Dir} = Data) ->
+    File = shikisha_flow_file:path(Dir, ~"spec.md"),
+    case file:write_file(File, Spec) of
+        ok ->
+            Task = <<"Plan the work described in the spec at ", File/binary, ".">>,
+            {ok, Task, Data#{files := [~"spec.md"], spec := none}};
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+events_file(Dir) ->
+    shikisha_flow_file:path(Dir, ~"events.jsonl").
+
 %% What the author of a build is given: the accepted plan, copied into the
-%% flow's directory, or the task as it came.
+%% flow's directory, or the task as it came. A plan read on an older
+%% default branch says how far it has moved since.
 brief(#{spec := none, task := Task} = Data) ->
     {ok, Task, Data};
 brief(#{spec := Spec, dir := Dir, files := Files} = Data) ->
     Plan = shikisha_flow_file:path(Dir, ~"plan.md"),
     case file:write_file(Plan, Spec) of
         ok ->
-            {ok, <<"Implement the plan at ", Plan/binary, ".">>, Data#{
-                files := Files ++ [~"plan.md"]
-            }};
+            Task = iolist_to_binary([~"Implement the plan at ", Plan, ~".", since(Data)]),
+            {ok, Task, Data#{files := Files ++ [~"plan.md"]}};
         {error, Reason} ->
             {error, Reason}
     end.
+
+since(#{since := Since, base := Base, cwd := Cwd}) when is_binary(Since), Since =/= Base ->
+    case shikisha_flow_git:moved(Cwd, Since, Base) of
+        {ok, Count} when Count > 0 ->
+            [
+                ~" The default branch has ",
+                integer_to_binary(Count),
+                ~" commits that the plan was not written against: check that it still fits ",
+                ~"the code before you change anything."
+            ];
+        _ ->
+            []
+    end;
+since(_Data) ->
+    [].
 
 %% Where the flow works and what it starts from: a directory and a task, or
 %% a session the operator talked the work through with, which writes the
@@ -893,6 +980,8 @@ handle(info, {shikisha, Session, gone}, State, #{sessions := Sessions} = Data) w
     end;
 handle(info, {worktree, {ok, #{} = Tree}}, preparing, Data) ->
     prepared(Tree, Data);
+handle(info, {worktree, {error, not_a_repo}}, preparing, #{kind := plan, cwd := Cwd} = Data) ->
+    prepared(#{path => Cwd, base => none}, Data);
 handle(info, {worktree, {error, Reason}}, preparing, Data) ->
     failed(Reason, Data);
 handle(info, {'DOWN', _Ref, process, _Pid, Reason}, preparing, Data) when
@@ -1015,11 +1104,11 @@ finished(talking, #{step := #{file := File, session := Session} = Step, spent :=
     end;
 finished(briefing, #{step := #{file := Spec}} = Data) ->
     case read(Spec, Data) of
-        {ok, _Bin, Read} ->
-            Task = <<"Plan the work described in the spec at ", Spec/binary, ".">>,
-            Next = Read#{task := Task},
-            Plan = file(Next, plan),
-            to(authoring, author, prompt({author, Task, Plan}), Plan, Next);
+        {ok, Bin, Read} ->
+            Next = Read#{spec := Bin, step := none},
+            snapshot(Next),
+            notify(Next),
+            {next_state, preparing, Next};
         {error, Reason} ->
             again(briefing, Reason, Spec, Data)
     end;
@@ -1525,6 +1614,7 @@ described(State, #{id := Id, round := Round, reason := Reason, cwd := Cwd, dir :
         seconds => Seconds,
         kind => Kind,
         branch => Branch,
+        base => maps:get(base, Data),
         pr => Pr,
         files => Files,
         state => State,
