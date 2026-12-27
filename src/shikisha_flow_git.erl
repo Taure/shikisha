@@ -1,6 +1,6 @@
 -module(shikisha_flow_git).
 
--export([worktree/2, snapshot/2, moved/3, standing/1, repository/2, diff/2, name/2]).
+-export([worktree/2, snapshot/2, moved/3, standing/1, repository/2, place/2, diff/2, name/2]).
 
 -define(GIT, ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"]).
 -define(OUT_MAX, 65536).
@@ -85,13 +85,10 @@ moved(Cwd, From, To) ->
 repository(Cwd, none) ->
     repository(Cwd, ~".");
 repository(Cwd, Repo) ->
-    Dir = normal(joined(Cwd, Repo)),
-    case {within(Dir, normal(Cwd)), filelib:is_dir(Dir)} of
-        {false, _} ->
-            {error, outside};
-        {true, false} ->
-            {error, not_a_directory};
-        {true, true} ->
+    case place(Cwd, Repo) of
+        {error, Reason} ->
+            {error, Reason};
+        {ok, Dir} ->
             case git() of
                 {ok, Git} ->
                     case line(run(Git, ["-C", Dir, "rev-parse", "--show-toplevel"], ?GIT_MS)) of
@@ -113,6 +110,17 @@ within(Dir, ~"/") ->
 within(Dir, Base) ->
     Prefix = <<Base/binary, "/">>,
     binary:longest_common_prefix([Dir, Prefix]) =:= byte_size(Prefix).
+
+%% The directory `Dir` names relative to `Cwd`, read lexically, where it is
+%% `Cwd` or under it and is a directory.
+-spec place(binary(), binary()) -> {ok, binary()} | {error, outside | not_a_directory}.
+place(Cwd, Path) ->
+    Dir = normal(joined(Cwd, Path)),
+    case {within(Dir, normal(Cwd)), filelib:is_dir(Dir)} of
+        {false, _} -> {error, outside};
+        {true, false} -> {error, not_a_directory};
+        {true, true} -> {ok, Dir}
+    end.
 
 %% An absolute path with `.` and `..` read, as the directories it names
 %% and not through links. A `..` at the root stays at the root.

@@ -15,7 +15,9 @@
     mode := binary(),
     title := binary(),
     turns := non_neg_integer(),
-    cost := number()
+    cost := number(),
+    owner => pos_integer(),
+    conductor => pos_integer()
 }.
 
 -export_type([entry/0]).
@@ -138,7 +140,7 @@ entry(Agent, Id, Cwd, Json) ->
     Model = maps:get(~"model", Json, ~""),
     case named(Session, pattern(Agent)) orelse Session =:= null of
         true ->
-            {ok, #{
+            Entry = #{
                 id => Id,
                 agent => Agent,
                 cwd => Cwd,
@@ -148,10 +150,23 @@ entry(Agent, Id, Cwd, Json) ->
                 title => title(maps:get(~"title", Json, ~"")),
                 turns => count(maps:get(~"turns", Json, 0)),
                 cost => amount(maps:get(~"cost", Json, 0))
-            }};
+            },
+            {ok, maps:merge(Entry, flows(Json))};
         false ->
             error
     end.
+
+%% The flow that owns a session and the one it conducts, where they are
+%% flow ids.
+flows(Json) ->
+    #{
+        Key => Flow
+     || {Key, Name} <- [{owner, ~"owner"}, {conductor, ~"conductor"}],
+        Flow <- [maps:get(Name, Json, none)],
+        is_integer(Flow),
+        Flow > 0,
+        Flow =< ?COUNT_MAX
+    }.
 
 pattern(claude) -> ?SESSION_ID;
 pattern(_Agent) -> ?OPAQUE_ID.

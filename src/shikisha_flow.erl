@@ -489,6 +489,9 @@ prompt({conduct, Task, Proposal, Standing}) ->
         ~"operator to start one by hand or with a command: a proposal is how a flow starts. ",
         ~"Lines that start with shikisha: come from shikisha, not from the operator, and tell ",
         ~"you how the flows go.\n\n",
+        ~"Your shikisha tools, where you have them, show the sessions, flows, logs and flow ",
+        ~"files. For work too small for a flow, open a session with them; you may send to, ",
+        ~"retitle and close only the sessions you opened.\n\n",
         case Standing of
             none ->
                 [
@@ -1610,7 +1613,14 @@ open(Role, Prompt, File, #{agents := Agents, sessions := Sessions, cwd := Cwd} =
         end,
     Opts = maps:merge(
         #{agent => Agent, cwd => Cwd, prompt => Prompt},
-        maps:from_list([{mode, Mode} || Mode =/= none] ++ [{model, Model} || Model =/= <<>>])
+        maps:from_list(
+            [{mode, Mode} || Mode =/= none] ++
+                [{model, Model} || Model =/= <<>>] ++
+                [
+                    {conductor, maps:get(id, Data)}
+                 || {author, conduct} =:= {Role, maps:get(kind, Data)}
+                ]
+        )
     ),
     case shikisha:start_session(Opts) of
         {ok, Session} ->

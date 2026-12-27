@@ -83,6 +83,32 @@ and the gate shows the new one. The size only picks a pair of the config; no
 model name is taken from the proposal. Closing the conductor's session ends
 the conductor (`done`, `closed`).
 
+### The conductor's tools
+
+The conductor's session is given one MCP server, `shikisha mcp FLOW`: the
+daemon's own escript on its own socket, passed in the `mcpServers` of the
+ACP call that opens the session, so the agent's global config is left as
+it is. No other session gets it, and a daemon not started from an escript
+gives none. The server is a client of the socket like a script: each tool
+is one request from the closed set of `shikisha_conn`.
+
+| Tool | Does |
+| --- | --- |
+| `sessions` | the lines of `shikisha ls` under a header; `owner` is the flow that opened a session |
+| `flows` | the lines of `shikisha flows` under a header |
+| `request` | the permission request a session waits on, as `shikisha show` |
+| `log` | the last lines of a session's log, tool output left out; 30 by default, at most 400 |
+| `flow_file` | a file of a flow by name, as the console's flow view serves it |
+| `open` | a session in a directory at or under the conductor's (read lexically), with a first prompt, an agent and a model; it is owned by the conductor's flow |
+| `send`, `title`, `close` | only on a session the conductor's flow owns |
+
+No tool answers a permission request, decides at a gate, renews a budget or
+stops the daemon: those stay the operator's. A session the conductor opens
+runs in its agent's own mode, so its requests come to the operator. The
+owner and the conductor mark are saved with the session and come back with
+it. Tool descriptions and output are kept short: they are part of every
+turn the agent takes.
+
 Built: `n` in the console, then `tab` past the agents to `conductor`;
 `shikisha conduct DIR [TEXT]`; the `{flow, #{kind => conduct}}` request.
 The conductor's session is not counted as a flow's in the inbox: its

@@ -211,6 +211,15 @@ main(["stop"]) ->
     stop(keep);
 main(["stop", "--forget"]) ->
     stop(forget);
+main(["mcp", Flow]) when is_list(Flow) ->
+    case [Digit || Digit <- Flow, is_integer(Digit), Digit >= $0, Digit =< $9] of
+        Digits when Digits =:= Flow, Digits =/= [], length(Digits) =< 9, hd(Digits) =/= $0 ->
+            ok = shikisha_mcp:serve(list_to_integer(Digits), socket()),
+            halt(0);
+        _ ->
+            ok = io:put_chars(standard_error, shikisha_cli:usage()),
+            halt(64)
+    end;
 main(["reload"]) ->
     Reply =
         case shikisha_client:connect(socket()) of

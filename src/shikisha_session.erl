@@ -21,6 +21,8 @@
     title => binary(),
     turns => non_neg_integer(),
     cost => number(),
+    owner => shikisha_flow:id(),
+    conductor => shikisha_flow:id(),
     restored => boolean()
 }.
 -type info() :: #{
@@ -43,7 +45,9 @@
     seen := boolean(),
     handoff := boolean(),
     budget := spent() | none,
-    ended := ended()
+    ended := ended(),
+    owner := shikisha_flow:id() | none,
+    conductor := shikisha_flow:id() | none
 }.
 %% How the last prompt ended: it ran, or it was dropped before it ran, as
 %% when the agent would not take the model or mode picked.
@@ -162,7 +166,9 @@ init(#{id := Id, cwd := Cwd, command := Command} = Opts) ->
             saving => false,
             seen => true,
             handoff => none,
-            ended => none
+            ended => none,
+            owner => maps:get(owner, Opts, none),
+            conductor => maps:get(conductor, Opts, none)
         })
     ),
     case maps:get(prompt, Opts, ~"") of
@@ -362,13 +368,20 @@ last(Data) ->
 %% changes what `Data` holds carries the old shape over here.
 code_change(_Vsn, State, Data, _Extra) ->
     {ok, State,
-        ended(
-            chose(
-                handing(
-                    attended(budgeted(limited(stored(State, measured(numbered(driven(Data)))))))
+        owned(
+            ended(
+                chose(
+                    handing(
+                        attended(budgeted(limited(stored(State, measured(numbered(driven(Data)))))))
+                    )
                 )
             )
         )}.
+
+%% A session from before a flow could own one, or be told it conducts, is
+%% neither.
+owned(#{owner := _} = Data) -> Data;
+owned(Data) -> Data#{owner => none, conductor => none}.
 
 %% A session from before it said how its last prompt ended says nothing.
 ended(#{ended := _} = Data) -> Data;
@@ -696,7 +709,8 @@ start(
         cwd := Cwd,
         session_id := Session,
         wanted := Wanted,
-        args := Args
+        args := Args,
+        conductor := Conductor
     } = Data
 ) ->
     #{
@@ -704,7 +718,8 @@ start(
         session_id => Session,
         model => shikisha_driver:model(Agent, asked(Data)),
         mode => Wanted,
-        args => Args
+        args => Args,
+        mcp => shikisha_mcp:servers(Conductor)
     }.
 
 %% A title is one line of text, the first of what was given.
@@ -867,7 +882,7 @@ keep(Data) ->
 
 entry(#{id := Id, cwd := Cwd, session_id := Session} = Data) ->
     #{agent := Agent, wanted := Wanted, title := Title, turns := Turns, cost := Cost} = Data,
-    #{
+    Entry = #{
         id => Id,
         agent => Agent,
         cwd => Cwd,
@@ -877,7 +892,11 @@ entry(#{id := Id, cwd := Cwd, session_id := Session} = Data) ->
         title => Title,
         turns => Turns,
         cost => Cost
-    }.
+    },
+    maps:merge(
+        Entry,
+        #{Key => Flow || Key := Flow <- maps:with([owner, conductor], Data), is_integer(Flow)}
+    ).
 
 asked(#{chosen := Chosen}) when Chosen =/= ~"" -> Chosen;
 asked(#{model := Model}) -> Model.
@@ -904,7 +923,9 @@ info(State, Data) ->
             restarts,
             held,
             seen,
-            ended
+            ended,
+            owner,
+            conductor
         ],
         Data
     ),
