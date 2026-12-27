@@ -209,8 +209,13 @@ and in a `spent` event when it ends.
 Built. A build works in a git worktree of its own, beside the repository:
 `<repo>-flow-<stamp>` on branch `flow/<stamp>`, where the stamp is the time
 and the flow id. In `preparing` a process of the flow runs `git fetch
-origin` (at most 30 seconds), takes `origin/HEAD`, or `HEAD` without a
-remote, as the base commit, and adds the worktree. Nobody waits on the flow
+origin` (at most 30 seconds) and takes the remote's default branch as the
+base commit: the branch `git ls-remote --symref origin HEAD` names, else
+`origin/HEAD`, `origin/main` or `origin/master`. A fetch that fails stops
+the flow (`fetch_failed`), so a build never starts from what an old fetch
+left. Without a remote the base is `main`, else `master`. It is never the
+branch the checkout is on, and the checkout is not touched: no pull. Then
+it adds the worktree. Nobody waits on the flow
 meanwhile. `git` is run by its full path, without a shell, its stderr read
 with its output.
 
@@ -327,7 +332,8 @@ touches:
 - `.shikisha/` goes into the exclude file of the repository's common git
   directory, which in a worktree is not the `.git` in the working directory.
   shikisha writes that file itself. The only `git` it runs is a build's:
-  fetch, rev-parse, worktree add and diff, and never push.
+  remote, fetch, ls-remote, rev-parse, worktree add and diff, and never
+  push.
 - The OTLP exporter is off unless its endpoint is set. It is the daemon's
   only outbound connection, and it sends hashes, never content.
 - Tests run flows against `fake_acp`. The live suite is not needed for a
