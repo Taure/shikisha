@@ -53,6 +53,7 @@
     acp_mode_refused/1,
     acp_model/1,
     acp_model_refused/1,
+    acp_model_late/1,
     acp_late/1,
     acp_cost/1,
     acp_told/1,
@@ -75,6 +76,7 @@
     flow_approve_build/1,
     flow_sizes/1,
     flow_conduct/1,
+    flow_dropped/1,
     flow_build_refused/1,
     closed_port/1
 ]).
@@ -130,6 +132,7 @@ all() ->
         acp_mode_refused,
         acp_model,
         acp_model_refused,
+        acp_model_late,
         acp_late,
         acp_cost,
         acp_told,
@@ -152,6 +155,7 @@ all() ->
         flow_approve_build,
         flow_sizes,
         flow_conduct,
+        flow_dropped,
         flow_build_refused,
         closed_port
     ].
@@ -872,6 +876,20 @@ acp_model_refused(_Config) ->
     ?assertEqual(~"✗ the agent did not change its model: Unknown model", lists:last(log(Id))),
     ?assertNot(said(Id, ~"echo: hi")).
 
+%% A model the agent refused is asked for again before the next prompt,
+%% which runs once the agent takes it, and never on the model it was on.
+acp_model_late(_Config) ->
+    ok = application:set_env(shikisha, models, #{vibe => [~"fake-late"]}),
+    {ok, Id} = shikisha:start_session(#{agent => vibe, model => ~"fake-late", prompt => ~"model?"}),
+    #{turns := 0, ended := dropped} = state(Id, idle),
+    ?assertEqual(
+        ~"✗ the agent did not change its model: model not found yet", lists:last(log(Id))
+    ),
+    ok = shikisha:send(Id, ~"model?"),
+    until(fun() -> said(Id, ~"fake-late") end),
+    #{turns := 1, model := ~"fake-late", ended := ran} = state(Id, idle),
+    ?assertNot(said(Id, ~"fake-default")).
+
 %% An agent that does not take the mode gets no prompt in the one it has,
 %% and what the operator picked is still what the session asks for.
 acp_mode_refused(Config) ->
@@ -1248,6 +1266,21 @@ flow_sizes(Config) ->
 
 sized(Flow, Size) ->
     shikisha:decide(Flow, {size, Size}).
+
+%% A step whose prompt was dropped before it ran is given once more, on the
+%% model picked, and the flow goes on; it does not wait for a turn that
+%% never comes.
+flow_dropped(Config) ->
+    Repo = git_repo(Config, "dropped"),
+    ok = application:set_env(shikisha, models, #{opencode => [~"fake-late"]}),
+    {ok, Id} = shikisha:start_flow(#{
+        cwd => Repo, task => ~"add x", author => ~"opencode:fake-late"
+    }),
+    #{sessions := #{author := Author}} = flow(Id, at_gate),
+    #{model := ~"fake-late", turns := 1} = info(Author),
+    ?assert(said(Author, ~"model not found yet")),
+    ok = shikisha:decide(Id, {reject, ~"done"}),
+    until(fun() -> shikisha:sessions() =:= [] end).
 
 %% A conductor talks in its own session and proposes; a proposal it cannot
 %% read is sent back to it. The operator starts what the gate showed and

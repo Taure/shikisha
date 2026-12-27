@@ -133,8 +133,14 @@ handle(#{
 }) ->
     case lists:member(Model, models()) of
         true ->
-            put(model, Model),
-            reply(Id, #{configOptions => options(Model)});
+            case {Model, get(late)} of
+                {~"fake-late", undefined} ->
+                    put(late, refused),
+                    refuse(Id, -32602, ~"model not found yet");
+                _ ->
+                    put(model, Model),
+                    reply(Id, #{configOptions => options(Model)})
+            end;
         false ->
             refuse(Id, -32602, ~"Unknown model")
     end;
@@ -392,8 +398,10 @@ options() ->
     ].
 
 %% The models a session can switch to, as a session config option.
+%% `fake-late` is refused the first time it is asked for, as an agent does
+%% before it has loaded its list of models.
 models() ->
-    [~"fake-default", ~"fake-small", ~"fake-large"].
+    [~"fake-default", ~"fake-small", ~"fake-large", ~"fake-late"].
 
 options(Model) ->
     [

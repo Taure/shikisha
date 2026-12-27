@@ -15,7 +15,8 @@ code_change_test() ->
         mark => {0, 0},
         seen => true,
         chosen => ~"",
-        handoff => none
+        handoff => none,
+        ended => none
     },
     ?assertEqual(
         {ok, working,

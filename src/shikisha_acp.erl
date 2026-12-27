@@ -53,7 +53,8 @@
     held := integer(),
     message := term(),
     cost := number(),
-    base := number()
+    base := number(),
+    unmodelled := boolean()
 }.
 -type step() :: {[shikisha_proto:event()], iodata(), state()}.
 
@@ -105,7 +106,8 @@ open(Start) ->
         held => 0,
         message => undefined,
         cost => 0,
-        base => 0
+        base => 0,
+        unmodelled => false
     }).
 
 %% Whatever is logged, other than a call or what it gave back, comes
@@ -198,10 +200,11 @@ mode(Mode, #{session := Session, start := Start} = State) ->
 
 %% A state from before `last` was kept has no call logged last.
 -spec code_change(state() | map()) -> state().
-code_change(#{last := _} = State) ->
-    State;
 code_change(#{} = State) ->
-    State#{last => none}.
+    lasted(State#{unmodelled => maps:get(unmodelled, State, false)}).
+
+lasted(#{last := _} = State) -> State;
+lasted(#{} = State) -> State#{last => none}.
 
 initialize(State) ->
     call(
@@ -221,13 +224,22 @@ call(Kind, Method, Params, #{next := Id, calls := Calls} = State) ->
 
 %% A prompt waits for the mode and the model that were asked for: it is not
 %% to run in a mode that asks less, nor on a model the operator did not pick.
+%% A model the agent refused is asked for again before the next prompt.
 sent(#{session := Session, busy := false, queued := [Text | Rest], calls := Calls} = State) when
     is_binary(Session)
 ->
     case [Call || {Kind, _} = Call <- maps:values(Calls), Kind =:= mode orelse Kind =:= model] of
         [] ->
-            Params = #{sessionId => Session, prompt => [#{type => text, text => Text}]},
-            call(prompt, ~"session/prompt", Params, State#{queued := Rest, busy := true});
+            case State of
+                #{unmodelled := true, start := #{model := Model}} when
+                    is_binary(Model), Model =/= ~""
+                ->
+                    Params = #{sessionId => Session, configId => ~"model", value => Model},
+                    call({model, Model}, ~"session/set_config_option", Params, State);
+                #{} ->
+                    Params = #{sessionId => Session, prompt => [#{type => text, text => Text}]},
+                    call(prompt, ~"session/prompt", Params, State#{queued := Rest, busy := true})
+            end;
         [_ | _] ->
             {[], State}
     end;
@@ -284,7 +296,7 @@ result({mode, Mode}, _Result, State) ->
     {Out, Sent} = sent(State),
     {[{mode, Mode}], Out, Sent};
 result({model, Model}, _Result, State) ->
-    {Out, Sent} = sent(State),
+    {Out, Sent} = sent(State#{unmodelled := false}),
     {[{model, Model}], Out, Sent};
 result(prompt, Result, State) ->
     Reason =
@@ -322,9 +334,9 @@ failed({mode, _Mode}, Error, State) ->
 %% A model the agent would not switch to leaves the prompts that waited
 %% unsent, as a mode does: they would run on a model nobody picked.
 failed({model, _Model}, Error, #{busy := false, queued := [_ | _]} = State) ->
-    {[stopped(unmodelled(Error), State)], [], State#{queued := []}};
+    {[stopped(unmodelled(Error), State)], [], State#{queued := [], unmodelled := true}};
 failed({model, _Model}, Error, State) ->
-    {[{noise, unmodelled(Error)}], [], State#{queued := []}};
+    {[{noise, unmodelled(Error)}], [], State#{queued := [], unmodelled := true}};
 failed(_Opening, Error, State) ->
     {
         [stopped(reason(Error), State)],

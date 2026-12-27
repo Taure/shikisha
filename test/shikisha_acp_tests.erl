@@ -195,7 +195,8 @@ model_shown_test() ->
     {[{init, ~"s1", ~"fake", ~""}], [], _} = Opens(#{configOptions => options(Long)}).
 
 %% A model the agent will not switch to leaves the prompts that waited
-%% unsent: they would run on a model nobody picked.
+%% unsent: they would run on a model nobody picked. The next prompt asks
+%% for it again first, and runs only once the agent takes it.
 model_refused_test() ->
     {_, Opened} = shikisha_acp:open((start())#{model := ~"small"}),
     {[], Waiting} = shikisha_acp:user(~"go", Opened),
@@ -207,8 +208,27 @@ model_refused_test() ->
         failure(3, ~"Unknown model"), Asked
     ),
     ?assertEqual(~"the agent did not change its model: Unknown model", Reason),
-    {Later, _} = shikisha_acp:user(~"next", Dropped),
-    ?assertMatch([#{~"params" := #{~"prompt" := [#{~"text" := ~"next"}]}}], sent(Later)).
+    {Later, Again} = shikisha_acp:user(~"next", Dropped),
+    ?assertMatch(
+        [
+            #{
+                ~"id" := 4,
+                ~"method" := ~"session/set_config_option",
+                ~"params" := #{~"value" := ~"small"}
+            }
+        ],
+        sent(Later)
+    ),
+    {[{result, #{ok := false}}], [], Still} = feed(failure(4, ~"Unknown model"), Again),
+    {Third, Asking} = shikisha_acp:user(~"third", Still),
+    ?assertMatch([#{~"id" := 5, ~"method" := ~"session/set_config_option"}], sent(Third)),
+    {[{model, ~"small"}], Prompt, Taken} = feed(
+        reply(5, #{configOptions => options(~"small")}), Asking
+    ),
+    ?assertMatch([#{~"params" := #{~"prompt" := [#{~"text" := ~"third"}]}}], sent(Prompt)),
+    {[{result, #{ok := true}}], [], Done} = feed(reply(6, #{stopReason => ~"end_turn"}), Taken),
+    {Fourth, _} = shikisha_acp:user(~"fourth", Done),
+    ?assertMatch([#{~"params" := #{~"prompt" := [#{~"text" := ~"fourth"}]}}], sent(Fourth)).
 
 %% An answer comes in chunks and reaches the log as one message, before what
 %% follows it.
@@ -445,7 +465,11 @@ overlap_test() ->
     ),
     %% A state from before calls were named had none logged last.
     ?assertEqual(One, shikisha_acp:code_change(One)),
-    ?assertMatch(#{last := none}, shikisha_acp:code_change(maps:remove(last, One))).
+    ?assertMatch(#{last := none}, shikisha_acp:code_change(maps:remove(last, One))),
+    ?assertMatch(
+        #{unmodelled := false, last := none},
+        shikisha_acp:code_change(maps:without([last, unmodelled], One))
+    ).
 
 %% A full table of calls makes room only for a new one: an update to a call
 %% already known keeps what was known of it.

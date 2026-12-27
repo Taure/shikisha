@@ -958,6 +958,8 @@ checked(State, #{step := #{session := Session, turns := Turns}} = Data) ->
     case shikisha:info(Session) of
         #{state := idle, turns := Now} = Info when Now > Turns ->
             finished(State, spend(Session, Info, Data));
+        #{state := idle, ended := dropped} when State =/= talking ->
+            dropped(Data);
         #{state := exited} ->
             failed(session_exited, Data);
         #{} ->
@@ -965,6 +967,17 @@ checked(State, #{step := #{session := Session, turns := Turns}} = Data) ->
         {error, _} ->
             lost(Data)
     end.
+
+%% A step whose prompt the session dropped before it ran, as when the agent
+%% would not take the model picked, is given once more: the session asks
+%% for the model again first. Dropped again, the flow fails.
+dropped(#{step := #{nudged := false, prompt := Prompt}} = Data) ->
+    case give(Prompt, Data) of
+        {ok, #{step := Step} = Given} -> {keep_state, Given#{step := Step#{nudged := true}}};
+        {error, Why} -> failed(Why, Data)
+    end;
+dropped(Data) ->
+    failed(step_dropped, Data).
 
 %% A step's session that is no longer there fails the flow, but a
 %% conductor's ends it: the operator closed it.
