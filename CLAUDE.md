@@ -89,6 +89,10 @@ console is a client that attaches over a unix socket and can detach.
 - `shikisha_config`: the config file, read when the daemon starts and on
   reload: the models each agent may be given, the agent and model of each
   flow role for a plan and for a build of each size, and model families.
+- `shikisha_mcp`: `shikisha mcp FLOW`, the MCP server (madoguchi, stdio) a
+  conductor's agent starts, and `servers/1`, the entry the session gives
+  its driver. One module per tool, `shikisha_mcp_*`, each a request over the
+  socket.
 - `shikisha_cli`: pure. The commands for scripts: turns the arguments into a
   command, the command into one request, and the reply into what is printed.
 - `shikisha`: public API and the escript entry point: `shikisha` attaches and
@@ -97,7 +101,8 @@ console is a client that attaches over a unix socket and can detach.
 
 ## Rules
 
-- No runtime dependencies. The console ships as one escript.
+- One runtime dependency, madoguchi, for `shikisha mcp` alone; nothing else
+  may call it. The console ships as one escript.
 - Never commit captured output of the real CLI. It carries session ids, local
   paths and account rate-limit data. Tests use
   `test/shikisha_SUITE_data/fake_claude`, and `fake_acp` beside it for an
@@ -233,6 +238,15 @@ console is a client that attaches over a unix socket and can detach.
   is started through `shikisha_flows`, a build from a spec only by
   `start_spec/1`, which no peer reaches. Keep `proposal_test_`,
   `conductor_test` and `flow_conduct` passing.
+- Only a conductor's session is given the MCP server, through the
+  `conductor` mark a flow sets and no peer can (`shikisha_conn` passes
+  `owner`, never `conductor`). Its tools are requests of the closed set and
+  never answer a permission request, decide at a gate, renew or stop: keep
+  `tools_test` of `shikisha_mcp_tests` listing them. `send`, `title` and
+  `close` act only on a session whose `owner` is the conductor's flow, and
+  `open` only at or under its directory (`shikisha_flow_git:place/2`).
+  Nothing but MCP reaches stdout in `shikisha mcp`. Keep `conductor_tools`
+  passing.
 - A request of an agent that is not a permission request is answered with
   an error: the driver declares no client capabilities, so it reads no file
   and runs no terminal for an agent. Keep `other_requests_test` passing.

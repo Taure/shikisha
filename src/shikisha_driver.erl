@@ -24,13 +24,21 @@
     session_id := binary() | undefined,
     model := binary(),
     mode := binary() | undefined,
-    args := [string()]
+    args := [string()],
+    mcp => [mcp()]
+}.
+%% An MCP server the agent is to start for this session, over stdio.
+-type mcp() :: #{
+    name := binary(),
+    command := binary(),
+    args := [binary()],
+    env := [{binary(), binary()}]
 }.
 
 %% The events to act on in their order, the lines to write, the state.
 -type step() :: {[shikisha_proto:event()], iodata(), state()}.
 
--export_type([agent/0, state/0, start/0, step/0]).
+-export_type([agent/0, state/0, start/0, mcp/0, step/0]).
 
 %% The modes an operator may pick for a session of that agent, the one a new
 %% session starts in first. A mode that answers permission requests by

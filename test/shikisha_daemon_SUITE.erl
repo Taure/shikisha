@@ -57,7 +57,8 @@
     reload_slow/1,
     reload_carries/1,
     detach/1,
-    wait_limit/1
+    wait_limit/1,
+    conductor_tools/1
 ]).
 
 all() ->
@@ -114,7 +115,8 @@ all() ->
         reload_slow,
         reload_carries,
         detach,
-        wait_limit
+        wait_limit,
+        conductor_tools
     ].
 
 init_per_suite(Config) ->
@@ -142,6 +144,9 @@ end_per_testcase(_Case, Config) ->
     _ = application:stop(shikisha),
     ok = application:unset_env(shikisha, max_sessions),
     ok = application:unset_env(shikisha, socket),
+    ok = application:unset_env(shikisha, escript),
+    ok = application:unset_env(shikisha, conductor),
+    ok = application:unset_env(shikisha, mcp),
     file:del_dir_r(config(dir, Config)).
 
 attach(Config) ->
@@ -1052,7 +1057,7 @@ commands(Config) ->
             Arg,
             ~"\tawaiting_permission\tdefault\t0\t0.00\t",
             dir(Config),
-            ~"\treq-1\tBash echo hi…\tlong\tclaude\tfake\n"
+            ~"\treq-1\tBash echo hi…\tlong\tclaude\tfake\t-\n"
         ]),
         iolist_to_binary(Asking)
     ),
@@ -1078,7 +1083,7 @@ commands(Config) ->
     {ok, Idle} = command(Client, ["ls"]),
     ?assertEqual(
         iolist_to_binary([
-            Arg, ~"\tidle\tdefault\t2\t0.01\t", dir(Config), ~"\t-\t-\tlong\tclaude\tfake\n"
+            Arg, ~"\tidle\tdefault\t2\t0.01\t", dir(Config), ~"\t-\t-\tlong\tclaude\tfake\t-\n"
         ]),
         iolist_to_binary(Idle)
     ),
@@ -1109,7 +1114,8 @@ shell(Config) ->
             ~"Bash touch x",
             ~"perm",
             ~"claude",
-            ~"fake\n"
+            ~"fake",
+            ~"-\n"
         ],
         fields(Listed)
     ),
@@ -1225,7 +1231,8 @@ shell_locale(Config) ->
     #{title := ~"日本語 ok"} = state(Client, Id, idle),
     {0, Listed, <<>>} = shell(Socket, Config, ["ls"], Env),
     ?assertMatch(
-        [_, ~"idle", _, _, _, _, ~"-", ~"-", ~"日本語 ok", ~"claude", ~"fake\n"], fields(Listed)
+        [_, ~"idle", _, _, _, _, ~"-", ~"-", ~"日本語 ok", ~"claude", ~"fake", ~"-\n"],
+        fields(Listed)
     ).
 
 %% A daemon from another build, and one that never answers.
@@ -1595,6 +1602,17 @@ original(Module) ->
 call(Client, Request) ->
     shikisha_client:call(Client, Request).
 
+first(Row) ->
+    [Id | _] = binary:split(Row, ~"\t"),
+    binary_to_integer(Id).
+
+logged(Client, Id, Text) ->
+    Lines = [
+        iolist_to_binary([T || {_, T} <- Line, is_binary(T)])
+     || Line <- call(Client, {log, Id}), is_list(Line)
+    ],
+    [Line || Line <- Lines, binary:match(Line, Text) =/= nomatch] =/= [].
+
 saved(Config) ->
     {ok, Entries} = shikisha_store:load(shikisha_store:beside(path(Config))),
     Entries.
@@ -1703,3 +1721,61 @@ again(_Check, 0) ->
 again(Check, Tries) ->
     timer:sleep(20),
     until(Check, Tries - 1).
+
+%% A conductor's agent is given shikisha's MCP server on the daemon's socket.
+%% Its tools read every session and flow, and act only on the sessions the
+%% conductor opened, under its own directory. Both marks are saved.
+conductor_tools(Config) ->
+    Repo = repo(Config),
+    ok = application:set_env(shikisha, escript, "/opt/shikisha"),
+    ok = application:set_env(shikisha, conductor, #{agent => vibe, model => <<>>}),
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    {ok, Flow} = shikisha:start_flow(#{kind => conduct, cwd => Repo, task => ~"hi"}),
+    #{sessions := #{author := Conductor}} = flow(Flow, talking),
+    Told = <<"mcp: shikisha /opt/shikisha mcp ", (integer_to_binary(Flow))/binary>>,
+    until(fun() -> logged(Client, Conductor, Told) end),
+    #{conductor := Flow, owner := none} = shikisha:info(Conductor),
+    ok = application:set_env(shikisha, mcp, #{flow => Flow, socket => path(Config)}),
+    {ok, <<"opened session ", Number/binary>>} = shikisha_mcp_open:call(#{
+        ~"directory" => ~".", ~"prompt" => ~"hi", ~"agent" => ~"opencode", ~"title" => ~"helper"
+    }),
+    Helper = binary_to_integer(Number),
+    #{owner := Flow, conductor := none, title := ~"helper", agent := opencode, cwd := Repo} =
+        state(Client, Helper, idle),
+    {ok, Listed} = shikisha_mcp_sessions:call(#{}),
+    [Header | Rows] = binary:split(Listed, ~"\n", [global, trim]),
+    ?assertMatch(<<"id\tstate\t", _/binary>>, Header),
+    Owned = <<"\t", (integer_to_binary(Flow))/binary>>,
+    ?assertEqual(
+        [Helper],
+        [
+            first(Row)
+         || Row <- Rows, binary:longest_common_suffix([Row, Owned]) =:= byte_size(Owned)
+        ]
+    ),
+    {ok, ~"sent"} = shikisha_mcp_send:call(#{~"session" => Helper, ~"text" => ~"again"}),
+    until(fun() -> maps:get(turns, info(Client, Helper)) =:= 2 end),
+    {error, Refused} = shikisha_mcp_send:call(#{~"session" => Conductor, ~"text" => ~"x"}),
+    ?assertEqual(shikisha_screen:reason(not_owned), Refused),
+    {error, Refused} = shikisha_mcp_close:call(#{~"session" => Conductor}),
+    {error, Refused} = shikisha_mcp_title:call(#{~"session" => Conductor, ~"title" => ~"x"}),
+    ?assertEqual(
+        {error, shikisha_screen:reason(outside)},
+        shikisha_mcp_open:call(#{~"directory" => ~"..", ~"prompt" => ~"hi"})
+    ),
+    {error, _} = shikisha_mcp_send:call(#{~"session" => ~"1", ~"text" => ~"x"}),
+    {ok, Log} = shikisha_mcp_log:call(#{~"session" => Helper, ~"lines" => 2}),
+    ?assertEqual([~"echo: again", <<"✓ done"/utf8>>], binary:split(Log, ~"\n", [global, trim])),
+    {ok, Flows} = shikisha_mcp_flows:call(#{}),
+    ?assertMatch([<<"id\tstate", _/binary>>, _], binary:split(Flows, ~"\n", [global, trim])),
+    {error, _} = shikisha_mcp_request:call(#{~"session" => Helper}),
+    {error, _} = shikisha_mcp_file:call(#{~"flow" => Flow, ~"name" => ~"../x"}),
+    until(fun() ->
+        lists:sort([
+            {Id, maps:get(owner, E, none), maps:get(conductor, E, none)}
+         || #{id := Id} = E <- saved(Config)
+        ]) =:=
+            [{Conductor, none, Flow}, {Helper, Flow, none}]
+    end),
+    {ok, ~"closed"} = shikisha_mcp_close:call(#{~"session" => Helper}),
+    until(fun() -> [Id || #{id := Id} <- call(Client, sessions)] =:= [Conductor] end).

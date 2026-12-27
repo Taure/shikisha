@@ -243,3 +243,15 @@ decode(Entries) ->
 
 nulled(#{session_id := undefined} = Entry) -> Entry#{session_id := null};
 nulled(Entry) -> Entry.
+
+%% The flow that owns a session and the one it conducts are kept where they
+%% are flow ids, and left out otherwise.
+flows_test() ->
+    Marked = (entry())#{owner => 4, conductor => 9},
+    ?assertEqual(
+        [Marked], shikisha_store:decode(iolist_to_binary(shikisha_store:encode([Marked])))
+    ),
+    [
+        ?assertEqual([entry()], decode([(entry())#{owner => Bad, conductor => Bad}]))
+     || Bad <- [0, -1, 1 bsl 40, ~"4", 4.0, null]
+    ].

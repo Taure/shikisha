@@ -56,8 +56,11 @@ handle(#{
         authMethods => []
     });
 handle(#{
-    ~"method" := ~"session/new", ~"id" := Id, ~"params" := #{~"cwd" := Cwd, ~"mcpServers" := []}
-}) when is_binary(Cwd) ->
+    ~"method" := ~"session/new",
+    ~"id" := Id,
+    ~"params" := #{~"cwd" := Cwd, ~"mcpServers" := Servers}
+}) when is_binary(Cwd), is_list(Servers) ->
+    put(mcp, Servers),
     case can("--locked") of
         true ->
             refuse(Id, -32000, ~"Authentication required");
@@ -111,6 +114,11 @@ handle(#{
     undefined = get(turn),
     put(turn, Id),
     put(session, Session),
+    _ = [
+        say(iolist_to_binary([~"mcp: ", Name, $\s, Command, [[$\s, Arg] || Arg <- Args], $\n]))
+     || #{~"name" := Name, ~"command" := Command, ~"args" := Args} <- get_or(mcp, [])
+    ],
+    erase(mcp),
     prompt(Text);
 handle(#{
     ~"method" := ~"session/set_mode",

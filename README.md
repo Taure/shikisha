@@ -59,6 +59,7 @@ _build/default/bin/shikisha
 | `shikisha allow ID REQUEST` | allow that permission request |
 | `shikisha deny ID REQUEST [REASON]` | deny it, and tell the session why |
 | `shikisha conduct DIR [TEXT]` | open a conductor in `DIR`, `TEXT` its first words: it talks the work through and proposes flows; prints its flow's id |
+| `shikisha mcp FLOW` | the MCP server a conductor's agent starts for its tools (see `docs/flows.md`); not for use by hand |
 | `shikisha flow plan [--author AGENT] [--reviewer AGENT] DIR TEXT` | start a plan flow in `DIR`; prints its id |
 | `shikisha flow plan [--author AGENT] [--reviewer AGENT] --from ID` | have session `ID` write a spec of what you talked about, then plan from it |
 | `shikisha flow build [--author AGENT] [--reviewer AGENT] DIR TEXT` | start a build flow in a worktree beside `DIR`'s repository |

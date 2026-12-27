@@ -391,7 +391,7 @@ replied(_Command, {error, Reason}) ->
     {error, shikisha_screen:safe(shikisha_screen:reason(Reason))}.
 
 %% id, state, mode, turns, cost, directory, the request it waits on, what
-%% that asks, title, agent, model. Tabs between them and none inside: `safe/1` turns
+%% that asks, title, agent, model, the flow that owns it. Tabs between them and none inside: `safe/1` turns
 %% a tab into a space.
 listed(#{id := Id, state := State, turns := Turns, cost := Cost} = Info) when
     is_integer(Id), is_atom(State), is_integer(Turns), is_number(Cost), Cost >= 0, Cost < ?COST_MAX
@@ -408,7 +408,8 @@ listed(#{id := Id, state := State, turns := Turns, cost := Cost} = Info) when
         field(Asks),
         field(maps:get(title, Info, <<>>)),
         agent(maps:get(agent, Info, claude)),
-        field(maps:get(model, Info, <<>>))
+        field(maps:get(model, Info, <<>>)),
+        count(maps:get(owner, Info, none))
     ],
     [tabbed(Fields), $\n].
 

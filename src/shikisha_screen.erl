@@ -2426,6 +2426,12 @@ reason(invalid_text) ->
     ~"that text is not valid UTF-8";
 reason(invalid_agent) ->
     ~"that is not an agent";
+reason(invalid_flow) ->
+    ~"that is not a flow id";
+reason(no_daemon) ->
+    ~"no daemon is running";
+reason(not_owned) ->
+    ~"that session was not opened by this conductor";
 reason(same_family) ->
     ~"author and reviewer are of the same model family";
 reason(not_at_gate) ->

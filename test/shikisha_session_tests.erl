@@ -16,7 +16,9 @@ code_change_test() ->
         seen => true,
         chosen => ~"",
         handoff => none,
-        ended => none
+        ended => none,
+        owner => none,
+        conductor => none
     },
     ?assertEqual(
         {ok, working,

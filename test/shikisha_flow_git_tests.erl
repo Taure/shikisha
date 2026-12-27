@@ -95,6 +95,23 @@ snapshot_test_() ->
 %% directory, as a path relative to it or an absolute one, read with `.`
 %% and `..`. Nothing above that directory is named, nor a directory that is
 %% not in a repository.
+%% A directory named relative to another is at or under it, read lexically.
+place_test() ->
+    Space = bin(tmp()),
+    Sub = filename:join(Space, "sub"),
+    ok = file:make_dir(Sub),
+    try
+        ?assertEqual({ok, Space}, shikisha_flow_git:place(Space, ~".")),
+        ?assertEqual({ok, bin(Sub)}, shikisha_flow_git:place(Space, ~"sub/")),
+        ?assertEqual({ok, bin(Sub)}, shikisha_flow_git:place(Space, ~"x/../sub")),
+        ?assertEqual({error, outside}, shikisha_flow_git:place(Space, ~"..")),
+        ?assertEqual({error, outside}, shikisha_flow_git:place(Space, ~"sub/../../x")),
+        ?assertEqual({error, outside}, shikisha_flow_git:place(Space, ~"/etc")),
+        ?assertEqual({error, not_a_directory}, shikisha_flow_git:place(Space, ~"none"))
+    after
+        file:del_dir_r(Space)
+    end.
+
 repository_test_() ->
     {setup, fun repo/0, fun rm/1, fun(Repo) ->
         Space = bin(filename:dirname(Repo)),

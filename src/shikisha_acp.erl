@@ -455,8 +455,16 @@ new(#{start := Start} = State) ->
         start := Start#{session_id := undefined}
     }).
 
-located(#{start := #{cwd := Cwd}}) ->
-    #{cwd => Cwd, mcpServers => []}.
+located(#{start := #{cwd := Cwd} = Start}) ->
+    #{cwd => Cwd, mcpServers => [served(Server) || Server <- maps:get(mcp, Start, [])]}.
+
+served(#{name := Name, command := Command, args := Args, env := Env}) ->
+    #{
+        name => Name,
+        command => Command,
+        args => Args,
+        env => [#{name => Key, value => Value} || {Key, Value} <- Env]
+    }.
 
 able(#{~"agentCapabilities" := #{} = Can}) ->
     Resume = [resume || #{~"sessionCapabilities" := #{~"resume" := #{}}} <- [Can]],

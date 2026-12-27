@@ -1075,3 +1075,31 @@ fed([Update | Updates], {_, _, State}) ->
     fed(Updates, feed(update(Update), State));
 fed([], Step) ->
     Step.
+
+%% The MCP servers of a conductor go with the call that opens its session.
+mcp_test() ->
+    Server = #{
+        name => ~"shikisha",
+        command => ~"/opt/shikisha",
+        args => [~"mcp", ~"4"],
+        env => [{~"SHIKISHA_SOCKET", ~"/run/sock"}]
+    },
+    {[], Out, _} = initialized((start())#{mcp => [Server]}, #{}),
+    ?assertMatch(
+        [
+            #{
+                ~"method" := ~"session/new",
+                ~"params" := #{
+                    ~"mcpServers" := [
+                        #{
+                            ~"name" := ~"shikisha",
+                            ~"command" := ~"/opt/shikisha",
+                            ~"args" := [~"mcp", ~"4"],
+                            ~"env" := [#{~"name" := ~"SHIKISHA_SOCKET", ~"value" := ~"/run/sock"}]
+                        }
+                    ]
+                }
+            }
+        ],
+        sent(Out)
+    ).

@@ -12,7 +12,9 @@
     prompt => binary(),
     model => binary(),
     mode => binary(),
-    args => [string()]
+    args => [string()],
+    owner => shikisha_flow:id(),
+    conductor => shikisha_flow:id()
 }.
 -type refusal() ::
     shikisha_admission:refusal()
@@ -170,7 +172,7 @@ next(Highest) when is_integer(Highest) ->
     Highest + 1.
 
 handle_call({start, Opts}, _From, #{next := Id, sessions := Sessions} = State) when is_map(Opts) ->
-    Asked = maps:with([agent, cwd, prompt, model, mode, args], Opts),
+    Asked = maps:with([agent, cwd, prompt, model, mode, args, owner, conductor], Opts),
     case admit(Asked#{id => Id}, maps:values(Sessions)) of
         {ok, Pid} ->
             _ = monitor(process, Pid),
@@ -330,6 +332,7 @@ admit(Opts, Pids) ->
     maybe
         {ok, Agent} ?= agent(Opts),
         ok ?= texts(Opts),
+        ok ?= flows(Opts),
         ok ?= mode(Agent, Opts),
         ok ?= model(Agent, Opts),
         {ok, Cwd} ?= directory(Opts),
@@ -353,6 +356,14 @@ texts(Opts) ->
         true -> ok;
         false -> {error, invalid_text}
     end.
+
+flows(Opts) ->
+    case [Flow || Flow <- maps:values(maps:with([owner, conductor], Opts)), not counted(Flow)] of
+        [] -> ok;
+        [_ | _] -> {error, invalid_flow}
+    end.
+
+counted(Flow) -> is_integer(Flow) andalso Flow > 0.
 
 %% A model the agent may not be given is refused, not dropped: the operator
 %% asked for that one.
