@@ -42,8 +42,12 @@
     held := boolean(),
     seen := boolean(),
     handoff := boolean(),
-    budget := spent() | none
+    budget := spent() | none,
+    ended := ended()
 }.
+%% How the last prompt ended: it ran, or it was dropped before it ran, as
+%% when the agent would not take the model or mode picked.
+-type ended() :: none | ran | dropped.
 %% How much of each budget that is set was spent since it was renewed.
 -type spent() :: #{
     turns := {integer(), pos_integer()} | none, usd := {number(), pos_integer()} | none
@@ -157,7 +161,8 @@ init(#{id := Id, cwd := Cwd, command := Command} = Opts) ->
             stored => none,
             saving => false,
             seen => true,
-            handoff => none
+            handoff => none,
+            ended => none
         })
     ),
     case maps:get(prompt, Opts, ~"") of
@@ -357,9 +362,17 @@ last(Data) ->
 %% changes what `Data` holds carries the old shape over here.
 code_change(_Vsn, State, Data, _Extra) ->
     {ok, State,
-        chose(
-            handing(attended(budgeted(limited(stored(State, measured(numbered(driven(Data))))))))
+        ended(
+            chose(
+                handing(
+                    attended(budgeted(limited(stored(State, measured(numbered(driven(Data)))))))
+                )
+            )
         )}.
+
+%% A session from before it said how its last prompt ended says nothing.
+ended(#{ended := _} = Data) -> Data;
+ended(Data) -> Data#{ended => none}.
 
 %% A session from before a model was kept apart from the one shown asks for
 %% the one shown, as it did.
@@ -489,7 +502,18 @@ event({result, Result}, _State, #{turns := Turns, spent := Spent} = Data) ->
             0 -> idle;
             _ -> working
         end,
-    Done = Data#{turns := Turns + Ran, cost := total(Spent, Cost), restarts := 0, pending := []},
+    Ended =
+        case {Ok, Ran} of
+            {false, 0} -> dropped;
+            _ -> ran
+        end,
+    Done = Data#{
+        turns := Turns + Ran,
+        cost := total(Spent, Cost),
+        restarts := 0,
+        pending := [],
+        ended := Ended
+    },
     turned({Ok, Next}, keep(held(note([Line], Done))));
 event({usage, Used}, _State, Data) ->
     {keep_state, Data#{usage := Used}};
@@ -879,7 +903,8 @@ info(State, Data) ->
             usage,
             restarts,
             held,
-            seen
+            seen,
+            ended
         ],
         Data
     ),

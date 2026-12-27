@@ -197,10 +197,14 @@ console is a client that attaches over a unix socket and can detach.
   another with `invalid_model`, and the store and the session drop one
   that is no longer listed. The model is set with
   `session/set_config_option` once the session is open, and a prompt waits
-  for the answer; a refusal drops the prompts that waited. The model shown
+  for the answer; a refusal drops the prompts that waited, and the next
+  prompt asks for the model again first: none runs on a model nobody
+  picked. A flow gives a step whose prompt was dropped (`ended` of the
+  session's info) once more, then fails with `step_dropped`. The model shown
   is the one the agent reports, and the one asked for after a restart is
   the one picked (`chosen`). Keep `model_test`, `model_refused_test`,
-  `models_test`, `acp_model` and `acp_model_refused` passing.
+  `models_test`, `acp_model`, `acp_model_refused`, `acp_model_late` and
+  `flow_dropped` passing.
 - The config file (`shikisha_config`, `~/.config/shikisha/config.json`) is
   read with OTP `json`, never `file:consult/1`: a regular file of at most
   64 KB, agents matched through `shikisha_driver:agent/1`, models through
