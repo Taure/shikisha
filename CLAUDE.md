@@ -222,7 +222,12 @@ console is a client that attaches over a unix socket and can detach.
   writes. Keep `sized_test_`, `pairs_test` and `flow_sizes` passing.
 - A conductor's proposal (`shikisha_flow:proposal/1`) is read trusting
   nothing: `KIND` and `SIZE` from closed sets, a one-line `TITLE` without
-  control characters, a spec. Approving starts only the text the operator
+  control characters, an optional one-line `REPO`, a spec. The repository
+  is checked by `shikisha_flow_git:repository/2` when the proposal is read
+  and again when it is started: under the conductor's directory, read
+  lexically, and in a git repository; the child flow starts there and
+  nowhere else. Keep `repository_test_` and `flow_conduct_repo` passing.
+  Approving starts only the text the operator
   saw at the gate (its sha256 is `seen`); one written since is refused with
   `proposal_changed`. The size only picks a pair of the config. A child flow
   is started through `shikisha_flows`, a build from a spec only by

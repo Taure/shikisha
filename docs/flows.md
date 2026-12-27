@@ -41,17 +41,24 @@ When they agree, it writes `proposal.md` in the flow's directory:
     KIND: build
     SIZE: small
     TITLE: add batch upserts
+    REPO: taure/kura
 
     ## Goal
     ...
 
 `KIND` is `plan` (needs a reviewed plan first) or `build`, `SIZE` is
 `small`, `medium` or `large` (medium where it is missing), `TITLE` is one
-line of at most 200 bytes, and the spec follows the blank line. The flow
-reads the file when the conductor's turn ends. A proposal it cannot read
-is sent back with the reason once per text written; one it can read puts
-the flow at its gate with the reason `proposed`, and the inbox says what
-it would start and on which models.
+line of at most 200 bytes, and the spec follows the blank line. `REPO` is
+the repository the flow is for, a path relative to the conductor's
+directory or an absolute one: it must be that directory or under it once
+`.` and `..` are read, and in a git repository
+(`shikisha_flow_git:repository/2`). Without it the flow is for the
+conductor's own directory, so a conductor in a directory that holds many
+repositories, and is not one, must name it. The flow reads the file when
+the conductor's turn ends. A proposal it cannot read, or whose repository
+is refused, is sent back with the reason once per text written; one it
+can read puts the flow at its gate with the reason `proposed`, and the
+inbox says what it would start, in which repository and on which models.
 
 At that gate `a` starts the flow: a plan with the title and the spec as its
 task, or a build with the spec as its plan, at the proposal's size. `1` `2`
@@ -59,7 +66,14 @@ task, or a build with the spec as its plan, at the proposal's size. `1` `2`
 to the conductor in a line that starts with `shikisha:`, and the conductor
 goes back to talking. The flow it started is not its own: it runs and waits
 at its gate as any flow does, and the conductor is told when it comes to its
-gate, waits for a session, ends or fails. Only the text the operator read is
+gate, waits for a session, ends or fails. An approved plan is told with the
+path of its plan, and the conductor proposes the builds that carry it out.
+A failed flow is told with the reason, and while the conductor talks its
+proposal comes back to the gate after the conductor's next turn, written
+again or not, so that the operator can start it again or drop it: a failed
+flow is not in the inbox. The conductor's first prompt says that the
+operator's approval is what starts a flow, so that it never asks the
+operator to start one by hand. Only the text the operator read is
 started: a proposal written again since is refused with `proposal_changed`,
 and the gate shows the new one. The size only picks a pair of the config; no
 model name is taken from the proposal. Closing the conductor's session ends
@@ -257,7 +271,9 @@ The conductor stays in the operator's checkout, since it talks about what
 the operator is working on, and its first prompt says where that checkout
 stands: its branch, how far behind and ahead of the default branch as last
 fetched, and changes not committed (`shikisha_flow_git:standing/1`, no
-fetch). What it proposes reads the latest default branch.
+fetch). What it proposes reads the latest default branch. A conductor in a
+directory that is in no repository is told that each proposal names its
+repository.
 
 ## The operator's inbox
 

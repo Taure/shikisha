@@ -1054,6 +1054,21 @@ conductor_gate_test() ->
     ?assertMatch({_, [{decide, 5, approve}]}, shikisha_screen:key({char, $a}, OnGate, [])),
     ?assertMatch({_, [{decide, 5, {size, large}}]}, shikisha_screen:key({char, $3}, OnGate, [])),
     ?assertMatch({_, []}, shikisha_screen:key({char, $b}, OnGate, [])),
+    Elsewhere = Conductor#{
+        cwd => ~"/w",
+        proposal := #{kind => build, size => small, title => ~"add x", repo => ~"/w/org/app"}
+    },
+    ElsewhereView = View#{flows := [Elsewhere]},
+    ElsewhereText = iolist_to_binary([
+        text(Line)
+     || Line <- shikisha_screen:frame(
+            shikisha_screen:seek(Ui, ElsewhereView, {200, 24}), ElsewhereView, {200, 24}
+        )
+    ]),
+    ?assertNotEqual(
+        nomatch, binary:match(ElsewhereText, ~"flow 5 proposes a build in org/app: add x")
+    ),
+    ?assertNotEqual(nomatch, binary:match(ElsewhereText, ~"/w/org/app")),
     Plan = Conductor#{proposal := #{kind => plan, size => medium, title => ~"redo y"}},
     PlanView = View#{flows := [Plan]},
     PlanText = iolist_to_binary([

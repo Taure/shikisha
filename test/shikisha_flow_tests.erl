@@ -91,8 +91,28 @@ proposal_test_() ->
     Good = ~"\nKIND: build\nSIZE: small\nTITLE: add x\n\n## Goal\n\nx works\n",
     [
         ?_assertEqual(
-            {ok, #{kind => build, size => small, title => ~"add x", spec => ~"## Goal\n\nx works"}},
+            {ok, #{
+                kind => build,
+                size => small,
+                title => ~"add x",
+                repo => none,
+                spec => ~"## Goal\n\nx works"
+            }},
             shikisha_flow:proposal(Good)
+        ),
+        ?_assertMatch(
+            {ok, #{repo := ~"widgrensit/app"}},
+            shikisha_flow:proposal(~"KIND: build\nTITLE: t\nREPO:  widgrensit/app \n\nspec")
+        ),
+        ?_assertMatch({error, _}, shikisha_flow:proposal(~"KIND: build\nTITLE: t\nREPO:\n\nspec")),
+        ?_assertMatch(
+            {error, _}, shikisha_flow:proposal(<<"KIND: build\nTITLE: t\nREPO: a", 7, "\n\nspec">>)
+        ),
+        ?_assertMatch(
+            {error, _},
+            shikisha_flow:proposal(
+                <<"KIND: build\nTITLE: t\nREPO: ", (binary:copy(~"r", 4097))/binary, "\n\nspec">>
+            )
         ),
         ?_assertMatch(
             {ok, #{kind := plan, size := medium}},
@@ -235,3 +255,29 @@ rm(Dir) ->
 
 bin(Path) ->
     unicode:characters_to_binary(Path).
+
+%% A conductor hears where an approved plan is, to propose its builds, and
+%% why a flow failed; the proposal comes back to the gate only while it
+%% talks.
+child_test() ->
+    Plan = #{
+        id => 9,
+        kind => plan,
+        state => done,
+        turns => 6,
+        cost => 0.13,
+        dir => ~"/w/app-plan-1/.shikisha/flows/x",
+        files => [~"plan-1.md", ~"review-1.md", ~"plan-2.md", ~"review-2.md"]
+    },
+    Told = shikisha_flow:prompt({child, Plan, false}),
+    ?assertNotEqual(
+        nomatch, binary:match(Told, ~"Its plan is /w/app-plan-1/.shikisha/flows/x/plan-2.md.")
+    ),
+    ?assertNotEqual(nomatch, binary:match(Told, ~"Propose the builds")),
+    Failed = #{id => 10, kind => build, state => failed, reason => not_a_repo},
+    Talking = shikisha_flow:prompt({child, Failed, true}),
+    ?assertNotEqual(nomatch, binary:match(Talking, ~"its directory is not in a git repository")),
+    ?assertNotEqual(nomatch, binary:match(Talking, ~"goes back to the operator's gate")),
+    ?assertEqual(
+        nomatch, binary:match(shikisha_flow:prompt({child, Failed, false}), ~"goes back")
+    ).

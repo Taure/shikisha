@@ -35,7 +35,7 @@
 
 -export_type([request/0]).
 
--define(VERSION, 24).
+-define(VERSION, 25).
 %% A console asks for its status every second; a flow busy with a step for
 %% longer is left out of that one.
 -define(FLOW_MS, 500).

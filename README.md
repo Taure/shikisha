@@ -201,10 +201,13 @@ event log are in `.shikisha/flows/` of `DIR`.
 To decide what to do before anything runs, open a conductor: `n`, then
 `tab` to `conductor` in the console, or `shikisha conduct DIR [TEXT]`. It is
 a session that talks the work through with you and changes nothing; when you
-agree it writes a proposal (kind, size, title, spec) and waits in the inbox.
-`a` starts the plan or build flow it proposes, on the models of its size,
-`1` `2` `3` change the size, `x` drops it and `s` answers it. The conductor
-is told how the flows it started go. See `docs/flows.md`.
+agree it writes a proposal (kind, size, title, repository, spec) and waits
+in the inbox. `a` starts the plan or build flow it proposes, on the models
+of its size, `1` `2` `3` change the size, `x` drops it and `s` answers it.
+The conductor is told how the flows it started go; a flow that fails puts
+its proposal back in the inbox after the conductor's next turn. A conductor
+can run in a directory that holds many repositories, such as `~/src`: each
+proposal then names its repository under it. See `docs/flows.md`.
 
 To think something through first, talk it over in an ordinary session, then
 press `h` on it (or `shikisha flow plan --from ID`). That session writes a

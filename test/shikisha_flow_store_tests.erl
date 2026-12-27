@@ -48,11 +48,17 @@ models_test() ->
     ?assertEqual([], Decode((good(1))#{~"size" => ~"huge"})).
 
 %% A conductor keeps what it last read, what it proposed and the flows it
-%% started. A file from before conductors has none of it.
+%% started. A file from before conductors has none of it, and one from
+%% before proposals named a repository has no repository.
 conductor_test() ->
     Entry = conductor(1),
     ?assertEqual(
         [Entry], shikisha_flow_store:decode(iolist_to_binary(shikisha_flow_store:encode([Entry])))
+    ),
+    Unnamed = Entry#{proposal := maps:without([repo], maps:get(proposal, Entry))},
+    ?assertEqual(
+        [Unnamed],
+        shikisha_flow_store:decode(iolist_to_binary(shikisha_flow_store:encode([Unnamed])))
     ),
     Decode = fun(Json) -> shikisha_flow_store:decode(file([Json])) end,
     Json = json_entry(Entry),
@@ -65,6 +71,8 @@ conductor_test() ->
         Json#{~"proposal" => Proposal#{~"size" => ~"huge"}},
         Json#{~"proposal" => Proposal#{~"title" => ~"two\nlines\u0007"}},
         Json#{~"proposal" => Proposal#{~"title" => binary:copy(~"t", 201)}},
+        Json#{~"proposal" => Proposal#{~"repo" => ~"relative/app"}},
+        Json#{~"proposal" => Proposal#{~"repo" => <<"/w/a", 7>>}},
         Json#{~"children" => [#{~"id" => 7, ~"state" => ~"exploded"}]},
         Json#{~"children" => [#{~"id" => -1, ~"state" => ~"done"}]},
         Json#{~"children" => lists:duplicate(257, #{~"id" => 7, ~"state" => ~"done"})}
@@ -196,7 +204,7 @@ conductor(Id) ->
         branch := none,
         files := [~"proposal.md"],
         seen := binary:copy(~"ab", 32),
-        proposal := #{kind => build, size => small, title => ~"add x"},
+        proposal := #{kind => build, size => small, title => ~"add x", repo => ~"/w/app"},
         children := #{7 => done, 9 => started}
     }.
 
