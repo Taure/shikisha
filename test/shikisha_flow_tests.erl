@@ -87,6 +87,52 @@ sized_test_() ->
         ?_assertEqual(none, shikisha_flow:sized(<<>>))
     ].
 
+proposal_test_() ->
+    Good = ~"\nKIND: build\nSIZE: small\nTITLE: add x\n\n## Goal\n\nx works\n",
+    [
+        ?_assertEqual(
+            {ok, #{kind => build, size => small, title => ~"add x", spec => ~"## Goal\n\nx works"}},
+            shikisha_flow:proposal(Good)
+        ),
+        ?_assertMatch(
+            {ok, #{kind := plan, size := medium}},
+            shikisha_flow:proposal(~"KIND: plan\r\nTITLE: t\r\n\r\nspec")
+        ),
+        ?_assertMatch({error, _}, shikisha_flow:proposal(~"KIND: deploy\nTITLE: t\n\nspec")),
+        ?_assertMatch({error, _}, shikisha_flow:proposal(~"TITLE: t\n\nspec")),
+        ?_assertMatch(
+            {error, _}, shikisha_flow:proposal(~"KIND: build\nSIZE: huge\nTITLE: t\n\nspec")
+        ),
+        ?_assertMatch({error, _}, shikisha_flow:proposal(~"KIND: build\n\nspec")),
+        ?_assertMatch(
+            {error, _},
+            shikisha_flow:proposal(
+                <<"KIND: build\nTITLE: ", (binary:copy(~"t", 201))/binary, "\n\nspec">>
+            )
+        ),
+        ?_assertMatch({error, _}, shikisha_flow:proposal(~"KIND: build\nTITLE: t\n")),
+        ?_assertMatch({error, _}, shikisha_flow:proposal(~"KIND: build\nTITLE: t\n\n  \n")),
+        ?_assertMatch(
+            {error, _}, shikisha_flow:proposal(<<"KIND: build\nTITLE: t", 7, "\n\nspec">>)
+        ),
+        ?_assertMatch({error, _}, shikisha_flow:proposal(<<>>))
+    ].
+
+%% A conductor runs both roles on the conductor of the config.
+conduct_roles_test() ->
+    _ = application:load(shikisha),
+    Role = #{agent => vibe, model => ~"mistral-medium-latest"},
+    ok = application:set_env(shikisha, conductor, Role),
+    ok = application:set_env(shikisha, models, #{vibe => [~"mistral-medium-latest"]}),
+    try
+        ?assertEqual(
+            {ok, #{author => Role, reviewer => Role}}, shikisha_flow:roles(#{kind => conduct})
+        )
+    after
+        application:unset_env(shikisha, conductor),
+        application:unset_env(shikisha, models)
+    end.
+
 mode_test_() ->
     [
         ?_assertEqual(~"ask", shikisha_flow:mode(vibe)),

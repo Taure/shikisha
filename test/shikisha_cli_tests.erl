@@ -74,6 +74,12 @@ command_test_() ->
             {["flow", "reject", "2", "not", "now"], {flow_reject, 2, ~"not now"}},
             {["flow", "back", "2", "more", "tests"], {flow_back, 2, ~"more tests"}},
             {["flow", "size", "2", "small"], {flow_size, 2, small}},
+            {["conduct", "/w"], {conduct, #{cwd => ~"/w"}}},
+            {["conduct", "/w", " "], {conduct, #{cwd => ~"/w"}}},
+            {
+                ["conduct", "app", "make", "it", "fast"],
+                {conduct, #{cwd => ~"/here/app", task => ~"make it fast"}}
+            },
             {
                 ["flow", "build", "--size", "large", "/w", "go"],
                 {flow_build, #{size => large, cwd => ~"/w", task => ~"go"}}
@@ -133,6 +139,8 @@ usage_test_() ->
             ["flow", "plan", "--author", "gpt", "/w", "go"],
             ["flow", "plan", "--author", "vibe", "--author", "vibe", "/w", "go"],
             ["flow", "plan", "--plan", "3"],
+            ["conduct"],
+            ["conduct", "--size", "small", "/w"],
             ["flow", "build", "--from", "7"],
             ["flow", "build", "--plan", "x"],
             ["flow", "build", "--plan", "3", "/w"],
@@ -231,7 +239,8 @@ request_test_() ->
             {{deny, 3, ~"r", ~"no"}, {deny, 3, ~"r", ~"no"}},
             {{flow_plan, #{from => 3}}, {flow, #{from => 3}}},
             {{flow_build, #{plan => 3}}, {flow, #{plan => 3, kind => build}}},
-            {{flow_size, 3, small}, {decide, 3, {size, small}}}
+            {{flow_size, 3, small}, {decide, 3, {size, small}}},
+            {{conduct, #{cwd => ~"/w"}}, {flow, #{cwd => ~"/w", kind => conduct}}}
         ]
     ].
 
@@ -384,7 +393,18 @@ nowhere_test_() ->
     [
         ?_assertEqual(usage, shikisha_cli:command(["new", "app"], none)),
         ?_assertEqual({ok, {new, #{cwd => ~"/w"}}}, shikisha_cli:command(["new", "/w"], none)),
-        ?_assertEqual({ok, ls}, shikisha_cli:command(["ls"], none))
+        ?_assertEqual({ok, ls}, shikisha_cli:command(["ls"], none)),
+        ?_assertEqual(usage, shikisha_cli:command(["conduct", "app"], none))
+    ].
+
+conduct_reply_test_() ->
+    Conduct = {conduct, #{cwd => ~"/w"}},
+    [
+        ?_assertEqual({ok, [~"4", $\n]}, shikisha_cli:reply(Conduct, {ok, 4})),
+        ?_assertEqual(
+            {error, ~"the daemon gave an answer this build does not know"},
+            shikisha_cli:reply(Conduct, ok)
+        )
     ].
 
 new_reply_test_() ->

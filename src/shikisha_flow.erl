@@ -4,7 +4,7 @@
 -include_lib("kernel/include/logger.hrl").
 
 -export([start_link/2, info/1, info/2, decide/2, fetch/2]).
--export([roles/1, verdict/1, sized/1, mode/1, prompt/1]).
+-export([roles/1, verdict/1, sized/1, proposal/1, plain/1, mode/1, prompt/1]).
 -export([init/1, callback_mode/0, handle_event/4, code_change/4]).
 -export([saved/2]).
 
@@ -12,6 +12,7 @@
 -type state() ::
     preparing
     | briefing
+    | talking
     | authoring
     | reviewing
     | waiting
@@ -20,8 +21,13 @@
     | done
     | rejected
     | failed.
--type kind() :: plan | build.
+-type kind() :: plan | build | conduct.
 -type role() :: author | reviewer.
+%% What a conductor proposes: the kind of flow, its size, a title and the
+%% spec the flow starts from.
+-type proposal() :: #{
+    kind := plan | build, size := shikisha_config:size(), title := binary(), spec := binary()
+}.
 -type decision() ::
     approve | {reject, binary()} | {back, binary()} | {size, shikisha_config:size()}.
 -type opts() :: #{
@@ -51,6 +57,7 @@
     models := #{role() => binary()},
     size := shikisha_config:size() | none,
     builds := shikisha_config:pair() | none,
+    proposal := #{kind := plan | build, size := shikisha_config:size(), title := binary()} | none,
     sessions := #{role() => shikisha_session:id()},
     from := shikisha_session:id() | none,
     branch := binary() | none,
@@ -69,15 +76,23 @@
     | {back_build, binary(), binary()}
     | {ship, binary(), binary()}
     | {missing, binary()}
-    | {no_verdict, binary()}.
+    | {no_verdict, binary()}
+    | {conduct, binary(), binary()}
+    | {unreadable, binary(), binary()}
+    | {started, id(), plan | build}
+    | {dropped, binary()}
+    | {answered, binary()}
+    | {child, map()}.
 
--export_type([id/0, state/0, kind/0, decision/0, opts/0, info/0]).
+-export_type([id/0, state/0, kind/0, decision/0, opts/0, info/0, proposal/0]).
 
 -define(POLL_MS, 5000).
 -define(SLOT_MS, 5000).
+%% The most a task may hold: the flows file keeps it.
+-define(TASK_BYTES, 65536).
 -define(WORKING(State),
     (State =:= briefing orelse State =:= authoring orelse State =:= reviewing orelse
-        State =:= shipping)
+        State =:= shipping orelse State =:= talking)
 ).
 -define(ROUNDS, 3).
 
@@ -134,6 +149,12 @@ call(Pid, Request, Ms) ->
 -spec roles(map()) ->
     {ok, shikisha_config:pair()}
     | {error, invalid_agent | invalid_model | invalid_size | same_family}.
+roles(#{kind := conduct}) ->
+    Conductor = shikisha_config:conductor(),
+    case listed(Conductor) of
+        ok -> {ok, #{author => Conductor, reviewer => Conductor}};
+        {error, Reason} -> {error, Reason}
+    end;
 roles(Opts) ->
     maybe
         {ok, Key} ?= key(Opts),
@@ -226,6 +247,89 @@ sized(Text) ->
         [Size | _] -> Size;
         [] -> none
     end.
+
+%% A conductor's proposal: `KIND:`, `SIZE:` and `TITLE:` lines, a blank
+%% line, then the spec. Only those names and values are read; the size only
+%% picks a pair of the config.
+-spec proposal(binary()) -> {ok, proposal()} | {error, binary()}.
+proposal(Bin) ->
+    {Head, Body} = parts(binary:split(Bin, [~"\n", ~"\r\n"], [global])),
+    Fields =
+        #{
+            Name => Value
+         || Line <- Head,
+            [Key, Text] <- [binary:split(Line, ~":")],
+            Name <- [string:trim(Key)],
+            Value <- [string:trim(Text)],
+            is_binary(Name),
+            is_binary(Value)
+        },
+    Spec = string:trim(iolist_to_binary([[Line, $\n] || Line <- Body])),
+    case
+        {
+            proposed_kind(maps:get(~"KIND", Fields, <<>>)),
+            proposed_size(maps:get(~"SIZE", Fields, ~"medium")),
+            titled(maps:get(~"TITLE", Fields, <<>>))
+        }
+    of
+        {{ok, Kind}, {ok, Size}, {ok, Title}} when is_binary(Spec), Spec =/= <<>> ->
+            {ok, #{kind => Kind, size => Size, title => Title, spec => Spec}};
+        {{error, Why}, _, _} ->
+            {error, Why};
+        {_, {error, Why}, _} ->
+            {error, Why};
+        {_, _, {error, Why}} ->
+            {error, Why};
+        _ ->
+            {error, ~"no spec follows the blank line"}
+    end.
+
+-spec parts([binary()]) -> {[binary()], [binary()]}.
+parts([Line | Rest]) ->
+    case blank(Line) of
+        true -> parts(Rest);
+        false -> head([Line | Rest])
+    end;
+parts([]) ->
+    {[], []}.
+
+-spec head([binary()]) -> {[binary()], [binary()]}.
+head([Line | Rest]) ->
+    case blank(Line) of
+        true ->
+            {[], Rest};
+        false ->
+            {Head, Body} = head(Rest),
+            {[Line | Head], Body}
+    end;
+head([]) ->
+    {[], []}.
+
+-spec proposed_kind(binary()) -> {ok, plan | build} | {error, binary()}.
+proposed_kind(~"plan") -> {ok, plan};
+proposed_kind(~"build") -> {ok, build};
+proposed_kind(_Kind) -> {error, ~"KIND is not plan or build"}.
+
+-spec proposed_size(binary()) -> {ok, shikisha_config:size()} | {error, binary()}.
+proposed_size(Name) ->
+    case shikisha_config:sized(Name) of
+        {ok, Size} -> {ok, Size};
+        error -> {error, ~"SIZE is not small, medium or large"}
+    end.
+
+-spec titled(binary()) -> {ok, binary()} | {error, binary()}.
+titled(Title) when is_binary(Title), Title =/= <<>>, byte_size(Title) =< 200 ->
+    case shikisha_proto:valid(Title) andalso plain(Title) of
+        true -> {ok, Title};
+        false -> {error, ~"TITLE is not one line of text"}
+    end;
+titled(_Title) ->
+    {error, ~"TITLE is missing or longer than 200 bytes"}.
+
+%% One line, no control characters: a title is shown in the inbox and saved.
+-spec plain(binary()) -> boolean().
+plain(Text) ->
+    re:run(Text, ~B"[\x00-\x1f\x7f]", [{capture, none}]) =:= nomatch.
 
 %% The prompts of a plan flow. Each names the file to write on its last
 %% line, so that nothing is pasted from one session into another.
@@ -334,6 +438,51 @@ prompt({ship, Branch, Pr}) ->
     ]);
 prompt({missing, File}) ->
     iolist_to_binary([~"The file was not written. Write it now.\n\n", written(File)]);
+prompt({conduct, Task, Proposal}) ->
+    iolist_to_binary([
+        ~"You are the conductor in shikisha. Talk the work through with the operator: ask ",
+        ~"what is unclear, read the code, weigh the options. Change no file other than the ",
+        ~"proposal and run nothing that changes anything: shikisha flows do the work, each ",
+        ~"with an author and a reviewer of different models, on models picked by its size.\n\n",
+        ~"When you and the operator agree on a piece of work, write a proposal, replacing ",
+        ~"any earlier one: a line KIND: build (the work is clear enough to implement) or ",
+        ~"KIND: plan (it needs a reviewed plan first), a line SIZE: small (a few files, clear ",
+        ~"tests, little risk), SIZE: medium or SIZE: large (many modules, a new design or real ",
+        ~"risk), a line TITLE: and one line, then a blank line and the spec under Goal, ",
+        ~"Decisions, Constraints, Out of scope and Done when. Then say in a sentence that it ",
+        ~"is written: the operator starts the flow from it. Lines that start with shikisha: ",
+        ~"come from shikisha, not from the operator, and tell you how the flows go.\n\n",
+        case string:trim(Task) of
+            <<>> -> ~"Ask the operator what they want to work on.";
+            _ -> [~"The operator says:\n\n", Task]
+        end,
+        ~"\n\nThe proposal goes to: ",
+        Proposal
+    ]);
+prompt({unreadable, Why, Proposal}) ->
+    iolist_to_binary([
+        ~"shikisha: the proposal could not be read: ",
+        Why,
+        ~". Write it again with the KIND, SIZE and TITLE lines first, a blank line, then the ",
+        ~"spec.\n\n",
+        written(Proposal)
+    ]);
+prompt({started, Child, Kind}) ->
+    iolist_to_binary([
+        ~"shikisha: the operator started flow ",
+        integer_to_binary(Child),
+        ~", a ",
+        atom_to_binary(Kind),
+        ~", from your proposal. You will hear here how it goes."
+    ]);
+prompt({dropped, <<>>}) ->
+    ~"shikisha: the operator dropped the proposal.";
+prompt({dropped, Reason}) ->
+    <<"shikisha: the operator dropped the proposal: ", Reason/binary>>;
+prompt({answered, Note}) ->
+    <<"shikisha: the operator answered the proposal: ", Note/binary>>;
+prompt({child, Info}) ->
+    iolist_to_binary([~"shikisha: ", told(Info)]);
 prompt({no_verdict, Review}) ->
     iolist_to_binary([
         ~"The review must end with a line that is exactly VERDICT: ACCEPT or VERDICT: REVISE. ",
@@ -343,6 +492,46 @@ prompt({no_verdict, Review}) ->
 
 written(File) ->
     [~"Write to: ", File].
+
+%% What the conductor is told of a flow it proposed.
+told(#{id := Id, state := State} = Info) ->
+    Flow = [
+        ~"flow ", integer_to_binary(Id), ~" (", atom_to_binary(maps:get(kind, Info, plan)), ~")"
+    ],
+    Spent = spent_text(Info),
+    case State of
+        at_gate ->
+            [
+                Flow,
+                ~" is at its gate: ",
+                reason_text(maps:get(reason, Info, none)),
+                Spent,
+                ~". The operator decides there."
+            ];
+        waiting ->
+            [Flow, ~" waits for a session."];
+        done ->
+            case maps:get(pr, Info, none) of
+                Pr when is_binary(Pr) -> [Flow, ~" shipped: ", Pr, Spent, ~"."];
+                _ -> [Flow, ~" was approved", Spent, ~"."]
+            end;
+        rejected ->
+            [Flow, ~" was rejected."];
+        failed ->
+            [Flow, ~" failed: ", reason_text(maps:get(reason, Info, none)), ~"."];
+        _ ->
+            [Flow, ~" is ", atom_to_binary(State), ~"."]
+    end.
+
+reason_text(accepted) -> ~"the reviewer accepted it";
+reason_text(round_limit) -> ~"out of rounds";
+reason_text(Reason) when is_atom(Reason) -> atom_to_binary(Reason);
+reason_text(Reason) -> text(Reason).
+
+spent_text(#{turns := Turns, cost := Cost}) when is_integer(Turns), is_number(Cost) ->
+    io_lib:format(", ~b turns, $~.2f", [Turns, float(Cost)]);
+spent_text(_Info) ->
+    <<>>.
 
 callback_mode() ->
     handle_event_function.
@@ -392,7 +581,10 @@ init({Id, Opts}) ->
             ended => none,
             spent => #{},
             held => none,
-            kept => none
+            kept => none,
+            seen => none,
+            proposal => none,
+            children => #{}
         },
         initial(started(Kind, Data))
     else
@@ -404,6 +596,7 @@ initial({ok, State, Data, Actions}) -> {ok, State, kept(State, Data), Actions};
 initial(Stop) -> Stop.
 
 kind(#{kind := build}) -> build;
+kind(#{kind := conduct}) -> conduct;
 kind(#{}) -> plan.
 
 %% A build is of the size it was started with; a plan learns its size from
@@ -413,7 +606,7 @@ size(build, Opts) ->
         {ok, Size} -> Size;
         error -> medium
     end;
-size(plan, _Opts) ->
+size(_Kind, _Opts) ->
     none.
 
 spec(#{spec := Spec}) when is_binary(Spec) -> Spec;
@@ -426,6 +619,25 @@ started(plan, #{id := Id, cwd := Cwd, from := From} = Data) ->
             Started = Data#{dir := Dir},
             _ = event(Started, opened(Started)),
             begun(From, Started);
+        {error, Reason} ->
+            {stop, {shutdown, Reason}}
+    end;
+started(conduct, #{id := Id, cwd := Cwd, task := Task} = Data) ->
+    case shikisha_flow_file:dir(Cwd, Id) of
+        {ok, Dir} ->
+            _ = shikisha_flow_file:exclude(Cwd),
+            Started = Data#{dir := Dir},
+            _ = event(Started, opened(Started)),
+            Proposal = proposal_file(Dir),
+            case open(author, prompt({conduct, Task, Proposal}), Proposal, Started) of
+                {ok, #{sessions := #{author := Session}} = Opened} ->
+                    _ = shikisha:title(
+                        Session, <<"conductor of flow ", (integer_to_binary(Id))/binary>>
+                    ),
+                    {ok, talking, Opened, poll()};
+                {error, Reason} ->
+                    {stop, {shutdown, Reason}}
+            end;
         {error, Reason} ->
             {stop, {shutdown, Reason}}
     end;
@@ -490,6 +702,15 @@ source(build, #{spec := Spec, cwd := Cwd}) when is_binary(Spec), is_binary(Cwd) 
         false -> {error, {not_a_directory, Cwd}}
     end;
 source(build, #{from := _}) ->
+    {error, invalid_text};
+source(conduct, #{cwd := Cwd} = Opts) when is_binary(Cwd) ->
+    Task = maps:get(task, Opts, <<>>),
+    maybe
+        true ?= filelib:is_dir(Cwd) orelse {error, {not_a_directory, Cwd}},
+        true ?= is_binary(Task) andalso shikisha_proto:valid(Task) orelse {error, invalid_text},
+        {ok, Cwd, none}
+    end;
+source(conduct, _Opts) ->
     {error, invalid_text};
 source(_Kind, #{from := From}) when is_integer(From) ->
     case shikisha:info(From) of
@@ -590,7 +811,10 @@ saved(State, Data) ->
         files,
         started,
         spent,
-        held
+        held,
+        seen,
+        proposal,
+        children
     ],
     (maps:with(Keys, Data))#{state => State}.
 
@@ -600,6 +824,8 @@ handle(Type, resumed, State, #{step := #{session := Session, turns := Turns} = S
     case shikisha:info(Session) of
         #{state := idle, turns := Now} = Info when Now > Turns ->
             finished(State, spend(Session, Info, Data));
+        #{state := idle} when State =:= talking ->
+            {keep_state, Data#{step := Step#{turns := Turns}}};
         #{state := idle} ->
             case give(maps:get(prompt, Step), Data) of
                 {ok, Given} -> {keep_state, Given};
@@ -638,6 +864,25 @@ handle(
 ) when ?WORKING(State) ->
     settled(Session),
     checked(State, Data);
+handle(
+    info,
+    {shikisha, Session, gone},
+    State,
+    #{kind := conduct, sessions := #{author := Session}} = Data
+) when
+    State =/= done
+->
+    _ = event(Data, #{event => closed}),
+    notify(Data),
+    {next_state, done, Data#{reason := closed, step := none, ended := erlang:system_time(second)}, [
+            {next_event, internal, close}
+        ]};
+handle(
+    info, {shikisha_flow, Child, changed}, State, #{kind := conduct, children := Children} = Data
+) when
+    is_map_key(Child, Children), State =/= done
+->
+    heard(Child, Data);
 handle(info, {shikisha, Session, gone}, State, #{sessions := Sessions} = Data) when
     ?WORKING(State); State =:= at_gate; State =:= waiting
 ->
@@ -696,7 +941,10 @@ code_change(_Old, State, Data, _Extra) ->
         held => none,
         kept => none,
         models => #{author => <<>>, reviewer => <<>>},
-        size => none
+        size => none,
+        seen => none,
+        proposal => none,
+        children => #{}
     },
     {ok, State, maps:merge(Defaults, Data)}.
 
@@ -732,6 +980,19 @@ spend(Session, #{turns := Turns, cost := Cost}, #{sessions := Sessions, spent :=
 spend(_Session, _Info, Data) ->
     Data.
 
+finished(talking, #{step := #{file := File, session := Session} = Step, spent := Spent} = Given) ->
+    {Turns, _Cost} = maps:get(Session, Spent, {0, 0}),
+    Data = Given#{step := Step#{turns := Turns}},
+    case shikisha_flow_file:read(File) of
+        {ok, Bin} ->
+            Sha = shikisha_flow_file:sha256(Bin),
+            case maps:get(seen, Data) of
+                Sha -> {keep_state, Data};
+                _ -> proposed(Bin, Sha, File, Data)
+            end;
+        {error, _} ->
+            {keep_state, Data}
+    end;
 finished(briefing, #{step := #{file := Spec}} = Data) ->
     case read(Spec, Data) of
         {ok, _Bin, Read} ->
@@ -783,6 +1044,118 @@ finished(shipping, #{step := #{file := Pr}} = Data) ->
             {next_state, done, Shipped, [{next_event, internal, close}]};
         {error, Reason} ->
             again(shipping, Reason, Pr, Data)
+    end.
+
+%% A proposal the conductor wrote goes to the gate; one that cannot be read
+%% is sent back once, and the same text is not read twice.
+proposed(Bin, Sha, File, Data) ->
+    case proposal(Bin) of
+        {ok, #{size := Size} = Proposal} ->
+            {ok, _Bin, Read} = read_known(File, Bin, Data),
+            Header = maps:with([kind, size, title], Proposal),
+            _ = event(Read, Header#{event => proposed}),
+            gate(proposed, Read#{seen := Sha, proposal := Header, size := Size});
+        {error, Why} ->
+            _ = tell(prompt({unreadable, Why, File}), Data),
+            {keep_state, Data#{seen := Sha}}
+    end.
+
+read_known(File, Bin, #{files := Files} = Data) ->
+    Name = filename:basename(File),
+    _ = event(Data, #{
+        event => written,
+        file => Name,
+        sha256 => shikisha_flow_file:sha256(Bin),
+        bytes => byte_size(Bin)
+    }),
+    {ok, Bin, Data#{files := (Files -- [Name]) ++ [Name]}}.
+
+%% Sends a line of shikisha to the conductor. A conductor at work has it
+%% after its turn.
+tell(Text, #{sessions := #{author := Session}}) ->
+    shikisha:send(Session, Text);
+tell(_Text, _Data) ->
+    {error, no_session}.
+
+%% Back to talking, watching for the conductor's next turn.
+talk(#{sessions := #{author := Session}, dir := Dir} = Data) ->
+    Turns =
+        case shikisha:info(Session) of
+            #{turns := Now} -> Now;
+            _ -> 0
+        end,
+    Step = #{
+        role => author,
+        session => Session,
+        turns => Turns,
+        file => proposal_file(Dir),
+        nudged => true,
+        prompt => <<>>
+    },
+    notify(Data),
+    {next_state, talking, Data#{step := Step, reason := none, proposal := none}, poll()}.
+
+proposal_file(Dir) ->
+    shikisha_flow_file:path(Dir, ~"proposal.md").
+
+%% The flow a proposal asks for, from the text the operator read at the
+%% gate: a proposal written again since is refused, and read when the
+%% conductor's turn ends. A plan is given the spec in its task, a build in
+%% its own directory, so neither reads the proposal file again.
+begin_proposed(#{dir := Dir, cwd := Cwd, size := Size, seen := Seen}) ->
+    File = proposal_file(Dir),
+    maybe
+        {ok, Bin} ?= shikisha_flow_file:read(File),
+        true ?= shikisha_flow_file:sha256(Bin) =:= Seen orelse {error, proposal_changed},
+        {ok, #{kind := Kind, title := Title, spec := Spec}} ?=
+            case proposal(Bin) of
+                {ok, Given} -> {ok, Given};
+                {error, _} -> {error, invalid_proposal}
+            end,
+        Task = <<Title/binary, "\n\n", Spec/binary>>,
+        true ?= byte_size(Task) =< ?TASK_BYTES orelse {error, proposal_too_long},
+        Sized =
+            case Size of
+                none -> medium;
+                _ -> Size
+            end,
+        {ok, Child} ?=
+            case Kind of
+                plan ->
+                    shikisha_flows:start(#{kind => plan, cwd => Cwd, task => Task});
+                build ->
+                    shikisha_flows:start_spec(#{
+                        kind => build, cwd => Cwd, spec => Spec, size => Sized, task => Title
+                    })
+            end,
+        {ok, Child, Kind}
+    end.
+
+%% A flow a conductor proposed tells the conductor when it waits on the
+%% operator or ends.
+heard(Child, #{children := Children} = Data) ->
+    case shikisha_flows:pid(Child) of
+        {ok, Pid} ->
+            case info(Pid, 5000) of
+                #{state := Now} = Info ->
+                    case maps:get(Child, Children) of
+                        Now ->
+                            keep_state_and_data;
+                        _ ->
+                            _ =
+                                case
+                                    lists:member(Now, [at_gate, waiting, done, rejected, failed])
+                                of
+                                    true -> tell(prompt({child, Info}), Data);
+                                    false -> ok
+                                end,
+                            {keep_state, Data#{children := Children#{Child => Now}}}
+                    end;
+                {error, _} ->
+                    keep_state_and_data
+            end;
+        error ->
+            keep_state_and_data
     end.
 
 %% A plan's size is what its author last wrote, or its reviewer where the
@@ -854,6 +1227,45 @@ again(State, Reason, File, #{step := #{nudged := false}} = Data) ->
 again(_State, Reason, _File, Data) ->
     gate(Reason, Data).
 
+decided(approve, From, #{kind := conduct, children := Children} = Data) ->
+    case begin_proposed(Data) of
+        {ok, Child, Kind} ->
+            _ = event(Data, #{event => decision, decision => approved, flow => Child}),
+            _ = tell(prompt({started, Child, Kind}), Data),
+            replied(From, talk(Data#{children := Children#{Child => started}}));
+        {error, proposal_changed} ->
+            reread(From, Data);
+        {error, Reason} ->
+            {keep_state_and_data, [{reply, From, {error, reason_atom(Reason)}}]}
+    end;
+decided({reject, Reason}, From, #{kind := conduct} = Data) when is_binary(Reason) ->
+    case shikisha_proto:valid(Reason) of
+        true ->
+            _ = event(Data, #{event => decision, decision => dropped, note => Reason}),
+            _ = tell(prompt({dropped, Reason}), Data),
+            replied(From, talk(Data));
+        false ->
+            {keep_state_and_data, [{reply, From, {error, invalid_text}}]}
+    end;
+decided({back, Note}, From, #{kind := conduct} = Data) when is_binary(Note), Note =/= <<>> ->
+    case shikisha_proto:valid(Note) of
+        true ->
+            _ = event(Data, #{event => decision, decision => back, note => Note}),
+            _ = tell(prompt({answered, Note}), Data),
+            replied(From, talk(Data));
+        false ->
+            {keep_state_and_data, [{reply, From, {error, invalid_text}}]}
+    end;
+decided({size, Name}, From, #{kind := conduct, proposal := #{} = Proposal} = Data) ->
+    case shikisha_config:sized(Name) of
+        {ok, Size} ->
+            _ = event(Data, #{event => decision, decision => size, size => Size}),
+            {keep_state, Data#{size := Size, proposal := Proposal#{size := Size}}, [
+                {reply, From, ok}
+            ]};
+        error ->
+            {keep_state_and_data, [{reply, From, {error, invalid_size}}]}
+    end;
 decided(approve, From, #{kind := plan} = Data) ->
     ended(done, approved, #{}, From, Data);
 decided(approve, From, #{kind := build, branch := Branch, dir := Dir} = Data) ->
@@ -887,6 +1299,25 @@ decided({back, Note}, From, #{round := Round} = Data) when is_binary(Note), Note
     end;
 decided(_Decision, From, _Data) ->
     {keep_state_and_data, [{reply, From, {error, invalid_text}}]}.
+
+%% The proposal the operator would have started is not the one on disk:
+%% the gate shows the new one, and the operator reads it before starting.
+reread(From, #{dir := Dir} = Data) ->
+    File = proposal_file(Dir),
+    Reply = {reply, From, {error, proposal_changed}},
+    case shikisha_flow_file:read(File) of
+        {ok, Bin} ->
+            case proposed(Bin, shikisha_flow_file:sha256(Bin), File, Data) of
+                {next_state, State, Next} -> {next_state, State, Next, [Reply]};
+                {keep_state, Next} -> {keep_state, Next, [Reply]}
+            end;
+        {error, _} ->
+            {keep_state_and_data, [Reply]}
+    end.
+
+reason_atom(Reason) when is_atom(Reason) -> Reason;
+reason_atom({Reason, _}) when is_atom(Reason) -> Reason;
+reason_atom(_Reason) -> invalid_proposal.
 
 replied(From, {next_state, failed, Failed}) ->
     {next_state, failed, Failed, [{reply, From, {error, failed}}]};
@@ -950,9 +1381,10 @@ open(Role, Prompt, File, #{agents := Agents, sessions := Sessions, cwd := Cwd} =
     Agent = maps:get(Role, Agents),
     Model = maps:get(Role, maps:get(models, Data), <<>>),
     Mode =
-        case Role of
-            reviewer -> mode(Agent);
-            author -> none
+        case {Role, maps:get(kind, Data)} of
+            {reviewer, _} -> mode(Agent);
+            {author, conduct} -> mode(Agent);
+            {author, _} -> none
         end,
     Opts = maps:merge(
         #{agent => Agent, cwd => Cwd, prompt => Prompt},
@@ -1084,12 +1516,16 @@ described(State, #{id := Id, round := Round, reason := Reason, cwd := Cwd, dir :
         reviewer => Reviewer,
         models => Models,
         size => Size,
-        builds => builds(Kind, Size),
+        builds => builds(Kind, Size, maps:get(proposal, Data)),
+        proposal => maps:get(proposal, Data),
         sessions => Sessions,
         from => From
     }.
 
-%% The agents and models a build of the plan would run.
-builds(plan, none) -> shikisha_config:pair(medium);
-builds(plan, Size) -> shikisha_config:pair(Size);
-builds(build, _Size) -> none.
+%% The agents and models a build of the plan would run, or the flow a
+%% conductor's proposal would start.
+builds(plan, none, _Proposal) -> shikisha_config:pair(medium);
+builds(plan, Size, _Proposal) -> shikisha_config:pair(Size);
+builds(conduct, _Size, #{kind := plan}) -> shikisha_config:pair(plan);
+builds(conduct, Size, #{kind := build}) -> shikisha_config:pair(Size);
+builds(_Kind, _Size, _Proposal) -> none.

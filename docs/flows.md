@@ -30,6 +30,46 @@ Three flows to start with:
 `build` can start from an accepted `plan`, so one request goes from idea to
 PR with two decisions: the plan and the merge.
 
+## The conductor
+
+A plain session does not know flows: asked to plan, it plans, then starts
+writing code itself. A conductor is a flow of kind `conduct` that owns one
+session, on the `conductor` role of the config, in a mode that asks before
+it changes anything. The operator talks the work through with it there.
+When they agree, it writes `proposal.md` in the flow's directory:
+
+    KIND: build
+    SIZE: small
+    TITLE: add batch upserts
+
+    ## Goal
+    ...
+
+`KIND` is `plan` (needs a reviewed plan first) or `build`, `SIZE` is
+`small`, `medium` or `large` (medium where it is missing), `TITLE` is one
+line of at most 200 bytes, and the spec follows the blank line. The flow
+reads the file when the conductor's turn ends. A proposal it cannot read
+is sent back with the reason once per text written; one it can read puts
+the flow at its gate with the reason `proposed`, and the inbox says what
+it would start and on which models.
+
+At that gate `a` starts the flow: a plan with the title and the spec as its
+task, or a build with the spec as its plan, at the proposal's size. `1` `2`
+`3` change the size, `x` drops the proposal and `s` answers it; each is told
+to the conductor in a line that starts with `shikisha:`, and the conductor
+goes back to talking. The flow it started is not its own: it runs and waits
+at its gate as any flow does, and the conductor is told when it comes to its
+gate, waits for a session, ends or fails. Only the text the operator read is
+started: a proposal written again since is refused with `proposal_changed`,
+and the gate shows the new one. The size only picks a pair of the config; no
+model name is taken from the proposal. Closing the conductor's session ends
+the conductor (`done`, `closed`).
+
+Built: `n` in the console, then `tab` past the agents to `conductor`;
+`shikisha conduct DIR [TEXT]`; the `{flow, #{kind => conduct}}` request.
+The conductor's session is not counted as a flow's in the inbox: its
+finished turns are the operator's to answer.
+
 ## Roles, models and sizes
 
 A flow names roles. Each role is an agent of `shikisha_driver` and a model
@@ -233,6 +273,7 @@ so no path from a console reaches the disk.
 | Command | Action |
 | --- | --- |
 | `shikisha new --agent AGENT [--mode MODE] DIR [TEXT]` | as today, with the agent picked |
+| `shikisha conduct DIR [TEXT]` | open a conductor; prints its flow's id |
 | `shikisha flow plan DIR TEXT` | start a plan flow; prints its id |
 | `shikisha flow build DIR TEXT`, `shikisha flow build --plan ID` | start a build flow, from a text or an approved plan |
 | `shikisha flow review DIR [PR]` | start a review flow |

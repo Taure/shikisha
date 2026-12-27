@@ -47,6 +47,30 @@ models_test() ->
     ?assertMatch([#{size := large}], Decode((good(1))#{~"size" => ~"large"})),
     ?assertEqual([], Decode((good(1))#{~"size" => ~"huge"})).
 
+%% A conductor keeps what it last read, what it proposed and the flows it
+%% started. A file from before conductors has none of it.
+conductor_test() ->
+    Entry = conductor(1),
+    ?assertEqual(
+        [Entry], shikisha_flow_store:decode(iolist_to_binary(shikisha_flow_store:encode([Entry])))
+    ),
+    Decode = fun(Json) -> shikisha_flow_store:decode(file([Json])) end,
+    Json = json_entry(Entry),
+    Old = maps:without([~"seen", ~"proposal", ~"children"], good(1)),
+    ?assertMatch([#{seen := none, proposal := none, children := #{}}], Decode(Old)),
+    #{~"proposal" := Proposal} = Json,
+    Bad = [
+        Json#{~"seen" => ~"not a sha"},
+        Json#{~"proposal" => Proposal#{~"kind" => ~"conduct"}},
+        Json#{~"proposal" => Proposal#{~"size" => ~"huge"}},
+        Json#{~"proposal" => Proposal#{~"title" => ~"two\nlines\u0007"}},
+        Json#{~"proposal" => Proposal#{~"title" => binary:copy(~"t", 201)}},
+        Json#{~"children" => [#{~"id" => 7, ~"state" => ~"exploded"}]},
+        Json#{~"children" => [#{~"id" => -1, ~"state" => ~"done"}]},
+        Json#{~"children" => lists:duplicate(257, #{~"id" => 7, ~"state" => ~"done"})}
+    ],
+    ?assertEqual([], lists:append([Decode(One) || One <- Bad])).
+
 %% An entry with one field that is not what a flow saves is no flow; the
 %% others in the file still are.
 refused_test_() ->
@@ -154,7 +178,26 @@ entry(Id) ->
         files => [~"plan.md", ~"report-1.md", ~"diff-1.md", ~"review-1.md", ~"report-2.md"],
         started => 1798000000,
         spent => #{3 => {2, 0.5}, 4 => {1, 0}},
-        held => none
+        held => none,
+        seen => none,
+        proposal => none,
+        children => #{}
+    }.
+
+conductor(Id) ->
+    (entry(Id))#{
+        kind := conduct,
+        state := at_gate,
+        reason := proposed,
+        agents := #{author => vibe, reviewer => vibe},
+        sessions := #{author => 3},
+        step := none,
+        base := none,
+        branch := none,
+        files := [~"proposal.md"],
+        seen := binary:copy(~"ab", 32),
+        proposal := #{kind => build, size => small, title => ~"add x"},
+        children := #{7 => done, 9 => started}
     }.
 
 waiting(Id) ->

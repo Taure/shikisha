@@ -91,7 +91,7 @@
     cwd := binary(),
     home := binary(),
     bell := boolean(),
-    agent := shikisha_driver:agent(),
+    agent := shikisha_driver:agent() | conductor,
     find := find() | none,
     page := {term(), pos_integer(), [line()]} | none,
     files := [binary()],
@@ -210,7 +210,7 @@
 -define(KEYS, [
     {~"up down j k", ~"select a session"},
     {~"tab", ~"jump to the next session that waits on you"},
-    {~"n", ~"new session: directory, then a first prompt; tab picks the agent, then its mode"},
+    {~"n", ~"new session: directory, then a first prompt; tab picks the agent or a conductor"},
     {~"f  h  w", ~"new flow; h hands this session's talk to a flow; w what waits on you"},
     {~"i enter", ~"write a message; alt+enter adds a line"},
     {~"a  d  D", ~"allow or deny the oldest permission request; D says why"},
@@ -457,7 +457,7 @@ entries(#{sessions := Sessions} = View) ->
             text => gate(Info),
             where => Cwd,
             files => names(Info),
-            plan => maps:get(kind, Info, plan) =:= plan
+            kind => gated(maps:get(kind, Info, plan))
         }
      || #{id := Id, state := at_gate, cwd := Cwd} = Info <- Flows
     ],
@@ -466,6 +466,10 @@ entries(#{sessions := Sessions} = View) ->
      || #{id := Id, state := waiting, cwd := Cwd} = Info <- Flows
     ],
     [Entry || {_Since, Entry} <- lists:keysort(1, Asked ++ Turns)] ++ Gates ++ Slots.
+
+gated(build) -> build;
+gated(conduct) -> conduct;
+gated(_Kind) -> plan.
 
 flows(View) ->
     [
@@ -484,11 +488,13 @@ operators(_Info, _Id, _Roles) -> true.
 flowing(#{inbox := Entries}) ->
     length([Key || #{key := {Kind, _} = Key} <- Entries, Kind =:= gate orelse Kind =:= slot]).
 
-%% The flow and role of each session a flow opened.
+%% The flow and role of each session a flow opened. A conductor's session
+%% is not counted: it talks with the operator, who answers its turns.
 roles(Flows) ->
     #{
         Session => {Id, Role}
-     || #{id := Id, sessions := Sessions} <- Flows,
+     || #{id := Id, sessions := Sessions} = Flow <- Flows,
+        maps:get(kind, Flow, plan) =/= conduct,
         is_map(Sessions),
         Role := Session <- Sessions,
         is_integer(Session),
@@ -512,6 +518,10 @@ slot(#{id := Id} = Info) ->
 names(#{files := Files}) when is_list(Files) -> [Name || Name <- Files, is_binary(Name)];
 names(_Info) -> [].
 
+gate(#{id := Id, kind := conduct, proposal := #{kind := Kind, title := Title}} = Info) when
+    is_atom(Kind), is_binary(Title)
+->
+    format("flow ~b proposes a ~ts: ~ts~ts", [Id, Kind, Title, proposing(Info)]);
 gate(#{id := Id} = Info) ->
     Kind =
         case maps:get(kind, Info, plan) of
@@ -548,6 +558,21 @@ pairing(#{kind := build, size := Size, author := Author, reviewer := Reviewer, m
         played(#{agent => Reviewer, model => maps:get(reviewer, Models, <<>>)})
     );
 pairing(_Info) ->
+    <<>>.
+
+%% The roles of the flow a conductor's proposal would start.
+proposing(#{
+    proposal := #{kind := plan}, builds := #{author := Author, reviewer := Reviewer}
+}) ->
+    case {played(Author), played(Reviewer)} of
+        {{ok, Writes}, {ok, Reviews}} ->
+            format(" · ~ts writes the plan, ~ts reviews", [Writes, Reviews]);
+        _ ->
+            <<>>
+    end;
+proposing(#{size := Size, builds := #{author := Author, reviewer := Reviewer}}) ->
+    paired(<<>>, Size, played(Author), played(Reviewer));
+proposing(_Info) ->
     <<>>.
 
 paired(Lead, Size, {ok, Author}, {ok, Reviewer}) ->
@@ -1138,6 +1163,8 @@ input({paste, Pasted}, Kind, Text, Ui) ->
     {Ui#{mode := {input, Kind, <<Text/binary, Pasted/binary>>}}, []};
 input(tab, directory, _Text, #{agent := Agent} = Ui) ->
     {Ui#{agent := after_agent(Agent)}, []};
+input(tab, {prompt, _Dir, _Mode}, _Text, #{agent := conductor} = Ui) ->
+    {Ui, []};
 input(tab, {prompt, Dir, Mode}, Text, #{agent := Agent} = Ui) ->
     case shikisha_driver:modes(Agent) of
         [] -> {Ui, []};
@@ -1172,6 +1199,12 @@ submit({flow_back, Id}, Text, Ui) ->
     case string:trim(Text) of
         <<>> -> {Ui#{mode := {input, {flow_back, Id}, Text}, note := ~"say what to change"}, []};
         _ -> {Ui#{mode := inbox}, [{decide, Id, {back, Text}}]}
+    end;
+submit({prompt, Dir, _Mode}, Text, #{agent := conductor} = Ui) ->
+    Opts = #{kind => conduct, cwd => Dir},
+    case string:trim(Text) of
+        <<>> -> {Ui, [{flow, Opts}]};
+        _ -> {Ui, [{flow, Opts#{task => Text}}]}
     end;
 submit({prompt, Dir, Mode}, Text, #{agent := Agent} = Ui) ->
     Opts = #{cwd => Dir, prompt => Text, mode => Mode},
@@ -1273,8 +1306,12 @@ trim(Text, Where, Spaces) ->
         _ -> Text
     end.
 
+%% A conductor comes after the agents: a session that talks the work
+%% through and proposes the flows that do it.
 after_agent(Agent) ->
-    case lists:dropwhile(fun(Other) -> Other =/= Agent end, shikisha_driver:agents()) of
+    case
+        lists:dropwhile(fun(Other) -> Other =/= Agent end, shikisha_driver:agents() ++ [conductor])
+    of
         [Agent, Next | _] -> Next;
         _ -> hd(shikisha_driver:agents())
     end.
@@ -1367,22 +1404,26 @@ inbox_gate(_Key, _Id, Ui) ->
 %% A plan at its gate can be approved and built in one key. A build has no
 %% such key: approving it ships.
 built(Id, Ui) ->
-    case plan(Id, Ui) of
-        true -> {Ui, [{build, Id}]};
-        false -> {Ui, []}
+    case kind(Id, Ui) of
+        plan -> {Ui, [{build, Id}]};
+        _ -> {Ui, []}
     end.
 
-%% `1`, `2` and `3` set the size a plan at its gate is built at, and so
-%% the models its build runs.
+%% `1`, `2` and `3` set the size a plan at its gate is built at, or a
+%% conductor's proposal, and so the models its build runs.
 resized(Id, Digit, Ui) ->
     Size = lists:nth(Digit - $0, shikisha_config:sizes()),
-    case plan(Id, Ui) of
-        true -> {Ui, [{decide, Id, {size, Size}}]};
-        false -> {Ui, []}
+    case kind(Id, Ui) of
+        build -> {Ui, []};
+        none -> {Ui, []};
+        _ -> {Ui, [{decide, Id, {size, Size}}]}
     end.
 
-plan(Id, #{inbox := Entries}) ->
-    lists:member(true, [Plan || #{key := {gate, Gate}, plan := Plan} <- Entries, Gate =:= Id]).
+kind(Id, #{inbox := Entries}) ->
+    case [Kind || #{key := {gate, Gate}, kind := Kind} <- Entries, Gate =:= Id] of
+        [Kind | _] -> Kind;
+        [] -> none
+    end.
 
 %% A flow waiting for a session can be read and rejected, nothing more.
 inbox_slot(Key, Id, Ui) when Key =:= enter; Key =:= {char, $x} ->
@@ -2133,29 +2174,33 @@ footer(#{mode := {input, Kind, Text}, agent := Agent}, _Chosen, Cols) ->
 footer(#{mode := {flow, _, _, _}, note := Note}, _Chosen, _Cols) when Note =/= ~"" ->
     [{[yellow], <<" ", Note/binary>>}];
 footer(#{mode := {flow, Id, _, _}} = Ui, _Chosen, _Cols) ->
-    case plan(Id, Ui) of
-        true ->
+    case kind(Id, Ui) of
+        plan ->
             [
                 {
                     [bold, accent],
                     ~" a approve · b build · 1 2 3 size · x reject · s send back · tab file · esc"
                 }
             ];
-        false ->
+        conduct ->
+            [{[bold, accent], ~" a start it · 1 2 3 size · x drop · s answer · tab file · esc"}];
+        _ ->
             flow_footer()
     end;
 footer(#{mode := inbox, note := Note}, _Chosen, _Cols) when Note =/= ~"" ->
     [{[yellow], <<" ", Note/binary>>}];
 footer(#{mode := inbox, pick := {gate, Id}} = Ui, _Chosen, _Cols) when is_integer(Id) ->
-    case plan(Id, Ui) of
-        true ->
+    case kind(Id, Ui) of
+        plan ->
             [
                 {
                     [bold, accent],
                     ~" enter reads · a approve · b build · 1 2 3 size · x reject · s send back · esc"
                 }
             ];
-        false ->
+        conduct ->
+            [{[bold, accent], ~" enter reads · a start it · 1 2 3 size · x drop · s answer · esc"}];
+        _ ->
             gate_footer()
     end;
 footer(#{mode := inbox, pick := {gate, _}}, _Chosen, _Cols) ->
@@ -2213,6 +2258,8 @@ flow_footer() ->
 %% prompt, where it has modes to pick from.
 heading(directory, Agent) ->
     format(" directory (enter for here, tab agent: ~s)> ", [Agent]);
+heading({prompt, _Dir, _Mode}, conductor) ->
+    ~" first words to the conductor (enter for none)> ";
 heading({prompt, _Dir, _Mode} = Kind, Agent) ->
     case shikisha_driver:modes(Agent) of
         [] -> format(" prompt for ~s (enter for none)> ", [Agent]);
@@ -2379,6 +2426,12 @@ reason(not_text) ->
     ~"that file is not UTF-8 text";
 reason(not_regular) ->
     ~"that is not a regular file";
+reason(proposal_changed) ->
+    ~"the conductor wrote its proposal again: read it when its turn ends";
+reason(invalid_proposal) ->
+    ~"the proposal can no longer be read";
+reason(proposal_too_long) ->
+    ~"the proposal is too long to start a flow from";
 reason(not_a_plan) ->
     ~"only a plan flow is built from its gate";
 reason(not_approved) ->

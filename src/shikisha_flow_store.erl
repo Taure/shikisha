@@ -23,7 +23,7 @@
 -type entry() :: #{
     id := pos_integer(),
     kind := shikisha_flow:kind(),
-    state := briefing | authoring | reviewing | waiting | at_gate | shipping,
+    state := briefing | talking | authoring | reviewing | waiting | at_gate | shipping,
     cwd := binary(),
     dir := binary(),
     task := binary(),
@@ -42,7 +42,10 @@
     files := [binary()],
     started := integer(),
     spent := #{shikisha_session:id() => {non_neg_integer(), number()}},
-    held := held() | none
+    held := held() | none,
+    seen := binary() | none,
+    proposal := #{kind := plan | build, size := shikisha_config:size(), title := binary()} | none,
+    children := #{shikisha_flow:id() => shikisha_flow:state() | started}
 }.
 
 -export_type([entry/0, step/0]).
@@ -54,7 +57,7 @@
 -define(ROUNDS_MAX, 100).
 -define(TEXT_BYTES, 65536).
 -define(URL_BYTES, 2048).
--define(STATES, [briefing, authoring, reviewing, waiting, at_gate, shipping]).
+-define(STATES, [briefing, talking, authoring, reviewing, waiting, at_gate, shipping]).
 -define(HELD_STATES, [briefing, authoring, reviewing, shipping]).
 %% What a flow at its gate or done may give as its reason.
 -define(REASONS, [
@@ -70,8 +73,26 @@
     rejected,
     shipped,
     at_capacity,
-    low_memory
+    low_memory,
+    proposed,
+    closed
 ]).
+%% What a conductor last heard a flow it started was at.
+-define(CHILD_STATES, [
+    started,
+    preparing,
+    briefing,
+    authoring,
+    reviewing,
+    waiting,
+    at_gate,
+    shipping,
+    done,
+    rejected,
+    failed
+]).
+-define(CHILDREN_MAX, 256).
+-define(SHA, ~B"^[0-9a-f]{64}\z").
 -define(ROLES, [sparring, author, reviewer]).
 -define(FILE_NAME, ~B"^[a-z]{2,8}(-[0-9]{1,6})?\.md\z").
 -define(BASE, ~B"^[0-9a-f]{7,64}\z").
@@ -129,11 +150,18 @@ parsed(Bytes) ->
         error:_ -> {error, not_a_flows_file}
     end.
 
-json(#{step := Step, spent := Spent, reason := Reason, held := Held} = Entry) ->
+json(
+    #{step := Step, spent := Spent, reason := Reason, held := Held, children := Children} = Entry
+) ->
     Plain = maps:map(
-        fun(_Key, Value) -> nullable(Value) end, maps:without([step, spent, reason, held], Entry)
+        fun(_Key, Value) -> nullable(Value) end,
+        maps:without([step, spent, reason, held, children], Entry)
     ),
     Plain#{
+        children => [
+            #{id => Child, state => Now}
+         || Child := Now <- maps:iterator(Children, ordered)
+        ],
         reason => Reason,
         step => step_json(Step),
         held => step_json(Held),
@@ -158,7 +186,7 @@ entry(#{~"id" := Id} = Json) when is_integer(Id), Id > 0, Id =< ?COUNT_MAX ->
         {ok, Reviewer} = shikisha_driver:agent(maps:get(~"reviewer", maps:get(~"agents", Json))),
         Entry = #{
             id => Id,
-            kind => named(maps:get(~"kind", Json), [plan, build]),
+            kind => named(maps:get(~"kind", Json), [plan, build, conduct]),
             state => named(maps:get(~"state", Json), ?STATES),
             cwd => path(maps:get(~"cwd", Json)),
             dir => Dir,
@@ -178,7 +206,10 @@ entry(#{~"id" := Id} = Json) when is_integer(Id), Id > 0, Id =< ?COUNT_MAX ->
             files => [name(Name) || Name <- list(maps:get(~"files", Json))],
             started => started(maps:get(~"started", Json)),
             spent => spent(maps:get(~"spent", Json)),
-            held => held(maps:get(~"held", Json, null), Dir)
+            held => held(maps:get(~"held", Json, null), Dir),
+            seen => matched(maps:get(~"seen", Json, null), ?SHA),
+            proposal => proposal(maps:get(~"proposal", Json, null)),
+            children => children(maps:get(~"children", Json, []))
         },
         true = waits(Entry),
         {ok, Entry}
@@ -194,6 +225,27 @@ models(Json, Author, Reviewer) when is_map(Json) ->
     #{
         author => shikisha_driver:model(Author, maps:get(~"author", Json, <<>>)),
         reviewer => shikisha_driver:model(Reviewer, maps:get(~"reviewer", Json, <<>>))
+    }.
+
+proposal(null) ->
+    none;
+proposal(#{} = Json) ->
+    {ok, Title} = title(maps:get(~"title", Json)),
+    #{
+        kind => named(maps:get(~"kind", Json), [plan, build]),
+        size => named(maps:get(~"size", Json), shikisha_config:sizes()),
+        title => Title
+    }.
+
+title(Title) when is_binary(Title), byte_size(Title) =< 200 ->
+    true = shikisha_proto:valid(Title),
+    true = shikisha_flow:plain(Title),
+    {ok, Title}.
+
+children(List) when is_list(List), length(List) =< ?CHILDREN_MAX ->
+    #{
+        session(Child) => named(Now, ?CHILD_STATES)
+     || #{~"id" := Child, ~"state" := Now} <- List
     }.
 
 sized(null) -> none;

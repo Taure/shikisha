@@ -319,11 +319,13 @@ prompt(Text) ->
 %% "lazy author", and ends with a size when the task says "sized small". A
 %% review says REVISE the first time when the task says "revise once", and
 %% ACCEPT otherwise, and sizes the work again when the task says "resize
-%% large". A pull request is a URL.
+%% large". A pull request is a URL. A conductor proposes a build at once,
+%% and first a proposal it cannot read when the task says "propose junk".
 flow(Text) ->
-    case binary:split(Text, ~"Write to: ") of
+    case binary:split(Text, [~"Write to: ", ~"The proposal goes to: "]) of
         [Before, Path] ->
             case filename:basename(Path) of
+                ~"proposal.md" -> propose(Before, Path);
                 <<"review", _/binary>> -> review(Before, Path);
                 ~"pr.md" -> file:write_file(Path, ~"https://example.invalid/pull/1\n");
                 _ -> plan(Before, Path)
@@ -344,6 +346,16 @@ plan(Before, Path) ->
                     _ -> ~"\nSIZE: small\n"
                 end,
             file:write_file(Path, [~"a plan\n", Size])
+    end.
+
+propose(Before, Path) ->
+    case binary:match(Before, ~"propose junk") of
+        nomatch ->
+            file:write_file(
+                Path, ~"KIND: build\nSIZE: small\nTITLE: add x\n\n## Goal\n\nx works\n"
+            );
+        _ ->
+            file:write_file(Path, ~"KIND: deploy\nTITLE: x\n\nspec\n")
     end.
 
 review(Before, Path) ->
