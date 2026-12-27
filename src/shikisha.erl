@@ -392,7 +392,7 @@ script() ->
 
 -spec reloaded(term()) -> {ok, iodata()} | {error, iodata()}.
 reloaded({ok, #{loaded := []}}) ->
-    {ok, "the daemon already runs this build"};
+    {ok, "the daemon already runs this build; it read the config file again"};
 reloaded({ok, #{loaded := Modules, detached := Detached} = Reply}) when is_list(Modules) ->
     From =
         case Reply of

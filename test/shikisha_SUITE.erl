@@ -74,6 +74,7 @@
     flow_build_plan/1,
     flow_approve_build/1,
     flow_sizes/1,
+    flow_conduct/1,
     flow_build_refused/1,
     closed_port/1
 ]).
@@ -150,6 +151,7 @@ all() ->
         flow_build_plan,
         flow_approve_build,
         flow_sizes,
+        flow_conduct,
         flow_build_refused,
         closed_port
     ].
@@ -179,6 +181,7 @@ end_per_testcase(_Case, _Config) ->
     ok = application:unset_env(shikisha, flow_rounds),
     ok = application:unset_env(shikisha, models),
     ok = application:unset_env(shikisha, flow_pairs),
+    ok = application:unset_env(shikisha, conductor),
     _ = [shikisha:stop_session(Id) || #{id := Id} <- shikisha:sessions()],
     until(fun() -> shikisha:sessions() =:= [] end).
 
@@ -1245,6 +1248,59 @@ flow_sizes(Config) ->
 
 sized(Flow, Size) ->
     shikisha:decide(Flow, {size, Size}).
+
+%% A conductor talks in its own session and proposes; a proposal it cannot
+%% read is sent back to it. The operator starts what the gate showed and
+%% nothing written since, and the conductor hears how the flow it started
+%% goes. Closing its session ends it.
+flow_conduct(Config) ->
+    Repo = git_repo(Config, "conduct"),
+    ok = application:set_env(shikisha, conductor, #{agent => vibe, model => <<>>}),
+    {ok, Id} = shikisha:start_flow(#{kind => conduct, cwd => Repo, task => ~"propose junk"}),
+    #{
+        kind := conduct,
+        reason := proposed,
+        size := small,
+        proposal := #{kind := build, size := small, title := ~"add x"},
+        builds := #{author := #{agent := opencode}, reviewer := #{agent := vibe}},
+        files := [~"proposal.md"],
+        sessions := #{author := Session},
+        dir := Dir
+    } = flow(Id, at_gate),
+    #{title := Title, agent := vibe} = info(Session),
+    ?assertEqual(<<"conductor of flow ", (integer_to_binary(Id))/binary>>, Title),
+    until(fun() -> said(Session, ~"shikisha: the proposal could not be read: KIND") end),
+    ok = sized(Id, large),
+    #{size := large, proposal := #{size := large}} = shikisha:flow(Id),
+    {error, invalid_size} = sized(Id, huge),
+    {error, not_a_plan} = shikisha:build(Id),
+    ok = file:write_file(
+        filename:join(Dir, "proposal.md"), ~"KIND: plan\nSIZE: medium\nTITLE: redo y\n\nspec\n"
+    ),
+    {error, proposal_changed} = shikisha:decide(Id, approve),
+    #{state := at_gate, proposal := #{kind := plan, title := ~"redo y"}} = shikisha:flow(Id),
+    ok = shikisha:decide(Id, approve),
+    #{state := talking} = shikisha:flow(Id),
+    [#{id := Child, kind := plan}] = [
+        Flow
+     || #{id := Other} = Flow <- shikisha:flows(), Other > Id
+    ],
+    until(fun() ->
+        said(Session, <<"shikisha: the operator started flow ", (integer_to_binary(Child))/binary>>)
+    end),
+    #{sessions := #{author := Planner}} = flow(Child, at_gate),
+    ?assert(said(Planner, ~"redo y")),
+    until(fun() ->
+        said(
+            Session,
+            <<"shikisha: flow ", (integer_to_binary(Child))/binary, " (plan) is at its gate">>
+        )
+    end),
+    ok = shikisha:decide(Child, {reject, ~"not now"}),
+    until(fun() -> said(Session, ~"(plan) was rejected") end),
+    ok = shikisha:stop_session(Session),
+    #{reason := closed} = flow(Id, done),
+    until(fun() -> shikisha:sessions() =:= [] end).
 
 authoring(#{sessions := #{author := _}}) -> true;
 authoring(_Info) -> false.

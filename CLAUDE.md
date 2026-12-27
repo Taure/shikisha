@@ -66,7 +66,7 @@ console is a client that attaches over a unix socket and can detach.
 - `shikisha_tui`: raw-mode terminal process. Reads keys, runs the reducer,
   performs the actions through `shikisha_client`, paints the frame.
 - `shikisha_flow`: one `gen_statem` per flow (`docs/flows.md`), of kind
-  `plan` or `build`. Opens its sessions through the fleet, gives each step a
+  `plan`, `build` or `conduct` (a session that proposes flows). Opens its sessions through the fleet, gives each step a
   prompt that names the file to write, reads that file and the verdict line,
   and waits at the gate for the operator. It never answers a permission
   request.
@@ -212,6 +212,14 @@ console is a client that attaches over a unix socket and can detach.
   large` (`shikisha_flow:sized/1`) and from the operator, and only picks a
   pair the config sets: no model name is ever taken from what an agent
   writes. Keep `sized_test_`, `pairs_test` and `flow_sizes` passing.
+- A conductor's proposal (`shikisha_flow:proposal/1`) is read trusting
+  nothing: `KIND` and `SIZE` from closed sets, a one-line `TITLE` without
+  control characters, a spec. Approving starts only the text the operator
+  saw at the gate (its sha256 is `seen`); one written since is refused with
+  `proposal_changed`. The size only picks a pair of the config. A child flow
+  is started through `shikisha_flows`, a build from a spec only by
+  `start_spec/1`, which no peer reaches. Keep `proposal_test_`,
+  `conductor_test` and `flow_conduct` passing.
 - A request of an agent that is not a permission request is answered with
   an error: the driver declares no client capabilities, so it reads no file
   and runs no terminal for an agent. Keep `other_requests_test` passing.

@@ -484,7 +484,8 @@ start_agent_test() ->
     Picked = type([tab], Asking),
     ?assertMatch(#{agent := opencode, mode := {input, directory, ~""}}, Picked),
     ?assertMatch(#{agent := vibe}, type([tab], Picked)),
-    ?assertMatch(#{agent := claude}, type([tab, tab], Picked)),
+    ?assertMatch(#{agent := conductor}, type([tab, tab], Picked)),
+    ?assertMatch(#{agent := claude}, type([tab, tab, tab], Picked)),
     Prompted = type([enter, {char, $g}, {char, $o}], Picked),
     ?assertEqual(Prompted, type([tab], Prompted)),
     {Started, Actions} = shikisha_screen:key(enter, Prompted, []),
@@ -995,6 +996,79 @@ gate_size_test() ->
     {Open, []} = shikisha_screen:key(enter, Ui, []),
     Read = shikisha_screen:seek(Open, View, {200, 24}),
     ?assertMatch({_, [{decide, 2, {size, medium}}]}, shikisha_screen:key({char, $2}, Read, [])).
+
+%% A conductor is picked after the agents. It is started as a flow, with
+%% what was typed as its first words, and tab at its prompt picks nothing.
+conductor_start_test() ->
+    {Asking, []} = shikisha_screen:key({char, $n}, ui(), []),
+    Picked = type([tab, tab, tab], Asking),
+    ?assertMatch(#{agent := conductor}, Picked),
+    Prompted = type([enter, {char, $g}, {char, $o}], Picked),
+    ?assertEqual(Prompted, type([tab], Prompted)),
+    [Footer] =
+        shikisha_screen:frame(Prompted, view([], []), {80, 24}) --
+            shikisha_screen:frame(Prompted#{mode := normal}, view([], []), {80, 24}),
+    ?assertMatch(<<" first words to the conductor (enter for none)> go", _/binary>>, text(Footer)),
+    ?assertMatch(
+        {_, [{flow, #{kind := conduct, cwd := ~"/work", task := ~"go"}}]},
+        shikisha_screen:key(enter, Prompted, [])
+    ),
+    Silent = type([enter], Picked),
+    ?assertEqual(
+        [{flow, #{kind => conduct, cwd => ~"/work"}}],
+        element(2, shikisha_screen:key(enter, Silent, []))
+    ).
+
+%% A conductor's proposal waits at its gate: `a` starts it, `1` `2` `3`
+%% size it and `b` does nothing. The conductor's own session is the
+%% operator's to answer, so its finished turn is in the inbox.
+conductor_gate_test() ->
+    Deep = #{agent => opencode, model => ~"berget/deepseek-ai/DeepSeek-V4.1-Flash"},
+    Medium = #{agent => vibe, model => ~"mistral-medium-latest"},
+    Conductor = (flow(5, at_gate))#{
+        kind := conduct,
+        reason := proposed,
+        sessions := #{author => 7},
+        size => small,
+        proposal => #{kind => build, size => small, title => ~"add x"},
+        builds => #{author => Deep, reviewer => Medium}
+    },
+    View = (view([session(7)], []))#{flows => [Conductor]},
+    Ui = (shikisha_screen:seek(ui(), View, {200, 24}))#{mode := inbox},
+    Seen = shikisha_screen:seek(Ui, View, {200, 24}),
+    Text = iolist_to_binary([text(Line) || Line <- shikisha_screen:frame(Seen, View, {200, 24})]),
+    ?assertNotEqual(nomatch, binary:match(Text, ~"7 finished its turn")),
+    ?assertNotEqual(
+        nomatch,
+        binary:match(
+            Text,
+            ~"flow 5 proposes a build: add x · small: opencode:DeepSeek-V4.1-Flash writes, vibe:mistral-medium-latest reviews"
+        )
+    ),
+    OnGate = shikisha_screen:seek(type([down], Seen), View, {200, 24}),
+    ?assertMatch(#{pick := {gate, 5}}, OnGate),
+    ?assertEqual(
+        ~" enter reads · a start it · 1 2 3 size · x drop · s answer · esc",
+        text(lists:last(shikisha_screen:frame(OnGate, View, {200, 24})))
+    ),
+    ?assertMatch({_, [{decide, 5, approve}]}, shikisha_screen:key({char, $a}, OnGate, [])),
+    ?assertMatch({_, [{decide, 5, {size, large}}]}, shikisha_screen:key({char, $3}, OnGate, [])),
+    ?assertMatch({_, []}, shikisha_screen:key({char, $b}, OnGate, [])),
+    Plan = Conductor#{proposal := #{kind => plan, size => medium, title => ~"redo y"}},
+    PlanView = View#{flows := [Plan]},
+    PlanText = iolist_to_binary([
+        text(Line)
+     || Line <- shikisha_screen:frame(
+            shikisha_screen:seek(Ui, PlanView, {200, 24}), PlanView, {200, 24}
+        )
+    ]),
+    ?assertNotEqual(
+        nomatch,
+        binary:match(
+            PlanText,
+            ~"flow 5 proposes a plan: redo y · opencode:DeepSeek-V4.1-Flash writes the plan, vibe:mistral-medium-latest reviews"
+        )
+    ).
 
 inbox_pick_test() ->
     View = (view([], []))#{flows => [flow(2, at_gate), flow(4, at_gate)]},

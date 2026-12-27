@@ -3,7 +3,7 @@
 
 -include_lib("kernel/include/logger.hrl").
 
--export([start_link/0, start/1, pid/1, list/0, list/1, keep/1, forget/1]).
+-export([start_link/0, start/1, start_spec/1, pid/1, list/0, list/1, keep/1, forget/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, code_change/3]).
 
 -spec start_link() -> gen_server:start_ret().
@@ -21,6 +21,14 @@ start(#{kind := build, plan := Plan} = Opts) ->
     end;
 start(Opts) ->
     started(maps:without([spec], Opts)).
+
+%% A build from the spec of a conductor's proposal, which the conductor's
+%% flow read itself. Never reached from a peer: `start/1` drops a spec.
+-spec start_spec(map()) -> {ok, shikisha_flow:id()} | {error, term()}.
+start_spec(#{kind := build, spec := Spec, cwd := Cwd} = Opts) when
+    is_binary(Spec), is_binary(Cwd)
+->
+    started(maps:with([kind, spec, cwd, size, task], Opts)).
 
 started(Opts) ->
     case gen_server:call(?MODULE, {start, Opts}, infinity) of

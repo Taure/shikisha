@@ -295,6 +295,16 @@ act([{build, Plan} = Action | Actions], Ui, Client) ->
                 shikisha_screen:reason(unknown)
         end,
     act(Actions, Ui#{note := Note}, Client);
+act([{flow, #{kind := conduct}} = Action | Actions], Ui, Client) ->
+    case shikisha_client:call(Client, Action) of
+        {ok, Id} when is_integer(Id) ->
+            Note = <<"conductor started as flow ", (integer_to_binary(Id))/binary>>,
+            act(Actions, conductor(Client, Id, Ui#{note := Note}), Client);
+        {error, Reason} ->
+            act(Actions, Ui#{note := shikisha_screen:reason(Reason)}, Client);
+        _ ->
+            act(Actions, Ui#{note := shikisha_screen:reason(unknown)}, Client)
+    end;
 act([{flow, _} = Action | Actions], Ui, Client) ->
     Note =
         case shikisha_client:call(Client, Action) of
@@ -311,6 +321,20 @@ act([Action | Actions], Ui, Client) ->
     end;
 act([], Ui, _Client) ->
     Ui.
+
+%% The conductor's session is selected, so that the operator talks to it.
+conductor(Client, Id, Ui) ->
+    case shikisha_client:call(Client, flows) of
+        Flows when is_list(Flows) ->
+            case
+                [Session || #{id := Flow, sessions := #{author := Session}} <- Flows, Flow =:= Id]
+            of
+                [Session | _] when is_integer(Session) -> shikisha_screen:select(Session, Ui);
+                _ -> Ui
+            end;
+        _ ->
+            Ui
+    end.
 
 decided(Id, approve) ->
     <<"flow ", (integer_to_binary(Id))/binary, " approved">>;

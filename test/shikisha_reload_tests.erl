@@ -134,7 +134,7 @@ reloaded_test_() ->
     end,
     [
         ?_assertEqual(
-            {ok, ~"the daemon already runs this build"},
+            {ok, ~"the daemon already runs this build; it read the config file again"},
             Said({ok, #{loaded => [], detached => false}})
         ),
         ?_assertEqual(

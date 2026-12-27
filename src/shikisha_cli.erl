@@ -16,6 +16,7 @@
     | {allow, id(), binary()}
     | {deny, id(), binary()}
     | {deny, id(), binary(), binary()}
+    | {conduct, map()}
     | {flow_plan, map()}
     | {flow_build, map()}
     | flows
@@ -53,6 +54,7 @@ usage() ->
     "       shikisha close ID                    close a session for good, as x does in the console\n"
     "       shikisha allow ID REQUEST            allow that request, named as ls and show print it\n"
     "       shikisha deny ID REQUEST [REASON]    deny it, and tell the session why\n"
+    "       shikisha conduct DIR [TEXT]           open a conductor in DIR: talk the work through, it proposes flows\n"
     "       shikisha flow plan [--author ROLE] [--reviewer ROLE] DIR TEXT\n"
     "                                            start a plan flow in DIR; prints its id\n"
     "       shikisha flow plan [--author ROLE] [--reviewer ROLE] --from ID\n"
@@ -89,7 +91,9 @@ placed({ok, {new, #{cwd := Dir} = Opts}}, Here) ->
         {_, none} -> usage;
         {_, _} -> {ok, {new, Opts#{cwd := filename:absname(Dir, Here)}}}
     end;
-placed({ok, {Flow, #{cwd := Dir} = Opts}}, Here) when Flow =:= flow_plan; Flow =:= flow_build ->
+placed({ok, {Flow, #{cwd := Dir} = Opts}}, Here) when
+    Flow =:= flow_plan; Flow =:= flow_build; Flow =:= conduct
+->
     case {filename:pathtype(Dir), Here} of
         {absolute, _} -> {ok, {Flow, Opts}};
         {_, none} -> usage;
@@ -111,6 +115,11 @@ words([~"ls"]) ->
     {ok, ls};
 words([~"new" | Rest]) ->
     flagged(Rest, #{});
+words([~"conduct", <<C, _/binary>> = Dir | Words]) when C =/= $- ->
+    case spaced(Words) of
+        blank -> {ok, {conduct, #{cwd => Dir}}};
+        Task -> {ok, {conduct, #{cwd => Dir, task => Task}}}
+    end;
 words([~"flows"]) ->
     {ok, flows};
 words([~"flow", ~"plan" | Rest]) ->
@@ -315,6 +324,7 @@ request({close, _Id} = Close) -> Close;
 request({allow, _Id, _Request} = Allow) -> Allow;
 request({deny, _Id, _Request} = Deny) -> Deny;
 request({deny, _Id, _Request, _Text} = Deny) -> Deny;
+request({conduct, Opts}) -> {flow, Opts#{kind => conduct}};
 request({flow_plan, Opts}) -> {flow, Opts};
 request({flow_build, Opts}) -> {flow, Opts#{kind => build}};
 request(flows) -> flows;
@@ -354,7 +364,7 @@ replied({wait, _Id, _Seconds}, {ok, State}) when is_atom(State) ->
 replied({new, _Opts}, {ok, Id}) when is_integer(Id) ->
     {ok, [integer_to_binary(Id), $\n]};
 replied({Flow, _Opts}, {ok, Id}) when
-    is_integer(Id), (Flow =:= flow_plan orelse Flow =:= flow_build)
+    is_integer(Id), (Flow =:= flow_plan orelse Flow =:= flow_build orelse Flow =:= conduct)
 ->
     {ok, [integer_to_binary(Id), $\n]};
 replied(flows, Flows) when is_list(Flows) ->
@@ -369,6 +379,7 @@ replied(Command, ok) when
     element(1, Command) =/= new,
     element(1, Command) =/= wait,
     element(1, Command) =/= flow_plan,
+    element(1, Command) =/= conduct,
     element(1, Command) =/= flow_build,
     element(1, Command) =/= flow_approve_build,
     element(1, Command) =/= flow_wait
@@ -450,6 +461,7 @@ money(_Cost) ->
     ~"-".
 
 kind(build) -> ~"build";
+kind(conduct) -> ~"conduct";
 kind(_Kind) -> ~"plan".
 
 reason(Reason) when is_atom(Reason) -> atom_to_binary(Reason);

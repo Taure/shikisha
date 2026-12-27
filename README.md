@@ -58,6 +58,7 @@ _build/default/bin/shikisha
 | `shikisha close ID` | close a session for good, as `x` does in the console; a flow it belongs to fails |
 | `shikisha allow ID REQUEST` | allow that permission request |
 | `shikisha deny ID REQUEST [REASON]` | deny it, and tell the session why |
+| `shikisha conduct DIR [TEXT]` | open a conductor in `DIR`, `TEXT` its first words: it talks the work through and proposes flows; prints its flow's id |
 | `shikisha flow plan [--author AGENT] [--reviewer AGENT] DIR TEXT` | start a plan flow in `DIR`; prints its id |
 | `shikisha flow plan [--author AGENT] [--reviewer AGENT] --from ID` | have session `ID` write a spec of what you talked about, then plan from it |
 | `shikisha flow build [--author AGENT] [--reviewer AGENT] DIR TEXT` | start a build flow in a worktree beside `DIR`'s repository |
@@ -71,7 +72,7 @@ _build/default/bin/shikisha
 
 | Key | Action |
 | --- | --- |
-| `n` | new session: directory, then an optional first prompt; `tab` at the directory picks the agent |
+| `n` | new session: directory, then an optional first prompt; `tab` at the directory picks the agent, or a conductor that proposes flows |
 | `f` | new flow: directory, then the task |
 | `h` | hand the selected session's talk to a flow: it writes `spec.md`, the flow plans from it |
 | `w` | what waits on you: permission requests (a flow's say which flow and role), finished turns, flows at their gate or waiting for a session; on a flow `enter` reads its files (`tab` the next one), `a` approves it, `b` approves a plan and starts its build, `x` rejects it, `s` sends it back with a note |
@@ -196,6 +197,14 @@ each role for a plan and for a build of each size, and `--author`,
 plan ends with its size; the gate says the size and the models the build
 will run, `1` `2` `3` change it and `b` builds with it. The files and an
 event log are in `.shikisha/flows/` of `DIR`.
+
+To decide what to do before anything runs, open a conductor: `n`, then
+`tab` to `conductor` in the console, or `shikisha conduct DIR [TEXT]`. It is
+a session that talks the work through with you and changes nothing; when you
+agree it writes a proposal (kind, size, title, spec) and waits in the inbox.
+`a` starts the plan or build flow it proposes, on the models of its size,
+`1` `2` `3` change the size, `x` drops it and `s` answers it. The conductor
+is told how the flows it started go. See `docs/flows.md`.
 
 To think something through first, talk it over in an ordinary session, then
 press `h` on it (or `shikisha flow plan --from ID`). That session writes a
