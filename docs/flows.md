@@ -338,13 +338,14 @@ spends no tokens. Then it goes to its gate:
 | `unwatched` | `gh` gave no answer five looks in a row (not found, not logged in, offline) |
 
 A pull request merged or closed on GitHub meanwhile ends the flow
-(`merged`, `pr_closed`). At the gate `m` merges (`shikisha flow merge ID`,
+(`merged`, `pr_closed`). At the gate `M` merges (`shikisha flow merge ID`,
 the `merge` decision): `gh pr merge URL --squash --delete-branch`, only
 from `green`, `no_checks` or `merge_failed`. `a` does not merge. `s` sends
 it back: a new author session is told the pull request, the branch, the
 note and the checks file, fixes, pushes the same branch, reports, and the
 flow watches again. `x` ends the flow and leaves the pull request open.
-Nothing merges without `m`. A pull request of another host ends the flow
+Nothing merges without `M`, a shifted key so that `m`, which switches a
+session's mode in the list, is never a merge. A pull request of another host ends the flow
 at `shipped`, as before.
 
 ## Plans read the default branch
