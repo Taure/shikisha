@@ -24,8 +24,10 @@ agent_test_() ->
         ?_assertEqual(error, shikisha_driver:agent(#{})),
         ?_assertEqual(shikisha_proto:modes(), shikisha_driver:modes(claude)),
         ?_assertEqual([], shikisha_driver:modes(opencode)),
-        ?_assertEqual([~"accept-edits", ~"ask"], shikisha_driver:modes(vibe)),
-        ?_assertEqual([~"accept-edits", ~"ask"], shikisha_driver:modes(~"vibe")),
+        ?_assertEqual([~"accept-edits", ~"ask", ~"smart-approve"], shikisha_driver:modes(vibe)),
+        ?_assertEqual(
+            [~"accept-edits", ~"ask", ~"smart-approve"], shikisha_driver:modes(~"vibe")
+        ),
         ?_assertEqual([], shikisha_driver:modes(~"nobody")),
         ?_assertEqual(["opencode", "acp"], shikisha_driver:command(opencode)),
         ?_assertEqual(["vibe-acp"], shikisha_driver:command(vibe)),
@@ -98,7 +100,7 @@ never_grants_test_() ->
     ].
 
 skipping() ->
-    [~"bypassPermissions", ~"dontAsk", ~"auto-approve", ~"smart-approve", ~"yolo"].
+    [~"bypassPermissions", ~"dontAsk", ~"auto-approve", ~"yolo"].
 
 asking(shikisha_claude) ->
     {_, State} = shikisha_claude:open(start()),

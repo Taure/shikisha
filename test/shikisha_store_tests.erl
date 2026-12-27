@@ -102,7 +102,8 @@ agents_test_() ->
             [Other#{agent := vibe}], decode([Other#{agent := vibe, mode := ~"auto-approve"}])
         ),
         ?_assertEqual(
-            [Other#{agent := vibe}], decode([Other#{agent := vibe, mode := ~"smart-approve"}])
+            [Other#{agent := vibe, mode := ~"smart-approve"}],
+            decode([Other#{agent := vibe, mode := ~"smart-approve"}])
         ),
         ?_assertEqual([], decode([Other#{session_id := ~"with space"}])),
         ?_assertEqual([], decode([Other#{session_id := binary:copy(~"x", 257)}])),

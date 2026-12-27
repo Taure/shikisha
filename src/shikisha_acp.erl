@@ -31,7 +31,7 @@
 -define(TOOLS_MAX, 256).
 -define(TEXT_BYTES, (256 bsl 10)).
 -define(OUT_MAX, (1 bsl 20)).
--define(ASKING, [~"accept-edits", ~"ask"]).
+-define(ASKING, [~"accept-edits", ~"ask", ~"smart-approve"]).
 -define(NOT_FOUND, -32002).
 -define(NO_METHOD, -32601).
 
@@ -61,8 +61,10 @@
 
 %% The modes of an agent are its own, and some of them answer requests by
 %% themselves. An operator may pick those of an agent that are known to ask:
-%% for Vibe the one it starts in, which approves edits of files, and the one
-%% that asks for everything. Of OpenCode none is known yet.
+%% for Vibe the one it starts in, which approves edits of files, the one
+%% that asks for everything, and `smart-approve`, where a model runs the
+%% calls it holds safe, refuses the risky ones and asks for the rest, as
+%% `auto` does for claude. Of OpenCode none is known yet.
 -spec modes(shikisha_driver:agent()) -> [binary()].
 modes(vibe) ->
     ?ASKING;

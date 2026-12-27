@@ -390,7 +390,8 @@ modes(Current) ->
             #{id => ~"ask", name => ~"Ask"},
             #{id => ~"accept-edits", name => ~"Accept Edits"},
             #{id => ~"plan", name => ~"Plan"},
-            #{id => ~"auto-approve", name => ~"Auto approve"}
+            #{id => ~"auto-approve", name => ~"Auto approve"},
+            #{id => ~"smart-approve", name => ~"Smart approve"}
         ]
     }.
 

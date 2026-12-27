@@ -245,9 +245,14 @@ What is different for such an agent:
 - Its modes are its own, and some of them approve things by themselves. The
   list shows the mode the agent reports. For Vibe you can pick between
   `accept-edits`, which it starts in and which approves edits of files
-  without asking, and `ask`, with `tab` at the prompt of a new session or `m`
-  on a running one. Vibe's `smart-approve` and `auto-approve` are never set
-  from shikisha. The mode you picked is asked for again each time the agent
+  without asking, `ask`, and `smart-approve`, Vibe's counterpart of claude's
+  `auto`: a Mistral model runs the calls it holds safe, refuses the risky
+  ones it was not asked for, and asks you for writes that decide what runs
+  later, writes outside the project, a call it refused before and after
+  three refusals in a row. A question left unanswered for five minutes is a
+  refusal. Pick a mode with `tab` at the prompt of a new session, `m` on a
+  running one or `--mode`. Vibe's `auto-approve` is never set from
+  shikisha. The mode you picked is asked for again each time the agent
   is started anew, also when it had moved itself to another. Even in `ask`, Vibe runs commands it holds to be harmless,
   such as `ls`, without asking. For OpenCode no mode is set yet.
 - A permission request is allowed for the one call it names. The agent's own
