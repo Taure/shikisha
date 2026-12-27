@@ -1,0 +1,34 @@
+#!/usr/bin/env escript
+%%! -noshell
+
+%% The `gh` a landing runs, answered from files in $FAKE_GH_DIR: `checks.json`
+%% for `pr checks` (none there is "no checks reported"), `view.json` for
+%% `pr view`. `pr merge` is logged to `merged` and fails while `merge_fails`
+%% is there.
+main(["pr", "checks", _Url | _]) ->
+    case file:read_file(path("checks.json")) of
+        {ok, Json} ->
+            io:put_chars(Json),
+            halt(0);
+        {error, _} ->
+            io:put_chars(standard_error, "no checks reported on the 'x' branch\n"),
+            halt(1)
+    end;
+main(["pr", "view", _Url | _]) ->
+    {ok, Json} = file:read_file(path("view.json")),
+    io:put_chars(Json),
+    halt(0);
+main(["pr", "merge" | _] = Args) ->
+    case filelib:is_regular(path("merge_fails")) of
+        true ->
+            io:put_chars("the base branch policy prohibits the merge\n"),
+            halt(1);
+        false ->
+            ok = file:write_file(path("merged"), [lists:join(" ", Args), $\n], [append]),
+            halt(0)
+    end;
+main(_Args) ->
+    halt(2).
+
+path(Name) ->
+    filename:join(os:getenv("FAKE_GH_DIR"), Name).

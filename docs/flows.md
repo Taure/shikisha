@@ -318,6 +318,35 @@ calls the registry that is starting it. Where the default branch has moved
 since the plan read it, the author is told by how many commits, and to
 check that the plan still fits.
 
+## Landing
+
+A pull request of github.com (`https://github.com/OWNER/REPO/pull/N` and
+nothing else, `shikisha_flow_gh:pr/1`) is not the end of a build or a
+task. The flow closes its sessions and goes to `landing`, where the daemon
+runs `gh` itself, by its full path, from `/`, so that no checkout is taken
+for the repository: every minute `gh pr checks URL --json name,bucket,link`,
+and once the checks end, `gh pr view URL --json state,mergeable`. Watching
+spends no tokens. Then it goes to its gate:
+
+| Reason | When |
+| --- | --- |
+| `green` | every check passed or was skipped, and GitHub would merge it |
+| `no_checks` | no check reported after five looks, and GitHub would merge it |
+| `red` | a check failed or was cancelled; `checks-N.md` lists them |
+| `conflict` | GitHub would not merge it as it stands |
+| `merge_failed` | `gh pr merge` refused; `merge-N.md` holds what it said |
+| `unwatched` | `gh` gave no answer five looks in a row (not found, not logged in, offline) |
+
+A pull request merged or closed on GitHub meanwhile ends the flow
+(`merged`, `pr_closed`). At the gate `m` merges (`shikisha flow merge ID`,
+the `merge` decision): `gh pr merge URL --squash --delete-branch`, only
+from `green`, `no_checks` or `merge_failed`. `a` does not merge. `s` sends
+it back: a new author session is told the pull request, the branch, the
+note and the checks file, fixes, pushes the same branch, reports, and the
+flow watches again. `x` ends the flow and leaves the pull request open.
+Nothing merges without `m`. A pull request of another host ends the flow
+at `shipped`, as before.
+
 ## Plans read the default branch
 
 A plan is written against the code its build will start from. In
@@ -383,6 +412,7 @@ so no path from a console reaches the disk.
 | `shikisha flow plan DIR TEXT` | start a plan flow; prints its id |
 | `shikisha flow build DIR TEXT`, `shikisha flow build --plan ID` | start a build flow, from a text or an approved plan |
 | `shikisha flow task DIR TEXT` | start a task flow: a build without a reviewer |
+| `shikisha flow merge ID` | squash-merge the pull request of a flow whose checks passed |
 | `shikisha flow review DIR [PR]` | start a review flow |
 | `shikisha flows` | list the flows, one per line |
 | `shikisha flow approve ID` | approve at the gate |

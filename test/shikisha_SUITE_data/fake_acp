@@ -343,14 +343,27 @@ flow(Text) ->
             case filename:basename(Path) of
                 ~"proposal.md" -> propose(Before, Path);
                 <<"review", _/binary>> -> review(Before, Path);
-                ~"pr.md" -> file:write_file(Path, ~"https://example.invalid/pull/1\n");
+                ~"pr.md" -> file:write_file(Path, [pull(), $\n]);
                 _ -> plan(Before, Path)
             end;
         [_] ->
             ok
     end.
 
+%% A pull request of github.com is watched until it lands; the author of a
+%% task that says "land it" opens one.
+pull() ->
+    case get(land) of
+        true -> ~"https://github.com/o/r/pull/1";
+        _ -> ~"https://example.invalid/pull/1"
+    end.
+
 plan(Before, Path) ->
+    _ =
+        case binary:match(Before, ~"land it") of
+            nomatch -> ok;
+            _ -> put(land, true)
+        end,
     case binary:match(Before, ~"lazy author") =/= nomatch andalso get(lazy) =:= undefined of
         true ->
             put(lazy, done),

@@ -181,6 +181,9 @@ prompt_test_() ->
         {fix, ~"/d/review-1.md", ~"/d/report-2.md"},
         {back_build, ~"note", ~"/d/report-2.md"},
         {ship, ~"flow/x", ~"/d/pr.md"},
+        {land_fix, ~"https://github.com/o/r/pull/1", ~"flow/x", ~"fix", none, ~"/d/report-2.md"},
+        {land_fix, ~"https://github.com/o/r/pull/1", ~"flow/x", ~"fix", ~"/d/c.md",
+            ~"/d/report-2.md"},
         {missing, ~"/d/plan-1.md"},
         {no_verdict, ~"/d/review-1.md"}
     ],

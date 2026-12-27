@@ -24,6 +24,7 @@
     | {flow_wait, shikisha_flow:id(), pos_integer() | none}
     | {flow_approve, shikisha_flow:id()}
     | {flow_approve_build, shikisha_flow:id()}
+    | {flow_merge, shikisha_flow:id()}
     | {flow_reject, shikisha_flow:id(), binary()}
     | {flow_back, shikisha_flow:id(), binary()}
     | {flow_size, shikisha_flow:id(), shikisha_config:size()}.
@@ -71,6 +72,7 @@ usage() ->
     "       shikisha flow wait ID [SECONDS]      wait until a flow is at its gate or ended; prints its state\n"
     "       shikisha flow approve ID             approve a flow at its gate\n"
     "       shikisha flow approve ID --build     approve a plan flow and build it; prints the build's id\n"
+    "       shikisha flow merge ID               squash-merge the pull request of a flow whose checks passed\n"
     "       shikisha flow reject ID [REASON]     end a flow at its gate\n"
     "       shikisha flow back ID TEXT           send a flow at its gate back for another round\n"
     "       shikisha flow size ID SIZE           set the size a plan flow at its gate is built at\n".
@@ -281,6 +283,8 @@ flow(~"approve", Id, []) ->
     {ok, {flow_approve, Id}};
 flow(~"approve", Id, [~"--build"]) ->
     {ok, {flow_approve_build, Id}};
+flow(~"merge", Id, []) ->
+    {ok, {flow_merge, Id}};
 flow(~"reject", Id, Words) ->
     case spaced(Words) of
         blank -> {ok, {flow_reject, Id, <<>>}};
@@ -342,6 +346,7 @@ request(flows) -> flows;
 request({flow_wait, Id, _Seconds}) -> {flow_wait, Id};
 request({flow_approve, Id}) -> {decide, Id, approve};
 request({flow_approve_build, Id}) -> {build, Id};
+request({flow_merge, Id}) -> {decide, Id, merge};
 request({flow_reject, Id, Reason}) -> {decide, Id, {reject, Reason}};
 request({flow_back, Id, Text}) -> {decide, Id, {back, Text}};
 request({flow_size, Id, Size}) -> {decide, Id, {size, Size}}.

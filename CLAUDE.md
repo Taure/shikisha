@@ -78,6 +78,8 @@ console is a client that attaches over a unix socket and can detach.
   at the same commit (`snapshot/2`), where a checkout stands for the
   conductor (`standing/1`), and the diff for the
   reviewer. Nothing that pushes.
+- `shikisha_flow_gh`: the `gh` a landing runs (`docs/flows.md`): the
+  checks of a pull request, whether it is open and merges, and the merge.
 - `shikisha_flow_file`: the files of a flow: its directory, reading what an
   agent wrote trusting nothing, `events.jsonl`, and `.shikisha/` in the
   repository's exclude file, found without running `git`.
@@ -257,6 +259,13 @@ console is a client that attaches over a unix socket and can detach.
   read back trusting nothing (`shikisha_flow_file:read/1`); a conductor's
   prompt marks notes as its own and below the rules. Keep the
   `shikisha_notes_tests` passing.
+- A flow merges a pull request only on the operator's `merge` (`m`), only
+  from a gate whose checks passed or reported none, and only by running
+  `gh pr merge` itself; `approve` never merges. A URL reaches `gh` only
+  when `shikisha_flow_gh:pr/1` takes it, on every call, so a flows file
+  cannot hand `gh` a flag. `gh` is found as an agent's CLI is (`gh_cmd`)
+  and run with `shikisha_admission:exited/4`, from `/`. Keep `pr_test_`,
+  `landing_gate_test` and `flow_land` passing.
 - A request of an agent that is not a permission request is answered with
   an error: the driver declares no client capabilities, so it reads no file
   and runs no terminal for an agent. Keep `other_requests_test` passing.

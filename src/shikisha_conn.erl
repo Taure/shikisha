@@ -38,7 +38,7 @@
 
 -export_type([request/0]).
 
--define(VERSION, 29).
+-define(VERSION, 30).
 %% A console asks for its status every second; a flow busy with a step for
 %% longer is left out of that one.
 -define(FLOW_MS, 500).
@@ -249,6 +249,8 @@ handle({forget, N}) when is_integer(N), N > 0 ->
     shikisha_notes:forget(N);
 handle({decide, Id, approve}) when is_integer(Id) ->
     shikisha:decide(Id, approve);
+handle({decide, Id, merge}) when is_integer(Id) ->
+    shikisha:decide(Id, merge);
 handle({decide, Id, {How, Text}}) when
     is_integer(Id), (How =:= reject orelse How =:= back), is_binary(Text)
 ->

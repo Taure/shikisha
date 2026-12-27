@@ -6,7 +6,7 @@
 -export([start_link/2, info/1, info/2, decide/2, fetch/2]).
 -export([roles/1, verdict/1, sized/1, proposal/1, plain/1, mode/1, prompt/1]).
 -export([init/1, callback_mode/0, handle_event/4, code_change/4]).
--export([saved/2]).
+-export([saved/2, look/1]).
 
 -type id() :: pos_integer().
 -type state() ::
@@ -18,6 +18,8 @@
     | waiting
     | at_gate
     | shipping
+    | landing
+    | merging
     | done
     | rejected
     | failed.
@@ -48,7 +50,7 @@
     repo => binary()
 }.
 -type decision() ::
-    approve | {reject, binary()} | {back, binary()} | {size, shikisha_config:size()}.
+    approve | merge | {reject, binary()} | {back, binary()} | {size, shikisha_config:size()}.
 -type opts() :: #{
     resume => shikisha_flow_store:entry(),
     kind => term(),
@@ -98,6 +100,7 @@
     | {fix, binary(), binary()}
     | {back_build, binary(), binary()}
     | {ship, binary(), binary()}
+    | {land_fix, binary(), binary(), binary(), binary() | none, binary()}
     | {missing, binary()}
     | {no_verdict, binary()}
     | {conduct, binary(), binary(), binary() | none, iodata()}
@@ -110,6 +113,11 @@
 -export_type([id/0, state/0, kind/0, decision/0, opts/0, info/0, proposal/0, header/0]).
 
 -define(POLL_MS, 5000).
+%% How often a pull request's checks are looked at, and how many looks
+%% find none before the flow takes it that the repository runs none, or
+%% that gh will not answer.
+-define(LAND_MS, 60000).
+-define(QUIET_LOOKS, 5).
 -define(SLOT_MS, 5000).
 %% The most a task may hold: the flows file keeps it.
 -define(TASK_BYTES, 65536).
@@ -473,6 +481,24 @@ prompt({ship, Branch, Pr}) ->
         ~"the file.\n\n",
         written(Pr)
     ]);
+prompt({land_fix, Pr, Branch, Note, Checks, Report}) ->
+    iolist_to_binary([
+        ~"The pull request ",
+        Pr,
+        ~" of branch ",
+        Branch,
+        ~" is open. The operator sent it back with this note:\n\n",
+        Note,
+        ~"\n\n",
+        case Checks of
+            none -> [];
+            _ -> [~"Its checks, failed ones marked fail, are listed in ", Checks, ~". "]
+        end,
+        ~"Fix it in this worktree, commit, run the checks again, and push the branch to ",
+        ~"origin: the pull request follows it, so open no new one. Then write a short report ",
+        ~"of what changed.\n\n",
+        written(Report)
+    ]);
 prompt({missing, File}) ->
     iolist_to_binary([~"The file was not written. Write it now.\n\n", written(File)]);
 prompt({conduct, Task, Proposal, Standing, Memory}) ->
@@ -599,6 +625,8 @@ told(#{id := Id, state := State} = Info, Again) ->
             [Flow, ~" waits for a session."];
         done ->
             case {maps:get(pr, Info, none), plan_file(Info)} of
+                {Pr, _} when is_binary(Pr), map_get(reason, Info) =:= merged ->
+                    [Flow, ~" merged: ", Pr, Spent, ~"."];
                 {Pr, _} when is_binary(Pr) ->
                     [Flow, ~" shipped: ", Pr, Spent, ~"."];
                 {_, none} ->
@@ -656,6 +684,12 @@ failure_text(Reason) -> reason_text(Reason).
 reason_text(accepted) -> ~"the reviewer accepted it";
 reason_text(round_limit) -> ~"out of rounds";
 reason_text(ready) -> ~"the author is done, the diff is in its files";
+reason_text(green) -> ~"its pull request's checks passed";
+reason_text(no_checks) -> ~"no check reported on its pull request";
+reason_text(red) -> ~"a check of its pull request failed";
+reason_text(conflict) -> ~"its pull request does not merge cleanly";
+reason_text(merge_failed) -> ~"gh could not merge its pull request";
+reason_text(unwatched) -> ~"gh gave no answer about its pull request";
 reason_text(Reason) when is_atom(Reason) -> atom_to_binary(Reason);
 reason_text(Reason) -> text(Reason).
 
@@ -676,12 +710,14 @@ callback_mode() ->
 init({Id, #{resume := #{id := Id, state := State} = Entry}}) ->
     ok = pg:join(shikisha, watchers, self()),
     Data = maps:merge(
-        #{spec => none, ended => none, held => none, kept => Entry}, maps:without([state], Entry)
+        #{spec => none, ended => none, held => none, kept => Entry, quiet => 0},
+        maps:without([state], Entry)
     ),
     ?LOG_INFO(#{msg => flow_resumed, flow => Id, state => State}),
     Actions =
         case State of
             waiting -> slot();
+            landing -> [{next_event, internal, land}];
             _ when ?WORKING(State) -> [{next_event, internal, resumed} | poll()];
             _ -> []
         end,
@@ -720,7 +756,8 @@ init({Id, Opts}) ->
             kept => none,
             seen => none,
             proposal => none,
-            children => #{}
+            children => #{},
+            quiet => 0
         },
         initial(started(Kind, Data))
     else
@@ -1032,7 +1069,20 @@ saved(State, Data) ->
         proposal,
         children
     ],
-    (maps:with(Keys, Data))#{state => State}.
+    (maps:with(Keys, Data))#{state => stored(State)}.
+
+%% A merge that was at work when the daemon stopped is looked at again.
+-spec stored(state()) ->
+    briefing | talking | authoring | reviewing | waiting | at_gate | shipping | landing.
+stored(briefing) -> briefing;
+stored(talking) -> talking;
+stored(authoring) -> authoring;
+stored(reviewing) -> reviewing;
+stored(waiting) -> waiting;
+stored(at_gate) -> at_gate;
+stored(shipping) -> shipping;
+stored(landing) -> landing;
+stored(merging) -> landing.
 
 handle(Type, resumed, State, #{step := #{session := Session, turns := Turns} = Step} = Data) when
     Type =:= internal orelse Type =:= {timeout, resumed}, ?WORKING(State)
@@ -1121,6 +1171,18 @@ handle(internal, close, _State, Data) ->
     Closed = close(Data),
     notify(Closed),
     {keep_state, Closed};
+handle(Type, land, landing, #{pr := Pr}) when Type =:= internal; Type =:= {timeout, land} ->
+    Self = self(),
+    _ = spawn_monitor(fun() -> Self ! {landed, shikisha_flow:look(Pr)} end),
+    keep_state_and_data;
+handle(info, {landed, Looked}, landing, Data) ->
+    looked(Looked, Data);
+handle(info, {merged, Merged}, merging, Data) ->
+    merged(Merged, Data);
+handle(info, {'DOWN', _Ref, process, _Pid, Reason}, landing, _Data) when Reason =/= normal ->
+    {keep_state_and_data, land()};
+handle(info, {'DOWN', _Ref, process, _Pid, Reason}, merging, Data) when Reason =/= normal ->
+    merged({error, ~"the merge stopped before gh answered"}, Data);
 handle(info, _Other, _State, _Data) ->
     keep_state_and_data;
 handle({timeout, poll}, poll, State, Data) when ?WORKING(State) ->
@@ -1158,7 +1220,8 @@ code_change(_Old, State, Data, _Extra) ->
         size => none,
         seen => none,
         proposal => none,
-        children => #{}
+        children => #{},
+        quiet => 0
     },
     #{spent := Spent} = Merged = maps:merge(Defaults, Data),
     {ok, State, Merged#{spent := #{Session => counted(Was) || Session := Was <- Spent}}}.
@@ -1248,6 +1311,11 @@ finished(briefing, #{step := #{file := Spec}} = Data) ->
         {error, Reason} ->
             again(briefing, Reason, Spec, Data)
     end;
+finished(authoring, #{pr := Pr, step := #{file := Authored}} = Data) when is_binary(Pr) ->
+    case read(Authored, Data) of
+        {ok, _Bin, Read} -> land(Read);
+        {error, Reason} -> again(authoring, Reason, Authored, Data)
+    end;
 finished(authoring, #{kind := task, step := #{file := Authored}} = Data) ->
     case read(Authored, Data) of
         {ok, _Bin, Read} -> gate(ready, diffed(Read));
@@ -1290,8 +1358,15 @@ finished(shipping, #{step := #{file := Pr}} = Data) ->
         {ok, Bin, Read} ->
             Url = first_line(Bin),
             _ = event(Read, #{event => shipped, pr => Url}),
-            Shipped = Read#{reason := shipped, pr := Url, ended := erlang:system_time(second)},
-            {next_state, done, Shipped, [{next_event, internal, close}]};
+            case shikisha_flow_gh:pr(Url) of
+                {ok, Github} ->
+                    land(Read#{reason := shipped, pr := Github});
+                error ->
+                    Shipped = Read#{
+                        reason := shipped, pr := Url, ended := erlang:system_time(second)
+                    },
+                    {next_state, done, Shipped, [{next_event, internal, close}]}
+            end;
         {error, Reason} ->
             again(shipping, Reason, Pr, Data)
     end.
@@ -1445,6 +1520,120 @@ planned(Bin, #{kind := plan} = Data) ->
 planned(_Bin, Data) ->
     Data.
 
+%% A shipped pull request is watched until its checks end: the flow's
+%% sessions are closed meanwhile, and the operator decides at the gate.
+land(Data) ->
+    Closed = close(Data),
+    _ = event(Closed, #{event => landing, pr => maps:get(pr, Closed)}),
+    notify(Closed),
+    {next_state, landing, Closed#{quiet := 0, reason := shipped}, [{next_event, internal, land}]}.
+
+land() ->
+    Ms =
+        case application:get_env(shikisha, flow_land_ms) of
+            {ok, Given} when is_integer(Given), Given > 0 -> Given;
+            _ -> ?LAND_MS
+        end,
+    [{{timeout, land}, Ms, land}].
+
+%% How a pull request stands: its checks, and once they end, whether it is
+%% open and merges. Run in a process of its own: `gh` reaches the network.
+-spec look(binary()) ->
+    {ok, shikisha_flow_gh:checks(), binary(), shikisha_flow_gh:state() | none}
+    | {error, term()}.
+look(Pr) ->
+    case shikisha_flow_gh:checks(Pr) of
+        {ok, pending, Table} ->
+            {ok, pending, Table, none};
+        {ok, Checks, Table} ->
+            case shikisha_flow_gh:state(Pr) of
+                {ok, State} -> {ok, Checks, Table, State};
+                {error, Reason} -> {error, Reason}
+            end;
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+looked({ok, _Checks, _Table, #{state := merged}}, Data) ->
+    _ = event(Data, #{event => merged, by => github}),
+    {next_state, done, Data#{reason := merged, ended := erlang:system_time(second)}, [
+        {next_event, internal, close}
+    ]};
+looked({ok, _Checks, _Table, #{state := closed}}, Data) ->
+    _ = event(Data, #{event => pr_closed}),
+    {next_state, done, Data#{reason := pr_closed, ended := erlang:system_time(second)}, [
+        {next_event, internal, close}
+    ]};
+looked({ok, pending, _Table, _State}, Data) ->
+    {keep_state, Data#{quiet := 0}, land()};
+looked({ok, none, _Table, _State}, #{quiet := Quiet} = Data) when Quiet + 1 < ?QUIET_LOOKS ->
+    {keep_state, Data#{quiet := Quiet + 1}, land()};
+looked({ok, Checks, Table, #{mergeable := Mergeable}}, Data) ->
+    Ready = checked_file(Table, Data),
+    case {Checks, Mergeable} of
+        {{fail, Failed}, _} ->
+            _ = event(Ready, #{event => checks, failed => Failed}),
+            gate(red, Ready);
+        {_, unknown} ->
+            {keep_state, Ready, land()};
+        {_, no} ->
+            gate(conflict, Ready);
+        {pass, yes} ->
+            gate(green, Ready);
+        {none, yes} ->
+            gate(no_checks, Ready)
+    end;
+looked({error, Reason}, #{id := Id, quiet := Quiet} = Data) ->
+    ?LOG_WARNING(#{msg => flow_landing, flow => Id, reason => Reason}),
+    case Quiet + 1 < ?QUIET_LOOKS of
+        true -> {keep_state, Data#{quiet := Quiet + 1}, land()};
+        false -> gate(unwatched, Data)
+    end.
+
+%% The checks as `gh` printed them, in the flow's files for the operator and
+%% for an author sent back to fix them.
+checked_file(<<>>, Data) ->
+    Data;
+checked_file(Table, #{files := Files} = Data) ->
+    File = file(Data, checks),
+    case file:write_file(File, Table) of
+        ok ->
+            Name = filename:basename(File),
+            Data#{files := (Files -- [Name]) ++ [Name]};
+        {error, _} ->
+            Data
+    end.
+
+checks_file(#{files := Files} = Data) ->
+    File = file(Data, checks),
+    case lists:member(filename:basename(File), Files) of
+        true -> File;
+        false -> none
+    end.
+
+merge(#{pr := Pr} = Data) ->
+    Self = self(),
+    _ = spawn_monitor(fun() -> Self ! {merged, shikisha_flow_gh:merge(Pr)} end),
+    notify(Data),
+    {next_state, merging, Data#{step := none}, []}.
+
+merged(ok, Data) ->
+    _ = event(Data, #{event => merged, by => shikisha}),
+    {next_state, done, Data#{reason := merged, ended := erlang:system_time(second)}, [
+        {next_event, internal, close}
+    ]};
+merged({error, Out}, #{files := Files} = Data) ->
+    File = file(Data, merge),
+    Kept =
+        case file:write_file(File, Out) of
+            ok ->
+                Name = filename:basename(File),
+                Data#{files := (Files -- [Name]) ++ [Name]};
+            {error, _} ->
+                Data
+        end,
+    gate(merge_failed, Kept).
+
 first_line(Bin) ->
     [Line | _] = binary:split(Bin, [~"\n", ~"\r\n"]),
     string:trim(Line).
@@ -1542,6 +1731,29 @@ decided({size, Name}, From, #{kind := conduct, proposal := #{} = Proposal} = Dat
             ]};
         error ->
             {keep_state_and_data, [{reply, From, {error, invalid_size}}]}
+    end;
+decided(merge, From, #{pr := Pr, reason := Reason} = Data) when
+    is_binary(Pr), (Reason =:= green orelse Reason =:= no_checks orelse Reason =:= merge_failed)
+->
+    _ = event(Data, #{event => decision, decision => merge}),
+    replied(From, merge(Data));
+decided(merge, From, _Data) ->
+    {keep_state_and_data, [{reply, From, {error, not_green}}]};
+decided(approve, From, #{pr := Pr}) when is_binary(Pr) ->
+    {keep_state_and_data, [{reply, From, {error, use_merge}}]};
+decided({back, Note}, From, #{pr := Pr, round := Round, branch := Branch} = Data) when
+    is_binary(Pr), is_binary(Note), Note =/= <<>>
+->
+    case shikisha_proto:valid(Note) of
+        true ->
+            _ = event(Data, #{event => decision, decision => back, note => Note}),
+            Checks = checks_file(Data),
+            Next = Data#{round := Round + 1},
+            File = authored(Next),
+            Prompt = prompt({land_fix, Pr, Branch, Note, Checks, File}),
+            replied(From, to(authoring, author, Prompt, File, Next));
+        false ->
+            {keep_state_and_data, [{reply, From, {error, invalid_text}}]}
     end;
 decided(approve, From, #{kind := plan} = Data) ->
     ended(done, approved, #{}, From, Data);
@@ -1735,6 +1947,8 @@ read(File, #{files := Files} = Data) ->
 
 %% What the sessions spent is kept before they are stopped, and written to
 %% the events with the time the flow took.
+close(#{sessions := Sessions} = Data) when map_size(Sessions) =:= 0 ->
+    Data#{step := none};
 close(#{sessions := Sessions} = Data) ->
     #{spent := BySession} = Spent = spent_now(maps:values(Sessions), Data),
     Roles =

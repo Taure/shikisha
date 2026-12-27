@@ -27,7 +27,19 @@ round_trip_test() ->
     Task = (entry(3))#{
         kind := task, state := at_gate, reason := ready, step := none, sessions := #{author => 3}
     },
-    Entries = [entry(2), (entry(1))#{step := none, from := 5, base := none, branch := none}, Task],
+    Landing = (entry(4))#{
+        state := landing,
+        reason := shipped,
+        step := none,
+        sessions := #{},
+        pr := ~"https://github.com/o/r/pull/1"
+    },
+    Entries = [
+        entry(2),
+        (entry(1))#{step := none, from := 5, base := none, branch := none},
+        Task,
+        Landing
+    ],
     Decoded = shikisha_flow_store:decode(iolist_to_binary(shikisha_flow_store:encode(Entries))),
     ?assertEqual(lists:sort(Entries), lists:sort(Decoded)).
 

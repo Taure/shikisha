@@ -458,7 +458,7 @@ entries(#{sessions := Sessions} = View) ->
             text => gate(Info),
             where => repo_of(Info, Cwd),
             files => names(Info),
-            kind => gated(maps:get(kind, Info, plan))
+            kind => landed(Info)
         }
      || #{id := Id, state := at_gate, cwd := Cwd} = Info <- Flows
     ],
@@ -470,6 +470,11 @@ entries(#{sessions := Sessions} = View) ->
 
 repo_of(#{kind := conduct, proposal := #{repo := Repo}}, _Cwd) when is_binary(Repo) -> Repo;
 repo_of(_Info, Cwd) -> Cwd.
+
+%% A flow whose pull request is open is at its gate to be merged, whatever
+%% its kind.
+landed(#{pr := Pr}) when is_binary(Pr) -> landing;
+landed(Info) -> gated(maps:get(kind, Info, plan)).
 
 gated(build) -> build;
 gated(task) -> task;
@@ -538,6 +543,12 @@ gate(#{id := Id} = Info) ->
         case maps:get(reason, Info, none) of
             accepted -> ~"the reviewer accepted it";
             ready -> ~"the author is done";
+            green -> ~"its checks passed";
+            no_checks -> ~"no check reported";
+            red -> ~"a check failed";
+            conflict -> ~"it does not merge cleanly";
+            merge_failed -> ~"gh could not merge it";
+            unwatched -> ~"gh gave no answer";
             round_limit -> ~"out of rounds";
             Other when is_atom(Other) -> atom_to_binary(Other);
             _ -> ~"-"
@@ -548,8 +559,11 @@ gate(#{id := Id} = Info) ->
             _ -> 1
         end,
     format("flow ~b at its gate: ~ts, ~ts, round ~b~ts~ts", [
-        Id, Kind, Reason, Round, spent(Info), pairing(Info)
+        Id, Kind, Reason, Round, spent(Info), pulled(Info)
     ]).
+
+pulled(#{pr := Pr}) when is_binary(Pr) -> [~" · ", Pr];
+pulled(Info) -> pairing(Info).
 
 %% The repository a proposal is for, from the conductor's directory, where
 %% it is not that directory.
@@ -1430,7 +1444,9 @@ inbox_gate(enter, Id, #{inbox := Entries} = Ui) ->
         end,
     {Ui#{mode := {flow, Id, Name, 0}, files := Files, page := none}, []};
 inbox_gate({char, $a}, Id, Ui) ->
-    {Ui, [{decide, Id, approve}]};
+    approved(Id, Ui);
+inbox_gate({char, $m}, Id, Ui) ->
+    merged(Id, Ui);
 inbox_gate({char, $b}, Id, Ui) ->
     built(Id, Ui);
 inbox_gate({char, Digit}, Id, Ui) when Digit >= $1, Digit =< $3 ->
@@ -1441,6 +1457,20 @@ inbox_gate({char, $s}, Id, Ui) ->
     {Ui#{mode := {input, {flow_back, Id}, ~""}}, []};
 inbox_gate(_Key, _Id, Ui) ->
     {Ui, []}.
+
+%% A flow whose pull request is open is merged with `m` and nothing else:
+%% `a`, which approves the gates before it, does not merge.
+approved(Id, Ui) ->
+    case kind(Id, Ui) of
+        landing -> {Ui, []};
+        _ -> {Ui, [{decide, Id, approve}]}
+    end.
+
+merged(Id, Ui) ->
+    case kind(Id, Ui) of
+        landing -> {Ui, [{decide, Id, merge}]};
+        _ -> {Ui, []}
+    end.
 
 %% A plan at its gate can be approved and built in one key. A build has no
 %% such key: approving it ships.
@@ -1457,6 +1487,7 @@ resized(Id, Digit, Ui) ->
     case kind(Id, Ui) of
         build -> {Ui, []};
         task -> {Ui, []};
+        landing -> {Ui, []};
         none -> {Ui, []};
         _ -> {Ui, [{decide, Id, {size, Size}}]}
     end.
@@ -1496,7 +1527,9 @@ flow_view(Key, Id, Name, _Scroll, #{files := Files} = Ui) when Key =:= tab; Key 
 flow_view({char, $[}, Id, Name, _Scroll, #{files := Files} = Ui) ->
     {Ui#{mode := {flow, Id, beside(-1, Name, Files), 0}, page := none}, []};
 flow_view({char, $a}, Id, _Name, _Scroll, Ui) ->
-    {Ui, [{decide, Id, approve}]};
+    approved(Id, Ui);
+flow_view({char, $m}, Id, _Name, _Scroll, Ui) ->
+    merged(Id, Ui);
 flow_view({char, $b}, Id, _Name, _Scroll, Ui) ->
     built(Id, Ui);
 flow_view({char, Digit}, Id, _Name, _Scroll, Ui) when Digit >= $1, Digit =< $3 ->
@@ -2226,6 +2259,8 @@ footer(#{mode := {flow, Id, _, _}} = Ui, _Chosen, _Cols) ->
             ];
         conduct ->
             [{[bold, accent], ~" a start it · 1 2 3 size · x drop · s answer · tab file · esc"}];
+        landing ->
+            [{[bold, accent], ~" m merge · x leave it open · s send back · tab file · esc"}];
         _ ->
             flow_footer()
     end;
@@ -2242,6 +2277,8 @@ footer(#{mode := inbox, pick := {gate, Id}} = Ui, _Chosen, _Cols) when is_intege
             ];
         conduct ->
             [{[bold, accent], ~" enter reads · a start it · 1 2 3 size · x drop · s answer · esc"}];
+        landing ->
+            [{[bold, accent], ~" enter reads · m merge · x leave it open · s send back · esc"}];
         _ ->
             gate_footer()
     end;
@@ -2486,6 +2523,10 @@ reason(invalid_proposal) ->
     ~"the proposal can no longer be read";
 reason(proposal_too_long) ->
     ~"the proposal is too long to start a flow from";
+reason(use_merge) ->
+    ~"its pull request is open: m merges it, x leaves it open";
+reason(not_green) ->
+    ~"its pull request's checks have not passed";
 reason(not_a_plan) ->
     ~"only a plan flow is built from its gate";
 reason(not_approved) ->

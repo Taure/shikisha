@@ -1013,6 +1013,38 @@ task_gate_test() ->
         binary:match(Said, ~"flow 5 proposes a task: add x · small: opencode writes, no reviewer")
     ).
 
+%% A flow whose pull request is open is merged with `m`; `a`, `b` and the
+%% size keys do nothing there, in the inbox and in its files alike.
+landing_gate_test() ->
+    Green = (flow(4, at_gate))#{
+        kind := build, reason := green, round := 2, pr := ~"https://github.com/o/r/pull/1"
+    },
+    View = (view([], []))#{flows => [Green]},
+    Ui = (shikisha_screen:seek(ui(), View, {200, 24}))#{mode := inbox},
+    Text = iolist_to_binary([text(Line) || Line <- shikisha_screen:frame(Ui, View, {200, 24})]),
+    ?assertNotEqual(
+        nomatch,
+        binary:match(
+            Text,
+            ~"flow 4 at its gate: build, its checks passed, round 2 · https://github.com/o/r/pull/1"
+        )
+    ),
+    ?assertEqual(
+        ~" enter reads · m merge · x leave it open · s send back · esc",
+        text(lists:last(shikisha_screen:frame(Ui, View, {200, 24})))
+    ),
+    ?assertMatch({_, [{decide, 4, merge}]}, shikisha_screen:key({char, $m}, Ui, [])),
+    ?assertMatch({_, []}, shikisha_screen:key({char, $a}, Ui, [])),
+    ?assertMatch({_, []}, shikisha_screen:key({char, $b}, Ui, [])),
+    ?assertMatch({_, []}, shikisha_screen:key({char, $2}, Ui, [])),
+    {Open, []} = shikisha_screen:key(enter, Ui, []),
+    Read = shikisha_screen:seek(Open, View, {200, 24}),
+    ?assertMatch({_, [{decide, 4, merge}]}, shikisha_screen:key({char, $m}, Read, [])),
+    ?assertMatch({_, []}, shikisha_screen:key({char, $a}, Read, [])),
+    Plan = (view([], []))#{flows => [flow(2, at_gate)]},
+    OnPlan = (shikisha_screen:seek(ui(), Plan, {200, 24}))#{mode := inbox},
+    ?assertMatch({_, []}, shikisha_screen:key({char, $m}, OnPlan, [])).
+
 %% `1`, `2` and `3` set the size a plan at its gate is built at; a gate
 %% says the size and the models its build runs.
 gate_size_test() ->
