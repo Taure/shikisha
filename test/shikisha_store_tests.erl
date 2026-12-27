@@ -13,7 +13,8 @@ entry() ->
         mode => ~"plan",
         title => ~"Räkna om summan",
         turns => 7,
-        cost => 0.42
+        cost => 0.42,
+        tokens => 0
     }.
 
 round_trip_test() ->

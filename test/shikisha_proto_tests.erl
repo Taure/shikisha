@@ -393,10 +393,14 @@ result_test() ->
     Line =
         ~"""
     {"type":"result","subtype":"success","is_error":false,"num_turns":3,
-     "total_cost_usd":0.25,"queued_turn_count":1}
+     "total_cost_usd":0.25,"queued_turn_count":1,
+     "usage":{"input_tokens":10,"cache_creation_input_tokens":200,
+              "cache_read_input_tokens":3000,"output_tokens":45}}
     """,
     ?assertEqual(
-        {result, #{ok => true, cost => 0.25, turns => 3, queued => 1, reason => ~"success"}},
+        {result, #{
+            ok => true, cost => 0.25, turns => 3, queued => 1, reason => ~"success", tokens => 3255
+        }},
         shikisha_proto:decode(Line)
     ).
 
@@ -426,7 +430,14 @@ failed_result_test() ->
     {"type":"result","subtype":"error_max_turns","is_error":true}
     """,
     ?assertEqual(
-        {result, #{ok => false, cost => 0, turns => 0, queued => 0, reason => ~"error_max_turns"}},
+        {result, #{
+            ok => false,
+            cost => 0,
+            turns => 0,
+            queued => 0,
+            reason => ~"error_max_turns",
+            tokens => 0
+        }},
         shikisha_proto:decode(Line)
     ).
 
@@ -617,3 +628,12 @@ called_aligned_test() ->
     ?assertEqual(~"▸ Bash  x", Text(~"Bash")),
     ?assertEqual(~"▸ Write x", Text(~"Write")),
     ?assertEqual(~"▸ WebFetch x", Text(~"WebFetch")).
+
+count_test_() ->
+    [
+        ?_assertEqual(5, shikisha_proto:count(5)),
+        ?_assertEqual(0, shikisha_proto:count(-1)),
+        ?_assertEqual(0, shikisha_proto:count(1.5)),
+        ?_assertEqual(0, shikisha_proto:count(1 bsl 40)),
+        ?_assertEqual(0, shikisha_proto:count(~"5"))
+    ].

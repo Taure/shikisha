@@ -22,6 +22,12 @@
     | rejected
     | failed.
 -type kind() :: plan | build | conduct.
+
+%% Every token of a review is read again by the author, and the reviewer's
+%% own context grows with it each round.
+-define(FINDINGS,
+    ~"Findings only: no summary of what you read, no praise, nothing about what is fine; at most ten, a few lines each. "
+).
 -type role() :: author | reviewer.
 %% What a conductor proposes: the kind of flow, its size, a title, the
 %% repository it is for as the conductor wrote it, and the spec the flow
@@ -57,6 +63,7 @@
     kind := kind(),
     turns := non_neg_integer(),
     cost := number(),
+    tokens := non_neg_integer(),
     seconds := non_neg_integer(),
     state := state(),
     round := pos_integer(),
@@ -392,7 +399,9 @@ prompt({reviewer, Task, Plan, Review}) ->
         ~"\n\nRead the plan at ",
         Plan,
         ~" and the code it touches. Challenge it: what is wrong, missing or risky, ranked by ",
-        ~"severity, each with what would break and a fix. If the plan's SIZE line is wrong, ",
+        ~"severity, each with what would break and a fix. ",
+        ?FINDINGS,
+        ~"If the plan's SIZE line is wrong, ",
         ~"write the right one (SIZE: small, SIZE: medium or SIZE: large) on a line of its own ",
         ~"above the verdict. Change no file other than the review. ",
         ~"The last line of the review must be exactly VERDICT: ACCEPT or VERDICT: REVISE.\n\n",
@@ -403,7 +412,8 @@ prompt({revise, Review, Plan}) ->
         ~"The reviewer answered in ",
         Review,
         ~". Write a revised plan that answers every finding, or says why it does not, and ",
-        ~"ends with its SIZE line. Change no other file.\n\n",
+        ~"ends with its SIZE line. Change only what the findings need, keep the rest as it ",
+        ~"was, and do not repeat the review. Change no other file.\n\n",
         written(Plan)
     ]);
 prompt({back, Note, Plan}) ->
@@ -425,8 +435,8 @@ prompt({build, Branch, Task, Report}) ->
         ~"Do not push and do not open a pull request. Write only inside this worktree: make ",
         ~"no other worktree, branch or clone, and change no other repository. Where the task ",
         ~"needs a change in another repository, leave it and say in the report what that ",
-        ~"repository needs. Then write a report: what you changed, the commits, the checks ",
-        ~"you ran and how each ended, and what is left open.\n\n",
+        ~"repository needs. Then write a short report: what you changed, the commits, the ",
+        ~"checks you ran and how each ended, and what is left open.\n\n",
         written(Report)
     ]);
 prompt({build_reviewer, Task, Report, Diff, Review}) ->
@@ -439,6 +449,7 @@ prompt({build_reviewer, Task, Report, Diff, Review}) ->
         Diff,
         ~". Read both and the code they touch. Challenge the work: bugs, missing tests, rules ",
         ~"of the repository it breaks, ranked by severity, each with what would break and a fix. ",
+        ?FINDINGS,
         ~"Change no file other than the review. ",
         ~"The last line of the review must be exactly VERDICT: ACCEPT or VERDICT: REVISE.\n\n",
         written(Review)
@@ -448,7 +459,7 @@ prompt({fix, Review, Report}) ->
         ~"The reviewer answered in ",
         Review,
         ~". Fix every finding or say why not, commit, run the checks again, and write a new ",
-        ~"report.\n\n",
+        ~"report of what changed since the last one.\n\n",
         written(Report)
     ]);
 prompt({back_build, Note, Report}) ->
@@ -629,8 +640,12 @@ reason_text(round_limit) -> ~"out of rounds";
 reason_text(Reason) when is_atom(Reason) -> atom_to_binary(Reason);
 reason_text(Reason) -> text(Reason).
 
-spent_text(#{turns := Turns, cost := Cost}) when is_integer(Turns), is_number(Cost) ->
-    io_lib:format(", ~b turns, $~.2f", [Turns, float(Cost)]);
+spent_text(#{turns := Turns, cost := Cost, tokens := Tokens}) when
+    is_integer(Turns), is_number(Cost), is_integer(Tokens)
+->
+    io_lib:format(", ~b turns, ~ts tokens, $~.2f", [
+        Turns, shikisha_screen:kilo(Tokens), float(Cost)
+    ]);
 spent_text(_Info) ->
     <<>>.
 
@@ -1120,7 +1135,12 @@ code_change(_Old, State, Data, _Extra) ->
         proposal => none,
         children => #{}
     },
-    {ok, State, maps:merge(Defaults, Data)}.
+    #{spent := Spent} = Merged = maps:merge(Defaults, Data),
+    {ok, State, Merged#{spent := #{Session => counted(Was) || Session := Was <- Spent}}}.
+
+%% What a session spent before tokens were counted took none.
+counted({Turns, Cost}) -> {Turns, Cost, 0};
+counted(Spent) -> Spent.
 
 %% A session says it changed for every line its CLI writes. One look covers
 %% all that already came.
@@ -1170,16 +1190,18 @@ lost(Data) ->
 
 %% What a session of the flow spent, as it last said. The operator's own
 %% session is not counted.
-spend(Session, #{turns := Turns, cost := Cost}, #{sessions := Sessions, spent := Spent} = Data) ->
+spend(
+    Session, #{turns := Turns, cost := Cost} = Info, #{sessions := Sessions, spent := Spent} = Data
+) ->
     case lists:member(Session, maps:values(Sessions)) of
-        true -> Data#{spent := Spent#{Session => {Turns, Cost}}};
+        true -> Data#{spent := Spent#{Session => {Turns, Cost, maps:get(tokens, Info, 0)}}};
         false -> Data
     end;
 spend(_Session, _Info, Data) ->
     Data.
 
 finished(talking, #{step := #{file := File, session := Session} = Step, spent := Spent} = Given) ->
-    {Turns, _Cost} = maps:get(Session, Spent, {0, 0}),
+    {Turns, _Cost, _Tokens} = maps:get(Session, Spent, {0, 0, 0}),
     Data = Given#{step := Step#{turns := Turns}},
     case shikisha_flow_file:read(File) of
         {ok, Bin} ->
@@ -1682,8 +1704,13 @@ read(File, #{files := Files} = Data) ->
 %% What the sessions spent is kept before they are stopped, and written to
 %% the events with the time the flow took.
 close(#{sessions := Sessions} = Data) ->
-    Spent = spent_now(maps:values(Sessions), Data),
-    _ = event(Spent, (maps:remove(id, metrics(Spent)))#{event => spent}),
+    #{spent := BySession} = Spent = spent_now(maps:values(Sessions), Data),
+    Roles =
+        #{
+            Role => Tokens
+         || Role := Session <- Sessions, {_, _, Tokens} <- [maps:get(Session, BySession, {0, 0, 0})]
+        },
+    _ = event(Spent, (maps:remove(id, metrics(Spent)))#{event => spent, roles => Roles}),
     _ = [shikisha:stop_session(Session) || Session <- maps:values(Sessions)],
     Spent#{sessions := #{}, step := none}.
 
@@ -1702,8 +1729,9 @@ metrics(#{id := Id, spent := Spent, started := Started, ended := Ended}) ->
         end,
     #{
         id => Id,
-        turns => lists:sum([Turns || _ := {Turns, _} <- Spent]),
-        cost => lists:sum([Cost || _ := {_, Cost} <- Spent]),
+        turns => lists:sum([Turns || _ := {Turns, _, _} <- Spent]),
+        cost => lists:sum([Cost || _ := {_, Cost, _} <- Spent]),
+        tokens => lists:sum([Tokens || _ := {_, _, Tokens} <- Spent]),
         seconds => max(0, Until - Started)
     }.
 
@@ -1729,11 +1757,12 @@ described(State, #{id := Id, round := Round, reason := Reason, cwd := Cwd, dir :
         Data,
     #{kind := Kind, branch := Branch, pr := Pr, files := Files, models := Models, size := Size} =
         Data,
-    #{turns := Turns, cost := Cost, seconds := Seconds} = metrics(Data),
+    #{turns := Turns, cost := Cost, tokens := Tokens, seconds := Seconds} = metrics(Data),
     #{
         id => Id,
         turns => Turns,
         cost => Cost,
+        tokens => Tokens,
         seconds => Seconds,
         kind => Kind,
         branch => Branch,

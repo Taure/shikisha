@@ -196,7 +196,8 @@ console is a client that attaches over a unix socket and can detach.
   it would reach the terminal the daemon was started from. Keep `acp_stderr`
   passing.
 - A number a CLI gives for money goes through `shikisha_proto:cost/1` before
-  it is kept, and a session id of an agent through `shikisha_store:opaque/1`.
+  it is kept, a count of tokens through `shikisha_proto:count/1`, and a
+  session id of an agent through `shikisha_store:opaque/1`.
   One line of a CLI is held up to 16 MB and left out beyond that. Keep
   `cost_test_`, `opaque_test_` and `acp_long_line` passing.
 - An agent of `shikisha_acp` is given a model only when it is listed for it

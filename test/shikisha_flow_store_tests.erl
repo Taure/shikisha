@@ -185,7 +185,7 @@ entry(Id) ->
         pr => none,
         files => [~"plan.md", ~"report-1.md", ~"diff-1.md", ~"review-1.md", ~"report-2.md"],
         started => 1798000000,
-        spent => #{3 => {2, 0.5}, 4 => {1, 0}},
+        spent => #{3 => {2, 0.5, 1200}, 4 => {1, 0, 0}},
         held => none,
         seen => none,
         proposal => none,
@@ -246,3 +246,15 @@ tmp() ->
 
 rm(Dir) ->
     file:del_dir_r(Dir).
+
+%% A file from before tokens were counted reads as none taken, and a count
+%% out of range as none.
+tokens_test() ->
+    Old = #{~"session" => 3, ~"turns" => 2, ~"cost" => 0.5},
+    Spent = fun(Entry) ->
+        [#{spent := Got}] = shikisha_flow_store:decode(file([(good(1))#{~"spent" => [Entry]}])),
+        Got
+    end,
+    ?assertEqual(#{3 => {2, 0.5, 0}}, Spent(Old)),
+    ?assertEqual(#{3 => {2, 0.5, 0}}, Spent(Old#{~"tokens" => -1})),
+    ?assertEqual(#{3 => {2, 0.5, 900}}, Spent(Old#{~"tokens" => 900})).

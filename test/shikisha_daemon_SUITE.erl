@@ -579,8 +579,9 @@ flow_restart(Config) ->
     ?assertEqual(Flow + 1, Next),
     _ = flow(Next, at_gate),
     ok = shikisha:decide(Flow, approve),
-    #{turns := Turns, cost := Cost, seconds := Seconds} = flow(Flow, done),
+    #{turns := Turns, cost := Cost, seconds := Seconds, tokens := Tokens} = flow(Flow, done),
     ?assert(Turns >= 2),
+    ?assertEqual(Turns * 100, Tokens),
     ?assert(Cost > 0),
     ?assert(is_integer(Seconds) andalso Seconds >= 0),
     until(fun() -> [Id || #{id := Id} <- flows_saved(Config)] =:= [Next] end).
@@ -1194,7 +1195,8 @@ shell_flow(Config) ->
             _,
             ~"-",
             ~"-",
-            ~"-"
+            ~"-",
+            ~"200"
         ],
         fields(string:trim(Listed))
     ),
@@ -1478,8 +1480,8 @@ reload_carries(Config) ->
         end
     end,
     until(Gate, 1000),
-    Merged = ~"    {ok, State, maps:merge(Defaults, Data)}.",
-    Marked = ~"    {ok, State, (maps:merge(Defaults, Data))#{carried => true}}.",
+    Merged = ~"    {ok, State, Merged#{spent := ",
+    Marked = ~"    {ok, State, Merged#{carried => true, spent := ",
     Flowed = build(Config, [{shikisha_flow, patched(Config, shikisha_flow, Merged, Marked)}]),
     ok = peer:call(Peer, application, set_env, [shikisha, escript, Flowed]),
     Flows = {ok, #{loaded => [shikisha_flow], detached => false}},

@@ -195,7 +195,8 @@ end_per_testcase(_Case, _Config) ->
 
 echo(_Config) ->
     {ok, Id} = shikisha:start_session(#{prompt => ~"hi"}),
-    #{turns := 1, title := ~"hi", session_id := ~"fake-1", model := ~"fake"} = state(Id, idle),
+    #{turns := 1, title := ~"hi", session_id := ~"fake-1", model := ~"fake", tokens := 50} =
+        state(Id, idle),
     ?assertEqual([~"> hi", ~"echo: hi", ~"✓ done"], log(Id)),
     ok = shikisha:send(Id, ~"again"),
     until(fun() -> maps:get(turns, info(Id)) =:= 2 end),

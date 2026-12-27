@@ -242,7 +242,7 @@ close a session.
 Flows are saved beside the socket and go on after a daemon restart: one at
 its gate waits there again, and a step at work is asked again once its
 session is back. `shikisha flows` ends with the turns, cost and seconds
-each flow has taken. The design, and what is still to come, is in
+each flow has taken, then its size, the models and the tokens it took. The design, and what is still to come, is in
 [docs/flows.md](docs/flows.md).
 
 ## Other agents
@@ -294,7 +294,9 @@ What is different for such an agent:
   Where another call or text came between, that line starts with the call
   it belongs to, such as `⎿ bash ls: …`.
 - The cost is what the agent reports, when it reports one in dollars. Vibe
-  reports tokens and no cost, so its sessions show `$0.00`. An
+  reports tokens and no cost, so its sessions show `$0.00`; the tokens of
+  every agent are counted (`tokens` of a session, the last field of
+  `shikisha flows`). An
   agent that keeps the total of a conversation it took up again may have what
   that cost before counted a second time, unless it says the total before
   your first prompt.

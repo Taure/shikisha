@@ -21,6 +21,7 @@
     title => binary(),
     turns => non_neg_integer(),
     cost => number(),
+    tokens => non_neg_integer(),
     owner => shikisha_flow:id(),
     conductor => shikisha_flow:id(),
     restored => boolean()
@@ -47,7 +48,8 @@
     budget := spent() | none,
     ended := ended(),
     owner := shikisha_flow:id() | none,
-    conductor := shikisha_flow:id() | none
+    conductor := shikisha_flow:id() | none,
+    tokens := non_neg_integer()
 }.
 %% How the last prompt ended: it ran, or it was dropped before it ran, as
 %% when the agent would not take the model or mode picked.
@@ -154,6 +156,7 @@ init(#{id := Id, cwd := Cwd, command := Command} = Opts) ->
             bytes => 0,
             first => 0,
             turns => maps:get(turns, Opts, 0),
+            tokens => maps:get(tokens, Opts, 0),
             cost => Cost,
             spent => Cost,
             mark => {maps:get(turns, Opts, 0), Cost},
@@ -368,11 +371,15 @@ last(Data) ->
 %% changes what `Data` holds carries the old shape over here.
 code_change(_Vsn, State, Data, _Extra) ->
     {ok, State,
-        owned(
-            ended(
-                chose(
-                    handing(
-                        attended(budgeted(limited(stored(State, measured(numbered(driven(Data)))))))
+        counted(
+            owned(
+                ended(
+                    chose(
+                        handing(
+                            attended(
+                                budgeted(limited(stored(State, measured(numbered(driven(Data))))))
+                            )
+                        )
                     )
                 )
             )
@@ -382,6 +389,10 @@ code_change(_Vsn, State, Data, _Extra) ->
 %% neither.
 owned(#{owner := _} = Data) -> Data;
 owned(Data) -> Data#{owner => none, conductor => none}.
+
+%% A session from before tokens were counted has taken none.
+counted(#{tokens := _} = Data) -> Data;
+counted(Data) -> Data#{tokens => 0}.
 
 %% A session from before it said how its last prompt ended says nothing.
 ended(#{ended := _} = Data) -> Data;
@@ -523,6 +534,7 @@ event({result, Result}, _State, #{turns := Turns, spent := Spent} = Data) ->
     Done = Data#{
         turns := Turns + Ran,
         cost := total(Spent, Cost),
+        tokens := maps:get(tokens, Data) + maps:get(tokens, Result, 0),
         restarts := 0,
         pending := [],
         ended := Ended
@@ -882,6 +894,7 @@ keep(Data) ->
 
 entry(#{id := Id, cwd := Cwd, session_id := Session} = Data) ->
     #{agent := Agent, wanted := Wanted, title := Title, turns := Turns, cost := Cost} = Data,
+    #{tokens := Tokens} = Data,
     Entry = #{
         id => Id,
         agent => Agent,
@@ -891,7 +904,8 @@ entry(#{id := Id, cwd := Cwd, session_id := Session} = Data) ->
         mode => picked(Wanted),
         title => Title,
         turns => Turns,
-        cost => Cost
+        cost => Cost,
+        tokens => Tokens
     },
     maps:merge(
         Entry,
@@ -925,7 +939,8 @@ info(State, Data) ->
             seen,
             ended,
             owner,
-            conductor
+            conductor,
+            tokens
         ],
         Data
     ),

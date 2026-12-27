@@ -18,7 +18,8 @@ code_change_test() ->
         handoff => none,
         ended => none,
         owner => none,
-        conductor => none
+        conductor => none,
+        tokens => 0
     },
     ?assertEqual(
         {ok, working,

@@ -416,7 +416,8 @@ listed(#{id := Id, state := State, turns := Turns, cost := Cost} = Info) when
 %% id, state, round, reason, directory, author and its session, reviewer
 %% and its session, the flow's directory, its kind, the branch and the pull
 %% request of a build, the turns, cost and seconds the flow has taken, then
-%% its size and the models of the author and the reviewer.
+%% its size, the models of the author and the reviewer, and the tokens it
+%% has taken.
 flowed(#{id := Id, state := State, round := Round, sessions := Sessions} = Info) when
     is_integer(Id), is_atom(State), is_integer(Round), is_map(Sessions)
 ->
@@ -437,7 +438,8 @@ flowed(#{id := Id, state := State, round := Round, sessions := Sessions} = Info)
         count(maps:get(seconds, Info, 0)),
         sized(maps:get(size, Info, none)),
         field(model(author, Info)),
-        field(model(reviewer, Info))
+        field(model(reviewer, Info)),
+        count(maps:get(tokens, Info, 0))
     ],
     [tabbed(Fields), $\n].
 

@@ -298,7 +298,8 @@ result(Subtype, IsError) ->
         is_error => IsError,
         num_turns => 1,
         total_cost_usd => 0.01,
-        queued_turn_count => 0
+        queued_turn_count => 0,
+        usage => #{input_tokens => 5, cache_read_input_tokens => 40, output_tokens => 5}
     }).
 
 emit(Json) ->

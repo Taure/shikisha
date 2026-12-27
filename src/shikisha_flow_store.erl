@@ -41,7 +41,7 @@
     pr := binary() | none,
     files := [binary()],
     started := integer(),
-    spent := #{shikisha_session:id() => {non_neg_integer(), number()}},
+    spent := #{shikisha_session:id() => {non_neg_integer(), number(), non_neg_integer()}},
     held := held() | none,
     seen := binary() | none,
     proposal := shikisha_flow:header() | none,
@@ -166,8 +166,8 @@ json(
         step => step_json(Step),
         held => step_json(Held),
         spent => [
-            #{session => Session, turns => Turns, cost => Cost}
-         || Session := {Turns, Cost} <- maps:iterator(Spent, ordered)
+            #{session => Session, turns => Turns, cost => Cost, tokens => Tokens}
+         || Session := {Turns, Cost, Tokens} <- maps:iterator(Spent, ordered)
         ]
     }.
 
@@ -350,8 +350,13 @@ count(Count) when is_integer(Count), Count >= 0, Count =< ?COUNT_MAX -> Count.
 
 spent(List) ->
     #{
-        session(Session) => {count(Turns), shikisha_store:amount(Cost)}
-     || #{~"session" := Session, ~"turns" := Turns, ~"cost" := Cost} <- list(List)
+        session(Session) =>
+            {
+                count(Turns),
+                shikisha_store:amount(Cost),
+                shikisha_proto:count(maps:get(~"tokens", Spent, 0))
+            }
+     || #{~"session" := Session, ~"turns" := Turns, ~"cost" := Cost} = Spent <- list(List)
     }.
 
 unique(_Entries, Seen) when map_size(Seen) >= ?ENTRIES_MAX ->
