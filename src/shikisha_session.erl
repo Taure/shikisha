@@ -131,6 +131,7 @@ init(#{id := Id, cwd := Cwd, command := Command} = Opts) ->
             dstate => none,
             args => maps:get(args, Opts, []),
             model => maps:get(model, Opts, ~""),
+            chosen => maps:get(model, Opts, ~""),
             mode => maps:get(mode, Opts, ~""),
             wanted => maps:get(mode, Opts, undefined),
             title => maps:get(title, Opts, ~""),
@@ -356,7 +357,14 @@ last(Data) ->
 %% changes what `Data` holds carries the old shape over here.
 code_change(_Vsn, State, Data, _Extra) ->
     {ok, State,
-        handing(attended(budgeted(limited(stored(State, measured(numbered(driven(Data))))))))}.
+        chose(
+            handing(attended(budgeted(limited(stored(State, measured(numbered(driven(Data))))))))
+        )}.
+
+%% A session from before a model was kept apart from the one shown asks for
+%% the one shown, as it did.
+chose(#{chosen := _} = Data) -> Data;
+chose(Data) -> Data#{chosen => ~""}.
 
 %% A session from before it could start over has no handoff asked.
 handing(#{handoff := _} = Data) -> Data;
@@ -451,6 +459,8 @@ event({init, Session, Model, Mode}, _State, Data) ->
     {keep_state, keep(moded(Mode, Data#{session_id := Session, model := Model}))};
 event({mode, Mode}, _State, Data) ->
     {keep_state, keep(moded(Mode, Data))};
+event({model, Model}, _State, Data) ->
+    {keep_state, keep(Data#{model := Model})};
 event({log, Lines}, _State, Data) ->
     {keep_state, add(Lines, handed(Lines, Data))};
 event({permission, #{tool := Tool, summary := Summary} = Request, Detail}, _State, Data) ->
@@ -653,8 +663,25 @@ spawned(mixed, [Executable | Args]) ->
 spawned(apart, Command) ->
     {"/bin/sh", ["-c", "exec \"$0\" \"$@\" 2>/dev/null" | Command], []}.
 
-start(#{cwd := Cwd, session_id := Session, model := Model, wanted := Wanted, args := Args}) ->
-    #{cwd => Cwd, session_id => Session, model => Model, mode => Wanted, args => Args}.
+%% The model a session reports may be a name of the agent rather than one it
+%% can be given, so only one the operator may pick is asked for again. The
+%% one picked is asked for whatever the agent opened on last time.
+start(
+    #{
+        agent := Agent,
+        cwd := Cwd,
+        session_id := Session,
+        wanted := Wanted,
+        args := Args
+    } = Data
+) ->
+    #{
+        cwd => Cwd,
+        session_id => Session,
+        model => shikisha_driver:model(Agent, asked(Data)),
+        mode => Wanted,
+        args => Args
+    }.
 
 %% A title is one line of text, the first of what was given.
 titled(Text) ->
@@ -814,19 +841,22 @@ keep(Data) ->
     ok = shikisha_fleet:keep(entry(Data)),
     Data.
 
-entry(#{id := Id, cwd := Cwd, session_id := Session, model := Model} = Data) ->
+entry(#{id := Id, cwd := Cwd, session_id := Session} = Data) ->
     #{agent := Agent, wanted := Wanted, title := Title, turns := Turns, cost := Cost} = Data,
     #{
         id => Id,
         agent => Agent,
         cwd => Cwd,
         session_id => Session,
-        model => Model,
+        model => asked(Data),
         mode => picked(Wanted),
         title => Title,
         turns => Turns,
         cost => Cost
     }.
+
+asked(#{chosen := Chosen}) when Chosen =/= ~"" -> Chosen;
+asked(#{model := Model}) -> Model.
 
 picked(undefined) -> ~"";
 picked(Mode) -> Mode.

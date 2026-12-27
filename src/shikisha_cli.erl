@@ -40,7 +40,7 @@ usage() ->
     "       shikisha stop                        stop the daemon, its sessions resume at the next start\n"
     "       shikisha stop --forget               close every session for good and stop the daemon\n"
     "       shikisha reload                      load a new build into the running daemon\n"
-    "       shikisha new [--agent AGENT] [--mode MODE] DIR [TEXT]\n"
+    "       shikisha new [--agent AGENT] [--mode MODE] [--model MODEL] DIR [TEXT]\n"
     "                                            open a session in DIR, TEXT its first prompt; prints its id\n"
     "       shikisha ls                          list the sessions, one per line\n"
     "       shikisha show ID                     print the permission request a session waits on\n"
@@ -131,6 +131,8 @@ words(_Words) ->
 %% matched against the closed set here, so a name that is none is usage.
 flagged([~"--mode", Mode | Rest], Opts) when Mode =/= <<>>, not is_map_key(mode, Opts) ->
     flagged(Rest, Opts#{mode => Mode});
+flagged([~"--model", Model | Rest], Opts) when Model =/= <<>>, not is_map_key(model, Opts) ->
+    flagged(Rest, Opts#{model => Model});
 flagged([~"--agent", Name | Rest], Opts) when not is_map_key(agent, Opts) ->
     case shikisha_driver:agent(Name) of
         {ok, Agent} -> flagged(Rest, Opts#{agent => Agent});
@@ -139,9 +141,11 @@ flagged([~"--agent", Name | Rest], Opts) when not is_map_key(agent, Opts) ->
 flagged(Rest, Opts) ->
     opened(Opts, Rest).
 
-opened(_Opts, [Flag | _Rest]) when Flag =:= ~"--mode"; Flag =:= ~"--agent" ->
+opened(_Opts, [Flag | _Rest]) when Flag =:= ~"--mode"; Flag =:= ~"--agent"; Flag =:= ~"--model" ->
     usage;
-opened(_Opts, [_Dir, Flag | _Rest]) when Flag =:= ~"--mode"; Flag =:= ~"--agent" ->
+opened(_Opts, [_Dir, Flag | _Rest]) when
+    Flag =:= ~"--mode"; Flag =:= ~"--agent"; Flag =:= ~"--model"
+->
     usage;
 opened(Opts, [Dir | Words]) when Dir =/= <<>> ->
     Given =

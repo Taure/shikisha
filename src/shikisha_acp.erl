@@ -35,7 +35,8 @@
 -define(NOT_FOUND, -32002).
 -define(NO_METHOD, -32601).
 
--type call() :: initialize | {session, new | resume | load} | {mode, binary()} | prompt.
+-type call() ::
+    initialize | {session, new | resume | load} | {mode, binary()} | {model, binary()} | prompt.
 -type state() :: #{
     start := shikisha_driver:start(),
     next := integer(),
@@ -216,12 +217,12 @@ call(Kind, Method, Params, #{next := Id, calls := Calls} = State) ->
     Line = line(#{jsonrpc => ~"2.0", id => Id, method => Method, params => Params}),
     {Line, State#{next := Id + 1, calls := Calls#{Id => Kind}}}.
 
-%% A prompt waits for the mode that was asked for: it is not to run in a
-%% mode that asks less.
+%% A prompt waits for the mode and the model that were asked for: it is not
+%% to run in a mode that asks less, nor on a model the operator did not pick.
 sent(#{session := Session, busy := false, queued := [Text | Rest], calls := Calls} = State) when
     is_binary(Session)
 ->
-    case [Mode || {mode, Mode} <- maps:values(Calls)] of
+    case [Call || {Kind, _} = Call <- maps:values(Calls), Kind =:= mode orelse Kind =:= model] of
         [] ->
             Params = #{sessionId => Session, prompt => [#{type => text, text => Text}]},
             call(prompt, ~"session/prompt", Params, State#{queued := Rest, busy := true});
@@ -271,14 +272,18 @@ result({session, How}, Result, #{start := #{session_id := Kept}, name := Name} =
         true when is_binary(Named) ->
             Current = current(Result),
             {Asked, Moded} = wanted(Current, State#{session := Named}),
-            {Out, Sent} = sent(Moded),
-            {[{init, Named, Name, Current}], both(Asked, Out), Sent};
+            {Picked, Modelled} = picked(Result, Moded),
+            {Out, Sent} = sent(Modelled),
+            {[{init, Named, shown(Result, Name), Current}], both(Asked, both(Picked, Out)), Sent};
         _ ->
             failed({session, new}, because(~"the agent named no session that can be kept"), State)
     end;
 result({mode, Mode}, _Result, State) ->
     {Out, Sent} = sent(State),
     {[{mode, Mode}], Out, Sent};
+result({model, Model}, _Result, State) ->
+    {Out, Sent} = sent(State),
+    {[{model, Model}], Out, Sent};
 result(prompt, Result, State) ->
     Reason =
         case Result of
@@ -312,6 +317,12 @@ failed({mode, _Mode}, Error, #{queued := [_ | _]} = State) ->
     {[{noise, Dropped}], [], State#{queued := []}};
 failed({mode, _Mode}, Error, State) ->
     {[{noise, unchanged(Error)}], [], State};
+%% A model the agent would not switch to leaves the prompts that waited
+%% unsent, as a mode does: they would run on a model nobody picked.
+failed({model, _Model}, Error, #{busy := false, queued := [_ | _]} = State) ->
+    {[stopped(unmodelled(Error), State)], [], State#{queued := []}};
+failed({model, _Model}, Error, State) ->
+    {[{noise, unmodelled(Error)}], [], State#{queued := []}};
 failed(_Opening, Error, State) ->
     {
         [stopped(reason(Error), State)],
@@ -337,6 +348,48 @@ both(First, Out) -> [First, Out].
 
 unchanged(Error) ->
     <<"the agent did not change its mode: ", (reason(Error))/binary>>.
+
+unmodelled(Error) ->
+    <<"the agent did not change its model: ", (reason(Error))/binary>>.
+
+%% The model the operator picked is asked for once the session is open, when
+%% the agent is on another one. The session's config option names it.
+picked(Result, #{session := Session, start := #{model := Model}} = State) when
+    is_binary(Model), Model =/= ~""
+->
+    case model(Result) of
+        Model ->
+            {[], State};
+        _ ->
+            Params = #{sessionId => Session, configId => ~"model", value => Model},
+            call({model, Model}, ~"session/set_config_option", Params, State)
+    end;
+picked(_Result, State) ->
+    {[], State}.
+
+%% What the session runs on until the agent takes the model picked: the one
+%% it says it is on, else its name.
+shown(Result, Name) ->
+    case model(Result) of
+        <<>> -> Name;
+        Model -> Model
+    end.
+
+model(#{~"configOptions" := Options}) when is_list(Options) ->
+    case
+        [
+            Value
+         || #{~"id" := ~"model", ~"currentValue" := Value} <- Options,
+            is_binary(Value),
+            shikisha_proto:valid(Value),
+            byte_size(Value) =< ?KEY_BYTES
+        ]
+    of
+        [Value | _] -> Value;
+        [] -> <<>>
+    end;
+model(_Result) ->
+    <<>>.
 
 %% The mode an operator picked is asked for when the session opens in
 %% another one, as it does after the agent was started again.

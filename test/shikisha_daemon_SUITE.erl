@@ -985,18 +985,26 @@ answers(Config) ->
     #{pending := []} = state(Client, Asks, idle).
 
 %% The environment sets the admission limits of a daemon, and a value that is
-%% no whole number keeps the limit it had.
+%% no whole number keeps the limit it had. It lists the models an agent may
+%% be given too.
 limits(Config) ->
     ok = application:stop(shikisha),
     {Peer, Path, Down} = limited(Config, "limits", [
         {"SHIKISHA_MAX_SESSIONS", "1"}, {"SHIKISHA_MIN_FREE_MB", "0"}
     ]),
     ?assertEqual({ok, 0}, peer:call(Peer, application, get_env, [shikisha, min_free_mb])),
+    ?assertEqual(undefined, peer:call(Peer, application, get_env, [shikisha, models])),
     {ok, Client} = shikisha_client:attach(Path),
     {ok, _} = call(Client, {start, #{cwd => dir(Config)}}),
     ?assertEqual({error, {at_capacity, 1}}, call(Client, {start, #{cwd => dir(Config)}})),
     stopped(Path, Down),
-    {Kept, KeptPath, KeptDown} = limited(Config, "kept", [{"SHIKISHA_MIN_FREE_MB", "lots"}]),
+    {Kept, KeptPath, KeptDown} = limited(Config, "kept", [
+        {"SHIKISHA_MIN_FREE_MB", "lots"}, {"SHIKISHA_OPENCODE_MODELS", "berget/a, --b,berget/c"}
+    ]),
+    ?assertEqual(
+        {ok, #{opencode => [~"berget/a", ~"berget/c"]}},
+        peer:call(Kept, application, get_env, [shikisha, models])
+    ),
     {ok, [_ | _] = Spec} = peer:call(Kept, application, get_key, [shikisha, env]),
     ?assertEqual(
         {ok, proplists:get_value(min_free_mb, Spec)},

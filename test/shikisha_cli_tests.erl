@@ -28,6 +28,10 @@ command_test_() ->
                 ["new", "--agent", "opencode", "--mode", "x", "/w"],
                 {new, #{agent => opencode, mode => ~"x", cwd => ~"/w"}}
             },
+            {
+                ["new", "--agent", "opencode", "--model", "berget/flash", "/w"],
+                {new, #{agent => opencode, model => ~"berget/flash", cwd => ~"/w"}}
+            },
             {["show", "3"], {show, 3}},
             {["send", "3", "hello", "there"], {send, 3, ~"hello there"}},
             {["send", "3", "a  b"], {send, 3, ~"a  b"}},
@@ -92,6 +96,11 @@ usage_test_() ->
             ["new", "--agent", "vibe"],
             ["new", "--agent"],
             ["new", "/w", "--agent", "vibe"],
+            ["new", "--model"],
+            ["new", "--model", "m"],
+            ["new", "--model", "", "/w"],
+            ["new", "--model", "a", "--model", "b", "/w"],
+            ["new", "/w", "--model", "m"],
             ["flow"],
             ["flow", "plan"],
             ["flow", "plan", "/w"],

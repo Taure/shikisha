@@ -186,6 +186,17 @@ console is a client that attaches over a unix socket and can detach.
   it is kept, and a session id of an agent through `shikisha_store:opaque/1`.
   One line of a CLI is held up to 16 MB and left out beyond that. Keep
   `cost_test_`, `opaque_test_` and `acp_long_line` passing.
+- An agent of `shikisha_acp` is given a model only when it is listed for it
+  (`shikisha_driver:models/1`, from `SHIKISHA_OPENCODE_MODELS` and
+  `SHIKISHA_VIBE_MODELS`), none by default: such an agent also knows models
+  served by providers the operator did not choose. The fleet refuses
+  another with `invalid_model`, and the store and the session drop one
+  that is no longer listed. The model is set with
+  `session/set_config_option` once the session is open, and a prompt waits
+  for the answer; a refusal drops the prompts that waited. The model shown
+  is the one the agent reports, and the one asked for after a restart is
+  the one picked (`chosen`). Keep `model_test`, `model_refused_test`,
+  `models_test`, `acp_model` and `acp_model_refused` passing.
 - A request of an agent that is not a permission request is answered with
   an error: the driver declares no client capabilities, so it reads no file
   and runs no terminal for an agent. Keep `other_requests_test` passing.

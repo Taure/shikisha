@@ -14,6 +14,7 @@ code_change_test() ->
         held => false,
         mark => {0, 0},
         seen => true,
+        chosen => ~"",
         handoff => none
     },
     ?assertEqual(

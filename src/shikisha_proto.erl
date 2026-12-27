@@ -31,6 +31,7 @@
 -type event() ::
     {init, binary(), binary(), binary()}
     | {mode, binary()}
+    | {model, binary()}
     | {log, [shikisha_screen:entry()]}
     | {permission, permission(), [shikisha_screen:line()]}
     | {cancel, binary()}

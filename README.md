@@ -47,7 +47,7 @@ _build/default/bin/shikisha
 | `shikisha stop --forget` | close every session for good and stop the daemon |
 | `shikisha daemon` | run the daemon in the foreground |
 | `shikisha reload` | load a new build into the running daemon |
-| `shikisha new [--agent AGENT] [--mode MODE] DIR [TEXT]` | open a session in `DIR`, `TEXT` its first prompt; prints its id |
+| `shikisha new [--agent AGENT] [--mode MODE] [--model MODEL] DIR [TEXT]` | open a session in `DIR`, `TEXT` its first prompt; prints its id. For opencode and vibe `MODEL` must be listed (see Models) |
 | `shikisha ls` | list the sessions, one per line |
 | `shikisha show ID` | print the permission request a session waits on, all of it |
 | `shikisha send ID TEXT` | send a message to a session |
@@ -433,6 +433,24 @@ shikisha: loaded shikisha_fleet shikisha_session from /home/me/shikisha/_build/d
   the session is `exited` and is not resumed again.
 - Closing a session closes the port and sends SIGTERM, so `claude` stops the
   commands it started.
+
+## Models
+
+`claude` takes any model `--model` names. opencode and vibe can be switched to
+a model of any provider they know, some of them served where you did not mean
+to send your code, so they take only a model you list for them, and none by
+default:
+
+```sh
+export SHIKISHA_OPENCODE_MODELS="berget/zai-org/GLM-5.3-Flash,berget/moonshotai/Kimi-K3.1-Pro"
+export SHIKISHA_VIBE_MODELS="mistral-5-0-flash,mistral-large-4-0"
+```
+
+The daemon reads them when it starts (`models` in the app env). A session is
+switched once the agent has opened it and before its first prompt runs; it
+shows the model the agent reports until the agent has taken the new one. An
+agent that refuses the model runs none of the prompts that waited for it.
+After a restart the session asks for the model that was picked again.
 
 ## Admission
 
