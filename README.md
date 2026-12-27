@@ -293,8 +293,10 @@ $ shikisha send 2 go ahead with the plan
 
 A line of `ls` is the id, the state, the permission mode, the turns, the cost
 in dollars, the directory, the id of the request the session waits on, what
-that request asks, the title and the agent, with a tab between them and `-`
-for a field that is empty.
+that request asks, the title, the agent and the model the agent reports,
+with a tab between them and `-` for a field that is empty. The console shows
+the agent and model in the session list (`opencode:DeepSeek-V4.1-Flash-1214`)
+and all of the model in the rule over a session's log.
 
 - What `ls` prints of a request is a summary for a person: the tool and the
   first line of its command or path, cut at 200 characters. It is not the

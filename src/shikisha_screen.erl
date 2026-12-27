@@ -1573,7 +1573,7 @@ row(#{id := Id, state := State} = Info, Selected, Now, Beat) ->
         Id,
         shikisha_width:pad(labelled(Shown, Beat), 10),
         shikisha_width:pad(mode(Mode), 6),
-        shikisha_width:pad(model(Model, maps:get(agent, Info, claude)), 12),
+        shikisha_width:pad(model(Model, maps:get(agent, Info, claude)), 24),
         shikisha_width:pad(base(Cwd), 14),
         age(Now - Since),
         Turns,
@@ -1625,11 +1625,33 @@ base(Cwd) ->
         Base when is_binary(Base) -> Base
     end.
 
-%% An agent that has not said what it is yet is shown by its name here,
-%% unless it is `claude`, as every session was before there were others.
-model(~"", Agent) when is_atom(Agent), Agent =/= claude -> atom_to_binary(Agent);
-model(<<"claude-", Model/binary>>, _Agent) -> Model;
-model(Model, _Agent) -> Model.
+%% The agent and the model it runs, the model without its provider: the
+%% rule over the log shows all of it. An agent that has not said what it is
+%% yet is shown by its name, unless it is `claude`, as every session was
+%% before there were others, and `claude` needs no name before its model.
+model(Model, claude) ->
+    short(Model);
+model(Model, Agent) ->
+    Name = agent(Agent),
+    case short(Model) of
+        <<>> -> Name;
+        Name -> Name;
+        Short -> <<Name/binary, ":", Short/binary>>
+    end.
+
+short(<<"claude-", Model/binary>>) ->
+    Model;
+short(Model) ->
+    lists:last([<<>> | binary:split(Model, ~"/", [global, trim_all])]).
+
+agent(Agent) when is_atom(Agent) -> atom_to_binary(Agent);
+agent(_Agent) -> ~"-".
+
+%% The agent and all of the model, where the session has said it.
+runs(#{model := Model} = Info) when is_binary(Model), Model =/= <<>> ->
+    <<" · ", (agent(maps:get(agent, Info, claude)))/binary, " · ", Model/binary>>;
+runs(Info) ->
+    <<" · ", (agent(maps:get(agent, Info, claude)))/binary>>.
 
 age(Seconds) when Seconds < 60 -> format("~bs", [most(0, Seconds)]);
 age(Seconds) when Seconds < 3600 -> format("~bm", [Seconds div 60]);
@@ -1668,7 +1690,7 @@ rule(#{find := #{text := Text, at := At, count := Count}}, [Chosen], Cols, _Body
     titled(Label, Cols);
 rule(_Ui, [#{id := Id, cwd := Cwd} = Chosen], Cols, _Body, Behind) ->
     Budget = budget(maps:get(budget, Chosen, none)),
-    titled(format("── ~b · ~ts~ts~ts ", [Id, Cwd, Budget, Behind]), Cols);
+    titled(format("── ~b~ts · ~ts~ts~ts ", [Id, runs(Chosen), Cwd, Budget, Behind]), Cols);
 rule(_Ui, [], Cols, _Body, _Behind) ->
     rule(Cols).
 

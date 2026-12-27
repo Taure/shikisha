@@ -145,7 +145,7 @@ budget_test() ->
         [
             L
          || L <- Ruled,
-            binary:match(text(L), ~"── 7 · /work · budget 12/50 turns, $3.20/$10 ─") =/=
+            binary:match(text(L), ~"── 7 · claude · fake · /work · budget 12/50 turns, $3.20/$10 ─") =/=
                 nomatch
         ]
     ),
@@ -155,7 +155,7 @@ budget_test() ->
         [
             L
          || L <- shikisha_screen:frame(Ui, view([TurnsOnly], []), {100, 12}),
-            binary:match(text(L), ~"── 7 · /work · budget 1/5 turns ─") =/= nomatch
+            binary:match(text(L), ~"── 7 · claude · fake · /work · budget 1/5 turns ─") =/= nomatch
         ]
     ),
     Free = shikisha_screen:frame(Ui, view([session(7)], []), {100, 12}),
@@ -281,9 +281,9 @@ scroll_test() ->
     ?assertMatch(#{scroll := {at, 32, 0}}, Still),
     ?assertEqual(Read, Shown(Still, view(Sessions, More))),
     ?assertEqual(
-        ~"── 1 · /work · ↓ 12 newer lines, G follows ─",
+        ~"── 1 · claude · fake · /work · ↓ 12 newer lines, G follows ─",
         string:slice(
-            text(lists:nth(3, shikisha_screen:frame(Still, view(Sessions, More), {60, 14}))), 0, 44
+            text(lists:nth(3, shikisha_screen:frame(Still, view(Sessions, More), {80, 14}))), 0, 60
         )
     ),
     Dropped = (view(Sessions, lists:nthtail(10, More)))#{first => 10},
@@ -628,7 +628,7 @@ frame_rows_test() ->
         [
             {
                 [bold, green],
-                ~"   1  your turn   ask     haiku-5-5     work              5s    0t    $0.13  title"
+                ~"   1  your turn   ask     haiku-5-5                 work              5s    0t    $0.13  title"
             }
         ],
         One
@@ -639,7 +639,7 @@ frame_rows_test() ->
             {[reverse, bold, accent], ~"⠋"},
             {
                 [reverse, yellow],
-                ~" working   edits   fake          work              2m    4t    $0.00  fix [2Jit"
+                ~" working   edits   fake                      work              2m    4t    $0.00  fix [2Jit"
             }
         ],
         Two
@@ -651,12 +651,13 @@ frame_rows_test() ->
         [
             {
                 [dim],
-                <<"   4  exited              fake          work              2h"/utf8, _/binary>>
+                <<"   4  exited              fake                      work              2h"/utf8,
+                    _/binary>>
             }
         ],
         Four
     ),
-    ?assertMatch([{[dim], <<"── 2 · /work ─"/utf8, _/binary>>}], Rule).
+    ?assertMatch([{[dim], <<"── 2 · claude · fake · /work ─"/utf8, _/binary>>}], Rule).
 
 frame_window_test() ->
     Sessions = [session(Id) || Id <- lists:seq(1, 12)],
@@ -1109,7 +1110,7 @@ zoom_test() ->
     ?assertMatch(#{zoom := true, height := 10, scroll := follow}, Seen),
     [_Header, Rule | Rest] = Frame = shikisha_screen:frame(Seen, view(Sessions, Log), Size),
     ?assertEqual(14, length(Frame)),
-    ?assertNotEqual(nomatch, string:prefix(text(Rule), ~"── 1 · /work · zoom ─")),
+    ?assertNotEqual(nomatch, string:prefix(text(Rule), ~"── 1 · claude · fake · /work · zoom ─")),
     ?assertEqual(~"line 40", text(lists:nth(10, Rest))),
     Up = shikisha_screen:seek(type([up], Seen), view(Sessions, Log), Size),
     ?assertMatch(#{selected := 1, scroll := {at, 38, 0}}, Up),
@@ -1463,6 +1464,31 @@ rings_test() ->
     ?assertNot(shikisha_screen:rings((ui())#{bell := false}, Before, After)),
     ?assertNot(shikisha_screen:rings(ui(), After, After)).
 
+%% A row names the agent and its model without the provider, `claude` the
+%% model alone; the rule over the log names all of it.
+agent_model_test() ->
+    Ui = (ui())#{selected := 1},
+    Row = fun(Info) ->
+        [_, [{_, Text}] | _] = shikisha_screen:frame(Ui, view([Info], []), {140, 12}),
+        string:slice(Text, 26, 24)
+    end,
+    Deep = (session(1))#{agent => opencode, model := ~"berget/deepseek-ai/DeepSeek-V4.1-Flash"},
+    ?assertEqual(~"opencode:DeepSeek-V4.1-F", Row(Deep)),
+    ?assertEqual(
+        ~"vibe:mistral-large-4-0  ",
+        Row((session(1))#{agent => vibe, model := ~"mistral-large-4-0"})
+    ),
+    ?assertEqual(~"vibe                    ", Row((session(1))#{agent => vibe, model := ~""})),
+    ?assertEqual(~"vibe                    ", Row((session(1))#{agent => vibe, model := ~"vibe"})),
+    ?assertEqual(~"opus-5-5                ", Row((session(1))#{model := ~"claude-opus-5-5"})),
+    [_, _, Rule | _] = shikisha_screen:frame(Ui, view([Deep], []), {140, 12}),
+    ?assertNotEqual(
+        nomatch,
+        string:prefix(
+            text(Rule), ~"── 1 · opencode · berget/deepseek-ai/DeepSeek-V4.1-Flash · /work ─"
+        )
+    ).
+
 wide_test() ->
     Log = [[{[], ~"日本語のテキスト"}, {[bold], ~"ab"}], [{[], ~"a✅b👍🏽c"}]],
     Ui = (ui())#{selected := 1},
@@ -1480,7 +1506,7 @@ wide_test() ->
     ),
     [_, [{_, Row}] | _] = shikisha_screen:frame(Ui, view(Sessions, Log), {120, 12}),
     ?assertEqual(
-        ~"▸  1  your turn   ask     fake          日本語プロジェ    0s    0t    $0.00  題名",
+        ~"▸  1  your turn   ask     fake                      日本語プロジェ    0s    0t    $0.00  題名",
         Row
     ),
     _ = [
@@ -1812,7 +1838,7 @@ details_test() ->
         Shown(Detailed)
     ),
     ?assertMatch(
-        [{[dim], <<"── 1 · /work · details · ↓ "/utf8, _/binary>>}],
+        [{[dim], <<"── 1 · claude · fake · /work · details · ↓ "/utf8, _/binary>>}],
         lists:nth(3, shikisha_screen:frame(Detailed, view(Sessions, Log), {60, 12}))
     ),
     %% A place on a line that is then hidden is read at the line shown before,
