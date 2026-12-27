@@ -290,5 +290,6 @@ one_repository_test() ->
     ?assertNotEqual(nomatch, binary:match(Build, ~"make no other worktree, branch or clone")),
     Plan = shikisha_flow:prompt({author, ~"task", ~"/w/p.md"}),
     ?assertNotEqual(nomatch, binary:match(Plan, ~"Follow-ups")),
-    Conduct = shikisha_flow:prompt({conduct, ~"task", ~"/w/proposal.md", none}),
-    ?assertNotEqual(nomatch, binary:match(Conduct, ~"A proposal is for one repository")).
+    Conduct = shikisha_flow:prompt({conduct, ~"task", ~"/w/proposal.md", none, ~"RULES-HERE\n\n"}),
+    ?assertNotEqual(nomatch, binary:match(Conduct, ~"A proposal is for one repository")),
+    ?assertNotEqual(nomatch, binary:match(Conduct, ~"RULES-HERE")).

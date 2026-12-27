@@ -13,7 +13,10 @@
     shikisha_mcp_open,
     shikisha_mcp_send,
     shikisha_mcp_title,
-    shikisha_mcp_close
+    shikisha_mcp_close,
+    shikisha_mcp_notes,
+    shikisha_mcp_remember,
+    shikisha_mcp_forget
 ]).
 
 %% The MCP server the agent of a conductor starts: this escript with `mcp`

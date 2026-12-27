@@ -2438,6 +2438,12 @@ reason(invalid_agent) ->
     ~"that is not an agent";
 reason(invalid_flow) ->
     ~"that is not a flow id";
+reason(full) ->
+    ~"there are 50 notes; forget one first";
+reason(too_long) ->
+    ~"a note is one line of at most 300 bytes";
+reason(no_config_dir) ->
+    ~"there is no config directory to keep notes in";
 reason(no_daemon) ->
     ~"no daemon is running";
 reason(not_owned) ->

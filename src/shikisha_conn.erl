@@ -31,11 +31,14 @@
     | {flow_wait, shikisha_flow:id()}
     | {decide, shikisha_flow:id(), shikisha_flow:decision()}
     | {build, shikisha_flow:id()}
-    | {flow_file, shikisha_flow:id(), binary()}.
+    | {flow_file, shikisha_flow:id(), binary()}
+    | notes
+    | {remember, binary()}
+    | {forget, pos_integer()}.
 
 -export_type([request/0]).
 
--define(VERSION, 27).
+-define(VERSION, 28).
 %% A console asks for its status every second; a flow busy with a step for
 %% longer is left out of that one.
 -define(FLOW_MS, 500).
@@ -238,6 +241,12 @@ handle({flow_wait, Id}) when is_integer(Id) ->
     flow_waits(Id);
 handle({flow_file, Id, Name}) when is_integer(Id), is_binary(Name) ->
     shikisha:flow_file(Id, Name);
+handle(notes) ->
+    shikisha_notes:list();
+handle({remember, Text}) when is_binary(Text) ->
+    shikisha_notes:remember(Text);
+handle({forget, N}) when is_integer(N), N > 0 ->
+    shikisha_notes:forget(N);
 handle({decide, Id, approve}) when is_integer(Id) ->
     shikisha:decide(Id, approve);
 handle({decide, Id, {How, Text}}) when

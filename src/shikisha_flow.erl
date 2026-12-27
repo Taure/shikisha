@@ -96,7 +96,7 @@
     | {ship, binary(), binary()}
     | {missing, binary()}
     | {no_verdict, binary()}
-    | {conduct, binary(), binary(), binary() | none}
+    | {conduct, binary(), binary(), binary() | none, iodata()}
     | {unreadable, binary(), binary()}
     | {started, id(), plan | build, binary()}
     | {dropped, binary()}
@@ -480,7 +480,7 @@ prompt({ship, Branch, Pr}) ->
     ]);
 prompt({missing, File}) ->
     iolist_to_binary([~"The file was not written. Write it now.\n\n", written(File)]);
-prompt({conduct, Task, Proposal, Standing}) ->
+prompt({conduct, Task, Proposal, Standing, Memory}) ->
     iolist_to_binary([
         ~"You are the conductor in shikisha. Talk the work through with the operator: ask ",
         ~"what is unclear, read the code, weigh the options. Change no file other than the ",
@@ -503,6 +503,7 @@ prompt({conduct, Task, Proposal, Standing}) ->
         ~"Your shikisha tools, where you have them, show the sessions, flows, logs and flow ",
         ~"files. For work too small for a flow, open a session with them; you may send to, ",
         ~"retitle and close only the sessions you opened.\n\n",
+        Memory,
         case Standing of
             none ->
                 [
@@ -756,7 +757,10 @@ started(conduct, #{id := Id, cwd := Cwd, task := Task} = Data) ->
             _ = event(Started, opened(Started)),
             Proposal = proposal_file(Dir),
             Standing = shikisha_flow_git:standing(Cwd),
-            case open(author, prompt({conduct, Task, Proposal, Standing}), Proposal, Started) of
+            Memory = shikisha_notes:memory(),
+            case
+                open(author, prompt({conduct, Task, Proposal, Standing, Memory}), Proposal, Started)
+            of
                 {ok, #{sessions := #{author := Session}} = Opened} ->
                     _ = shikisha:title(
                         Session, <<"conductor of flow ", (integer_to_binary(Id))/binary>>
