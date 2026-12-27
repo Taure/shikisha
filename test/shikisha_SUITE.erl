@@ -701,6 +701,8 @@ acp_deny(_Config) ->
 
 acp_two(_Config) ->
     {ok, Id} = shikisha:start_session(#{agent => opencode, prompt => ~"two"}),
+    %% The agent asks twice; the session awaits permission from the first.
+    until(fun() -> length(maps:get(pending, info(Id), [])) =:= 2 end),
     #{pending := [#{id := One, summary := ~"ls"}, #{id := Two, summary := ~"rm -rf x"}]} =
         state(Id, awaiting_permission),
     ?assertEqual({error, another_request}, shikisha:allow(Id, Two)),
