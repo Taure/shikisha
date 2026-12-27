@@ -8,10 +8,13 @@ name_test() ->
     <<"/w/app-flow-", Stamp/binary>> = Path,
     ?assertEqual(<<"flow/", Stamp/binary>>, Branch).
 
-%% Without a remote the worktree starts from HEAD, and the diff covers what
-%% is committed and what is not.
+%% Without a remote the worktree starts from `main`, never from the branch
+%% the checkout is on, and the diff covers what is committed and what is
+%% not.
 worktree_test_() ->
     {setup, fun repo/0, fun rm/1, fun(Repo) ->
+        Main = git(Repo, "rev-parse main"),
+        _ = commit(Repo, "feature", ~"f\n"),
         {ok, #{root := Root, path := Path, branch := Branch, base := Base}} =
             shikisha_flow_git:worktree(Repo, 3),
         ok = file:write_file(filename:join(Path, "README"), ~"y\n"),
@@ -20,7 +23,8 @@ worktree_test_() ->
         ok = file:make_dir(None),
         [
             ?_assertEqual(Repo, Root),
-            ?_assertEqual(git(Repo, "rev-parse HEAD"), Base),
+            ?_assertEqual(Main, Base),
+            ?_assertNotEqual(Main, git(Repo, "rev-parse HEAD")),
             ?_assertEqual(Branch, git(Path, "rev-parse --abbrev-ref HEAD")),
             ?_assertMatch({_, _}, binary:match(Diff, ~"+y")),
             ?_assertEqual(
@@ -28,6 +32,44 @@ worktree_test_() ->
             )
         ]
     end}.
+
+%% With a remote the worktree starts from the remote's default branch as a
+%% fetch finds it now, whatever an old fetch left and whatever is checked
+%% out, also when `origin/HEAD` is not set. A fetch that fails stops it.
+remote_test_() ->
+    {setup, fun repo/0, fun rm/1, fun(Origin) ->
+        Dir = filename:dirname(Origin),
+        Clone = bin(filename:join(Dir, "clone")),
+        _ = sh(["git clone -q ", Origin, " ", Clone]),
+        Newest = commit(Origin, "main", ~"newer\n"),
+        _ = commit(Clone, "feature", ~"f\n"),
+        Stale = git(Clone, "rev-parse origin/main"),
+        {ok, #{base := Base}} = shikisha_flow_git:worktree(Clone, 5),
+        _ = sh(["git -C ", Clone, " remote set-head origin -d"]),
+        Later = commit(Origin, "main", ~"later\n"),
+        {ok, #{base := Unset}} = shikisha_flow_git:worktree(Clone, 6),
+        _ = sh(["git -C ", Clone, " remote set-url origin ", filename:join(Dir, "gone")]),
+        Trunk = bin(filename:join(Dir, "trunk")),
+        ok = file:make_dir(Trunk),
+        _ = sh(["git -C ", Trunk, " init -q -b trunk"]),
+        _ = commit(Trunk, "trunk", ~"t\n"),
+        [
+            ?_assertNotEqual(Newest, Stale),
+            ?_assertEqual(Newest, Base),
+            ?_assertEqual(Later, Unset),
+            ?_assertEqual({error, fetch_failed}, shikisha_flow_git:worktree(Clone, 7)),
+            ?_assertMatch(<<_:40/binary>>, git(Trunk, "rev-parse trunk")),
+            ?_assertEqual({error, no_default_branch}, shikisha_flow_git:worktree(Trunk, 8))
+        ]
+    end}.
+
+%% A commit on `Branch` of `Repo`, which is checked out; answers the commit.
+commit(Repo, Branch, Text) ->
+    _ = sh(["git -C ", Repo, " checkout -q -B ", Branch]),
+    ok = file:write_file(filename:join(Repo, "README"), Text),
+    _ = sh(["git -C ", Repo, " add README"]),
+    _ = sh(["git -C ", Repo, " -c user.name=t -c user.email=t@example.invalid commit -q -m c"]),
+    git(Repo, "rev-parse HEAD").
 
 %% The worktree is made beside the repository, so both are in a directory
 %% of their own.

@@ -71,7 +71,9 @@ console is a client that attaches over a unix socket and can detach.
   and waits at the gate for the operator. It never answers a permission
   request.
 - `shikisha_flow_git`: the `git` a build runs: the worktree beside the
-  repository from the remote's default branch, and the diff for the
+  repository from the remote's default branch after a fetch that must
+  succeed (`main` or `master` without a remote, never the checked-out
+  branch; keep `remote_test_` passing), and the diff for the
   reviewer. Nothing that pushes.
 - `shikisha_flow_file`: the files of a flow: its directory, reading what an
   agent wrote trusting nothing, `events.jsonl`, and `.shikisha/` in the

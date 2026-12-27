@@ -216,7 +216,9 @@ does not close it.
 `b` at a plan's gate in the console, or `shikisha flow approve ID --build`,
 approves the plan and starts its build in one step.
 shikisha fetches, makes a git worktree beside the repository on a branch
-`flow/<stamp>` from the remote's default branch, and the author implements
+`flow/<stamp>` from the remote's default branch as the fetch found it (from
+`main` without a remote, never from the branch you have checked out; a
+failed fetch stops the flow), and the author implements
 the plan there, commits and runs the checks. The reviewer reads the report
 and the diff, which shikisha writes for it, so it runs nothing. Approve at
 the gate and the author pushes the branch and opens the pull request; its

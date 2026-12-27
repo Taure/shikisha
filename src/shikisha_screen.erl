@@ -2438,6 +2438,10 @@ reason(not_approved) ->
     ~"that plan flow has not been approved";
 reason(no_git) ->
     ~"git was not found";
+reason(fetch_failed) ->
+    ~"git fetch origin failed, so the build would not start from the latest default branch";
+reason(no_default_branch) ->
+    ~"no main or master branch to build from";
 reason(git_failed) ->
     ~"git failed: is the directory in a repository?";
 reason(no_worktree) ->
