@@ -206,8 +206,9 @@ console is a client that attaches over a unix socket and can detach.
   scrollback is that key alone, and what was typed while the log was out is
   dropped; the console smoke test presses Alt+a there.
 - An entry of the inbox (`w`) is picked by what it is, `{request, Id}`,
-  `{turn, Id}` or `{gate, Flow}`, and a key there acts only on the entry
-  picked in the last frame. A session's request is answered in that
+  `{turn, Id}`, `{gate, Flow}` or `{slot, Flow}` (a flow waiting for a
+  session, which can only be read or rejected), and a key there acts only
+  on the entry picked in the last frame. A session's request is answered in that
   session's view, never from the inbox. Keep `inbox_test` and
   `inbox_pick_test` passing.
 - A file of a flow is served by its name only when that name is among the

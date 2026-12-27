@@ -224,7 +224,11 @@ alert_test() ->
     ?assertNot(Alert([session(1, idle)], [session(1, working)])),
     ?assertNot(Alert([Asking(~"a")], [session(1, working)])),
     ?assertNot(Alert([], [session(1, idle)])),
-    ?assertNot(Alert([session(1, working)], [])).
+    ?assertNot(Alert([session(1, working)], [])),
+    %% A flow's new session can ask before the console has seen it.
+    ?assert(Alert([], [Asking(~"a")])),
+    ?assert(Alert([session(2, idle)], [session(2, idle), Asking(~"a")])),
+    ?assertNot(shikisha_screen:rings(ui(), none, [Asking(~"a")])).
 
 settle_test() ->
     Ui = ui(),
@@ -884,6 +888,53 @@ inbox_test() ->
 
 %% The entry that was picked stays picked while it waits, and a gone one
 %% gives way to the first.
+%% A request of a flow's session says whose it is, a turn its session
+%% finished is not the operator's, and a flow waiting for a session is an
+%% entry that can be read and rejected.
+inbox_flows_test() ->
+    Author = (asking(7, ~"r", ~"Bash", #{}))#{since := 90},
+    Reviewer = session(8),
+    Own = (session(9))#{since := 95},
+    Flows = [
+        (flow(2, authoring))#{sessions := #{author => 7, reviewer => 8}},
+        (flow(3, waiting))#{reason := at_capacity, files := [~"plan-1.md"]},
+        (flow(4, waiting))#{reason := low_memory}
+    ],
+    View = (view([Author, Reviewer, Own], []))#{flows => Flows},
+    Ui = shikisha_screen:seek(ui(), View, {100, 24}),
+    ?assertMatch(
+        [
+            #{key := {request, 7}, text := ~"7 asks for flow 2 (author): Bash summary"},
+            #{key := {turn, 9}},
+            #{
+                key := {slot, 3},
+                text := ~"flow 3 waits for a session: all sessions are taken, close one to go on"
+            },
+            #{
+                key := {slot, 4},
+                text := ~"flow 4 waits for a session: memory is short, close one to go on"
+            }
+        ],
+        maps:get(inbox, Ui)
+    ),
+    ?assertEqual(4, shikisha_screen:waiting(Ui)),
+    [Header | _] = shikisha_screen:frame(Ui, View, {100, 24}),
+    ?assertMatch({match, _}, re:run(text(Header), ~"4 waiting on you")),
+    Slot = type([down, down], Ui#{mode := inbox}),
+    ?assertMatch(#{pick := {slot, 3}}, Slot),
+    ?assertEqual(
+        ~" enter reads it · x reject · up down pick · esc back",
+        text(lists:last(shikisha_screen:frame(Slot, View, {100, 24})))
+    ),
+    ?assertMatch(
+        {#{mode := {input, {flow_reject, 3}, ~""}}, []}, shikisha_screen:key({char, $x}, Slot, [])
+    ),
+    ?assertMatch(
+        {#{mode := {flow, 3, ~"plan-1.md", 0}}, []}, shikisha_screen:key(enter, Slot, [])
+    ),
+    ?assertMatch({#{mode := inbox}, []}, shikisha_screen:key({char, $a}, Slot, [])),
+    ?assertMatch({#{mode := inbox}, []}, shikisha_screen:key({char, $s}, Slot, [])).
+
 inbox_pick_test() ->
     View = (view([], []))#{flows => [flow(2, at_gate), flow(4, at_gate)]},
     Ui = type([down], (shikisha_screen:seek(ui(), View, {80, 24}))#{mode := inbox}),

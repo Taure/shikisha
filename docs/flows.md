@@ -99,7 +99,8 @@ It opens its sessions through `shikisha_fleet` like any other session, so
 admission, `max_sessions` and the free memory check apply. A session the
 daemon has no room for is not a failure: the flow goes to `waiting` with
 the step it could not start held, its reason `at_capacity` or `low_memory`,
-rings the console's bell once, and tries again every five seconds. Close a
+rings the console's bell once, shows in the inbox, and tries again every
+five seconds. Close a
 session, or raise the limit, and it goes on. A waiting flow can be rejected.
 Any other refusal fails the flow. A step is done
 when its session goes idle after the turn and the file it was asked to write
@@ -162,10 +163,13 @@ calls the registry that is starting it.
 
 One view lists what waits on the operator, oldest first:
 
-- permission requests of any session, flow or not;
-- turns that ended and were not read;
+- permission requests of any session, flow or not; a flow's says which
+  flow and role it is for;
+- turns that ended and were not read, except a flow's session's: the flow
+  reads those;
 - flows at the gate, with the reason and the round. A flow out of rounds
-  is one of them.
+  is one of them;
+- flows waiting for a session, which can be read and rejected.
 
 Built: `w` in the console. `enter` goes to a session, where its request is
 answered as always. On a flow at the gate: `a` approves, `x` rejects, `s`
@@ -173,7 +177,9 @@ sends it back with a note, which becomes the next round's input. An entry
 is picked by what it is, a request of a session or a flow, never by its
 place in the list, so a key acts on the entry the operator saw. The header
 counts the inbox, the window title says how many wait, and the bell rings
-when a flow comes to its gate or fails, as it does for a session. `status`
+when a flow comes to its gate, fails or starts waiting, as it does for a
+session. A session a flow opened rings even when it already asks in the
+first view that shows it: its agent can ask before the next one. `status`
 carries the flows, each asked for its state with a limit of half a second:
 one busy longer is left out of that frame.
 
