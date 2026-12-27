@@ -13,7 +13,9 @@
 %% permission by itself. That is written only in `allow/2`, which the session
 %% calls for the request an operator named.
 
--export([module/1, modules/0, agents/0, agent/1, modes/1, models/1, model/2, listed/1, command/1]).
+-export([
+    module/1, modules/0, agents/0, agent/1, modes/1, models/1, model/2, listed/1, named/1, command/1
+]).
 
 -type agent() :: claude | opencode | vibe.
 -type state() :: term().
@@ -130,6 +132,8 @@ listed(Text) ->
             []
     end.
 
+%% A model name that cannot read as a flag and is one word of text.
+-spec named(binary()) -> boolean().
 named(<<"-", _/binary>>) ->
     false;
 named(Model) ->

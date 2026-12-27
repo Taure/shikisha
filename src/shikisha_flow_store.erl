@@ -31,6 +31,8 @@
     rounds := pos_integer(),
     reason := atom(),
     agents := #{author := shikisha_driver:agent(), reviewer := shikisha_driver:agent()},
+    models := #{author := binary(), reviewer := binary()},
+    size := shikisha_config:size() | none,
     sessions := #{author => shikisha_session:id(), reviewer => shikisha_session:id()},
     from := shikisha_session:id() | none,
     step := step() | none,
@@ -165,6 +167,8 @@ entry(#{~"id" := Id} = Json) when is_integer(Id), Id > 0, Id =< ?COUNT_MAX ->
             rounds => bounded(maps:get(~"rounds", Json)),
             reason => named(maps:get(~"reason", Json), ?REASONS),
             agents => #{author => Author, reviewer => Reviewer},
+            models => models(maps:get(~"models", Json, #{}), Author, Reviewer),
+            size => sized(maps:get(~"size", Json, null)),
             sessions => sessions(maps:get(~"sessions", Json)),
             from => session_or_none(maps:get(~"from", Json)),
             step => step(maps:get(~"step", Json), Dir),
@@ -183,6 +187,17 @@ entry(#{~"id" := Id} = Json) when is_integer(Id), Id > 0, Id =< ?COUNT_MAX ->
     end;
 entry(_Json) ->
     error.
+
+%% A model no longer listed for its agent is left out: the role runs the
+%% agent's own. A file from before flows had models names none.
+models(Json, Author, Reviewer) when is_map(Json) ->
+    #{
+        author => shikisha_driver:model(Author, maps:get(~"author", Json, <<>>)),
+        reviewer => shikisha_driver:model(Reviewer, maps:get(~"reviewer", Json, <<>>))
+    }.
+
+sized(null) -> none;
+sized(Name) -> named(Name, shikisha_config:sizes()).
 
 %% A flow waits for a session exactly when it holds a step.
 waits(#{state := waiting, held := Held}) -> Held =/= none;

@@ -28,6 +28,25 @@ round_trip_test() ->
     Decoded = shikisha_flow_store:decode(iolist_to_binary(shikisha_flow_store:encode(Entries))),
     ?assertEqual(lists:sort(Entries), lists:sort(Decoded)).
 
+%% A file from before flows had models and sizes runs each role on its
+%% agent's own model; a model no longer listed for its agent is left out,
+%% and a size outside the closed set makes no flow.
+models_test() ->
+    _ = application:load(shikisha),
+    Decode = fun(Json) -> shikisha_flow_store:decode(file([Json])) end,
+    Old = maps:without([~"models", ~"size"], good(1)),
+    ?assertMatch([#{models := #{author := <<>>, reviewer := <<>>}, size := none}], Decode(Old)),
+    Given = (good(1))#{~"models" => #{~"author" => ~"berget/glm", ~"reviewer" => ~"mistral-large"}},
+    ?assertMatch([#{models := #{author := <<>>, reviewer := <<>>}}], Decode(Given)),
+    ok = application:set_env(shikisha, models, #{opencode => [~"berget/glm"]}),
+    try
+        ?assertMatch([#{models := #{author := ~"berget/glm", reviewer := <<>>}}], Decode(Given))
+    after
+        application:unset_env(shikisha, models)
+    end,
+    ?assertMatch([#{size := large}], Decode((good(1))#{~"size" => ~"large"})),
+    ?assertEqual([], Decode((good(1))#{~"size" => ~"huge"})).
+
 %% An entry with one field that is not what a flow saves is no flow; the
 %% others in the file still are.
 refused_test_() ->
@@ -117,6 +136,8 @@ entry(Id) ->
         rounds => 3,
         reason => none,
         agents => #{author => opencode, reviewer => vibe},
+        models => #{author => <<>>, reviewer => <<>>},
+        size => medium,
         sessions => #{author => 3, reviewer => 4},
         from => none,
         step => #{

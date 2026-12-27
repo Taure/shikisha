@@ -312,9 +312,14 @@ act([Action | Actions], Ui, Client) ->
 act([], Ui, _Client) ->
     Ui.
 
-decided(Id, approve) -> <<"flow ", (integer_to_binary(Id))/binary, " approved">>;
-decided(Id, {reject, _}) -> <<"flow ", (integer_to_binary(Id))/binary, " rejected">>;
-decided(Id, {back, _}) -> <<"flow ", (integer_to_binary(Id))/binary, " sent back">>.
+decided(Id, approve) ->
+    <<"flow ", (integer_to_binary(Id))/binary, " approved">>;
+decided(Id, {reject, _}) ->
+    <<"flow ", (integer_to_binary(Id))/binary, " rejected">>;
+decided(Id, {back, _}) ->
+    <<"flow ", (integer_to_binary(Id))/binary, " sent back">>;
+decided(Id, {size, Size}) ->
+    <<"flow ", (integer_to_binary(Id))/binary, " builds at ", (atom_to_binary(Size))/binary>>.
 
 %% `o` leaves the alternate screen and writes the log there; the next key comes
 %% back to it.
