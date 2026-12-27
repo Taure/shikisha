@@ -54,7 +54,11 @@ directory or an absolute one: it must be that directory or under it once
 `.` and `..` are read, and in a git repository
 (`shikisha_flow_git:repository/2`). Without it the flow is for the
 conductor's own directory, so a conductor in a directory that holds many
-repositories, and is not one, must name it. The flow reads the file when
+repositories, and is not one, must name it. A proposal is for one repository: work
+that spans several is one proposal for each, and the author of a build
+writes only in its own worktree, saying in its report what another
+repository needs. A worktree of another repository would be outside the
+one the agent works in, and its agent asks before each edit there. The flow reads the file when
 the conductor's turn ends. A proposal it cannot read, or whose repository
 is refused, is sent back with the reason once per text written; one it
 can read puts the flow at its gate with the reason `proposed`, and the
