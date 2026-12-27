@@ -91,6 +91,36 @@ snapshot_test_() ->
         ]
     end}.
 
+%% A conductor's proposal names a repository under the conductor's
+%% directory, as a path relative to it or an absolute one, read with `.`
+%% and `..`. Nothing above that directory is named, nor a directory that is
+%% not in a repository.
+repository_test_() ->
+    {setup, fun repo/0, fun rm/1, fun(Repo) ->
+        Space = bin(filename:dirname(Repo)),
+        Plain = bin(filename:join(Space, "plain")),
+        ok = file:make_dir(Plain),
+        Nested = bin(filename:join(Repo, "src")),
+        ok = file:make_dir(Nested),
+        [
+            ?_assertEqual({ok, Repo}, shikisha_flow_git:repository(Space, ~"repo")),
+            ?_assertEqual({ok, Repo}, shikisha_flow_git:repository(Space, ~"./plain/../repo/")),
+            ?_assertEqual({ok, Repo}, shikisha_flow_git:repository(Space, Repo)),
+            ?_assertEqual({ok, Repo}, shikisha_flow_git:repository(Repo, none)),
+            ?_assertEqual({ok, Nested}, shikisha_flow_git:repository(Repo, ~"src")),
+            ?_assertEqual({error, not_a_repo}, shikisha_flow_git:repository(Space, none)),
+            ?_assertEqual({error, not_a_repo}, shikisha_flow_git:repository(Space, ~"plain")),
+            ?_assertEqual({error, not_a_directory}, shikisha_flow_git:repository(Space, ~"gone")),
+            ?_assertEqual({error, outside}, shikisha_flow_git:repository(Repo, ~"..")),
+            ?_assertEqual({error, outside}, shikisha_flow_git:repository(Repo, ~"../plain")),
+            ?_assertEqual({error, outside}, shikisha_flow_git:repository(Repo, ~"/")),
+            ?_assertEqual(
+                {error, outside}, shikisha_flow_git:repository(Repo, <<Repo/binary, "-flow">>)
+            ),
+            ?_assertEqual({error, outside}, shikisha_flow_git:repository(Repo, ~"src/../../repo2"))
+        ]
+    end}.
+
 %% A commit on `Branch` of `Repo`, which is checked out; answers the commit.
 commit(Repo, Branch, Text) ->
     _ = sh(["git -C ", Repo, " checkout -q -B ", Branch]),

@@ -455,7 +455,7 @@ entries(#{sessions := Sessions} = View) ->
         #{
             key => {gate, Id},
             text => gate(Info),
-            where => Cwd,
+            where => repo_of(Info, Cwd),
             files => names(Info),
             kind => gated(maps:get(kind, Info, plan))
         }
@@ -466,6 +466,9 @@ entries(#{sessions := Sessions} = View) ->
      || #{id := Id, state := waiting, cwd := Cwd} = Info <- Flows
     ],
     [Entry || {_Since, Entry} <- lists:keysort(1, Asked ++ Turns)] ++ Gates ++ Slots.
+
+repo_of(#{kind := conduct, proposal := #{repo := Repo}}, _Cwd) when is_binary(Repo) -> Repo;
+repo_of(_Info, Cwd) -> Cwd.
 
 gated(build) -> build;
 gated(conduct) -> conduct;
@@ -521,7 +524,7 @@ names(_Info) -> [].
 gate(#{id := Id, kind := conduct, proposal := #{kind := Kind, title := Title}} = Info) when
     is_atom(Kind), is_binary(Title)
 ->
-    format("flow ~b proposes a ~ts: ~ts~ts", [Id, Kind, Title, proposing(Info)]);
+    format("flow ~b proposes a ~ts~ts: ~ts~ts", [Id, Kind, in_repo(Info), Title, proposing(Info)]);
 gate(#{id := Id} = Info) ->
     Kind =
         case maps:get(kind, Info, plan) of
@@ -543,6 +546,21 @@ gate(#{id := Id} = Info) ->
     format("flow ~b at its gate: ~ts, ~ts, round ~b~ts~ts", [
         Id, Kind, Reason, Round, spent(Info), pairing(Info)
     ]).
+
+%% The repository a proposal is for, from the conductor's directory, where
+%% it is not that directory.
+in_repo(#{cwd := Cwd, proposal := #{repo := Repo}}) when
+    is_binary(Cwd), is_binary(Repo), Repo =/= Cwd
+->
+    Prefix = <<Cwd/binary, "/">>,
+    case binary:longest_common_prefix([Repo, Prefix]) =:= byte_size(Prefix) of
+        true ->
+            [~" in ", binary:part(Repo, byte_size(Prefix), byte_size(Repo) - byte_size(Prefix))];
+        false ->
+            [~" in ", Repo]
+    end;
+in_repo(_Info) ->
+    <<>>.
 
 %% The size and the models of the build a plan would start, or of the build
 %% itself, where the daemon says.
@@ -2440,6 +2458,10 @@ reason(no_git) ->
     ~"git was not found";
 reason(not_a_repo) ->
     ~"that directory is in no git repository";
+reason(not_a_directory) ->
+    ~"that directory is gone";
+reason(outside) ->
+    ~"the proposal names a repository outside the conductor's directory";
 reason(fetch_failed) ->
     ~"git fetch origin failed, so the build would not start from the latest default branch";
 reason(no_default_branch) ->

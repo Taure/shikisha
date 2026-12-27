@@ -44,7 +44,7 @@
     spent := #{shikisha_session:id() => {non_neg_integer(), number()}},
     held := held() | none,
     seen := binary() | none,
-    proposal := #{kind := plan | build, size := shikisha_config:size(), title := binary()} | none,
+    proposal := shikisha_flow:header() | none,
     children := #{shikisha_flow:id() => shikisha_flow:state() | started}
 }.
 
@@ -231,11 +231,15 @@ proposal(null) ->
     none;
 proposal(#{} = Json) ->
     {ok, Title} = title(maps:get(~"title", Json)),
-    #{
+    Header = #{
         kind => named(maps:get(~"kind", Json), [plan, build]),
         size => named(maps:get(~"size", Json), shikisha_config:sizes()),
         title => Title
-    }.
+    },
+    case Json of
+        #{~"repo" := Repo} -> Header#{repo => plain_path(Repo)};
+        #{} -> Header
+    end.
 
 title(Title) when is_binary(Title), byte_size(Title) =< 200 ->
     true = shikisha_proto:valid(Title),
@@ -262,6 +266,10 @@ named(Name, Allowed) when is_binary(Name) ->
 path(Path) when is_binary(Path), byte_size(Path) =< 4096 ->
     absolute = filename:pathtype(Path),
     true = shikisha_proto:valid(Path),
+    Path.
+
+plain_path(Path) ->
+    true = shikisha_flow:plain(path(Path)),
     Path.
 
 text(Text) when is_binary(Text), byte_size(Text) =< ?TEXT_BYTES ->

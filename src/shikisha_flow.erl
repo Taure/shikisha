@@ -23,10 +23,20 @@
     | failed.
 -type kind() :: plan | build | conduct.
 -type role() :: author | reviewer.
-%% What a conductor proposes: the kind of flow, its size, a title and the
-%% spec the flow starts from.
+%% What a conductor proposes: the kind of flow, its size, a title, the
+%% repository it is for as the conductor wrote it, and the spec the flow
+%% starts from.
 -type proposal() :: #{
-    kind := plan | build, size := shikisha_config:size(), title := binary(), spec := binary()
+    kind := plan | build,
+    size := shikisha_config:size(),
+    title := binary(),
+    repo := binary() | none,
+    spec := binary()
+}.
+%% What the gate shows of a proposal: the repository is the directory the
+%% flow would start in.
+-type header() :: #{
+    kind := plan | build, size := shikisha_config:size(), title := binary(), repo => binary()
 }.
 -type decision() ::
     approve | {reject, binary()} | {back, binary()} | {size, shikisha_config:size()}.
@@ -58,7 +68,7 @@
     models := #{role() => binary()},
     size := shikisha_config:size() | none,
     builds := shikisha_config:pair() | none,
-    proposal := #{kind := plan | build, size := shikisha_config:size(), title := binary()} | none,
+    proposal := header() | none,
     sessions := #{role() => shikisha_session:id()},
     from := shikisha_session:id() | none,
     branch := binary() | none,
@@ -81,12 +91,12 @@
     | {no_verdict, binary()}
     | {conduct, binary(), binary(), binary() | none}
     | {unreadable, binary(), binary()}
-    | {started, id(), plan | build}
+    | {started, id(), plan | build, binary()}
     | {dropped, binary()}
     | {answered, binary()}
-    | {child, map()}.
+    | {child, map(), boolean()}.
 
--export_type([id/0, state/0, kind/0, decision/0, opts/0, info/0, proposal/0]).
+-export_type([id/0, state/0, kind/0, decision/0, opts/0, info/0, proposal/0, header/0]).
 
 -define(POLL_MS, 5000).
 -define(SLOT_MS, 5000).
@@ -250,9 +260,10 @@ sized(Text) ->
         [] -> none
     end.
 
-%% A conductor's proposal: `KIND:`, `SIZE:` and `TITLE:` lines, a blank
-%% line, then the spec. Only those names and values are read; the size only
-%% picks a pair of the config.
+%% A conductor's proposal: `KIND:`, `SIZE:`, `TITLE:` and `REPO:` lines, a
+%% blank line, then the spec. Only those names and values are read; the size
+%% only picks a pair of the config, and the repository is checked against
+%% the conductor's directory by the flow.
 -spec proposal(binary()) -> {ok, proposal()} | {error, binary()}.
 proposal(Bin) ->
     {Head, Body} = parts(binary:split(Bin, [~"\n", ~"\r\n"], [global])),
@@ -271,16 +282,19 @@ proposal(Bin) ->
         {
             proposed_kind(maps:get(~"KIND", Fields, <<>>)),
             proposed_size(maps:get(~"SIZE", Fields, ~"medium")),
-            titled(maps:get(~"TITLE", Fields, <<>>))
+            titled(maps:get(~"TITLE", Fields, <<>>)),
+            repo(maps:get(~"REPO", Fields, none))
         }
     of
-        {{ok, Kind}, {ok, Size}, {ok, Title}} when is_binary(Spec), Spec =/= <<>> ->
-            {ok, #{kind => Kind, size => Size, title => Title, spec => Spec}};
-        {{error, Why}, _, _} ->
+        {{ok, Kind}, {ok, Size}, {ok, Title}, {ok, Repo}} when is_binary(Spec), Spec =/= <<>> ->
+            {ok, #{kind => Kind, size => Size, title => Title, repo => Repo, spec => Spec}};
+        {{error, Why}, _, _, _} ->
             {error, Why};
-        {_, {error, Why}, _} ->
+        {_, {error, Why}, _, _} ->
             {error, Why};
-        {_, _, {error, Why}} ->
+        {_, _, {error, Why}, _} ->
+            {error, Why};
+        {_, _, _, {error, Why}} ->
             {error, Why};
         _ ->
             {error, ~"no spec follows the blank line"}
@@ -327,6 +341,17 @@ titled(Title) when is_binary(Title), Title =/= <<>>, byte_size(Title) =< 200 ->
     end;
 titled(_Title) ->
     {error, ~"TITLE is missing or longer than 200 bytes"}.
+
+-spec repo(binary() | none) -> {ok, binary() | none} | {error, binary()}.
+repo(none) ->
+    {ok, none};
+repo(Repo) when is_binary(Repo), Repo =/= <<>>, byte_size(Repo) =< 4096 ->
+    case shikisha_proto:valid(Repo) andalso plain(Repo) of
+        true -> {ok, Repo};
+        false -> {error, ~"REPO is not one line of text"}
+    end;
+repo(_Repo) ->
+    {error, ~"REPO is empty or longer than 4096 bytes"}.
 
 %% One line, no control characters: a title is shown in the inbox and saved.
 -spec plain(binary()) -> boolean().
@@ -450,18 +475,28 @@ prompt({conduct, Task, Proposal, Standing}) ->
         ~"any earlier one: a line KIND: build (the work is clear enough to implement) or ",
         ~"KIND: plan (it needs a reviewed plan first), a line SIZE: small (a few files, clear ",
         ~"tests, little risk), SIZE: medium or SIZE: large (many modules, a new design or real ",
-        ~"risk), a line TITLE: and one line, then a blank line and the spec under Goal, ",
-        ~"Decisions, Constraints, Out of scope and Done when. Then say in a sentence that it ",
-        ~"is written: the operator starts the flow from it. Lines that start with shikisha: ",
-        ~"come from shikisha, not from the operator, and tell you how the flows go.\n\n",
+        ~"risk), a line TITLE: and one line, a line REPO: where it is needed (below), then a ",
+        ~"blank line and the spec under Goal, Decisions, Constraints, Out of scope and Done ",
+        ~"when. Then say in a sentence that it is written.\n\n",
+        ~"shikisha shows the proposal to the operator at a gate, and the operator's approval ",
+        ~"starts the flow in the repository. You never start a flow, and never ask the ",
+        ~"operator to start one by hand or with a command: a proposal is how a flow starts. ",
+        ~"Lines that start with shikisha: come from shikisha, not from the operator, and tell ",
+        ~"you how the flows go.\n\n",
         case Standing of
             none ->
-                [];
+                [
+                    ~"The directory you run in is not in a git repository. Every proposal ",
+                    ~"names the repository it is for with a line REPO: and the repository's ",
+                    ~"path, relative to this directory: shikisha refuses one without it.\n\n"
+                ];
             _ ->
                 [
                     Standing,
                     ~" A plan or build shikisha starts reads the latest default branch, not ",
-                    ~"this checkout: say so where what you read here is older or differs.\n\n"
+                    ~"this checkout: say so where what you read here is older or differs. A ",
+                    ~"proposal is for this repository; a line REPO: with a path relative to ",
+                    ~"this directory names another one under it.\n\n"
                 ]
         end,
         case string:trim(Task) of
@@ -475,16 +510,18 @@ prompt({unreadable, Why, Proposal}) ->
     iolist_to_binary([
         ~"shikisha: the proposal could not be read: ",
         Why,
-        ~". Write it again with the KIND, SIZE and TITLE lines first, a blank line, then the ",
-        ~"spec.\n\n",
+        ~". Write it again with the KIND, SIZE, TITLE and REPO lines first, a blank line, ",
+        ~"then the spec.\n\n",
         written(Proposal)
     ]);
-prompt({started, Child, Kind}) ->
+prompt({started, Child, Kind, Repo}) ->
     iolist_to_binary([
         ~"shikisha: the operator started flow ",
         integer_to_binary(Child),
         ~", a ",
         atom_to_binary(Kind),
+        ~" in ",
+        Repo,
         ~", from your proposal. You will hear here how it goes."
     ]);
 prompt({dropped, <<>>}) ->
@@ -493,8 +530,8 @@ prompt({dropped, Reason}) ->
     <<"shikisha: the operator dropped the proposal: ", Reason/binary>>;
 prompt({answered, Note}) ->
     <<"shikisha: the operator answered the proposal: ", Note/binary>>;
-prompt({child, Info}) ->
-    iolist_to_binary([~"shikisha: ", told(Info)]);
+prompt({child, Info, Again}) ->
+    iolist_to_binary([~"shikisha: ", told(Info, Again)]);
 prompt({no_verdict, Review}) ->
     iolist_to_binary([
         ~"The review must end with a line that is exactly VERDICT: ACCEPT or VERDICT: REVISE. ",
@@ -506,7 +543,7 @@ written(File) ->
     [~"Write to: ", File].
 
 %% What the conductor is told of a flow it proposed.
-told(#{id := Id, state := State} = Info) ->
+told(#{id := Id, state := State} = Info, Again) ->
     Flow = [
         ~"flow ", integer_to_binary(Id), ~" (", atom_to_binary(maps:get(kind, Info, plan)), ~")"
     ],
@@ -523,17 +560,60 @@ told(#{id := Id, state := State} = Info) ->
         waiting ->
             [Flow, ~" waits for a session."];
         done ->
-            case maps:get(pr, Info, none) of
-                Pr when is_binary(Pr) -> [Flow, ~" shipped: ", Pr, Spent, ~"."];
-                _ -> [Flow, ~" was approved", Spent, ~"."]
+            case {maps:get(pr, Info, none), plan_file(Info)} of
+                {Pr, _} when is_binary(Pr) ->
+                    [Flow, ~" shipped: ", Pr, Spent, ~"."];
+                {_, none} ->
+                    [Flow, ~" was approved", Spent, ~"."];
+                {_, Plan} ->
+                    [
+                        Flow,
+                        ~" was approved",
+                        Spent,
+                        ~". Its plan is ",
+                        Plan,
+                        ~". Propose the builds that carry it out, one at a time, each a piece ",
+                        ~"a reviewer can judge on its own, with the plan's path in its spec so ",
+                        ~"that the builder reads it."
+                    ]
             end;
         rejected ->
             [Flow, ~" was rejected."];
         failed ->
-            [Flow, ~" failed: ", reason_text(maps:get(reason, Info, none)), ~"."];
+            [
+                Flow,
+                ~" failed: ",
+                failure_text(maps:get(reason, Info, none)),
+                ~". Tell the operator what went wrong.",
+                case Again of
+                    true ->
+                        [
+                            ~" After your next turn the proposal goes back to the operator's ",
+                            ~"gate: write it again first if it has to change."
+                        ];
+                    false ->
+                        []
+                end
+            ];
         _ ->
             [Flow, ~" is ", atom_to_binary(State), ~"."]
     end.
+
+%% The plan an approved plan flow wrote last, by its path.
+plan_file(#{kind := plan, dir := Dir, files := Files}) when is_binary(Dir), is_list(Files) ->
+    case lists:reverse([Name || <<"plan-", _/binary>> = Name <- Files]) of
+        [Last | _] when is_binary(Last) -> shikisha_flow_file:path(Dir, Last);
+        _ -> none
+    end;
+plan_file(_Info) ->
+    none.
+
+failure_text(not_a_repo) -> ~"its directory is not in a git repository";
+failure_text(fetch_failed) -> ~"git fetch origin failed in its repository";
+failure_text(no_default_branch) -> ~"its repository has no main or master branch";
+failure_text(step_dropped) -> ~"an agent dropped its prompt twice";
+failure_text(session_gone) -> ~"a session it opened was closed";
+failure_text(Reason) -> reason_text(Reason).
 
 reason_text(accepted) -> ~"the reviewer accepted it";
 reason_text(round_limit) -> ~"out of rounds";
@@ -965,7 +1045,7 @@ handle(
 ) when
     is_map_key(Child, Children), State =/= done
 ->
-    heard(Child, Data);
+    heard(Child, State, Data);
 handle(info, {shikisha, Session, gone}, State, #{sessions := Sessions} = Data) when
     ?WORKING(State); State =:= at_gate; State =:= waiting
 ->
@@ -1157,17 +1237,35 @@ finished(shipping, #{step := #{file := Pr}} = Data) ->
 
 %% A proposal the conductor wrote goes to the gate; one that cannot be read
 %% is sent back once, and the same text is not read twice.
-proposed(Bin, Sha, File, Data) ->
+proposed(Bin, Sha, File, #{cwd := Cwd} = Data) ->
     case proposal(Bin) of
-        {ok, #{size := Size} = Proposal} ->
-            {ok, _Bin, Read} = read_known(File, Bin, Data),
-            Header = maps:with([kind, size, title], Proposal),
-            _ = event(Read, Header#{event => proposed}),
-            gate(proposed, Read#{seen := Sha, proposal := Header, size := Size});
+        {ok, #{kind := Kind, size := Size, title := Title, repo := Named}} ->
+            case shikisha_flow_git:repository(Cwd, Named) of
+                {ok, Repo} ->
+                    {ok, _Bin, Read} = read_known(File, Bin, Data),
+                    Header = #{kind => Kind, size => Size, title => Title, repo => Repo},
+                    _ = event(Read, Header#{event => proposed}),
+                    gate(proposed, Read#{seen := Sha, proposal := Header, size := Size});
+                {error, Why} ->
+                    _ = tell(prompt({unreadable, repo_text(Why, Named, Cwd), File}), Data),
+                    {keep_state, Data#{seen := Sha}}
+            end;
         {error, Why} ->
             _ = tell(prompt({unreadable, Why, File}), Data),
             {keep_state, Data#{seen := Sha}}
     end.
+
+repo_text(not_a_repo, none, Cwd) ->
+    <<Cwd/binary, " is not in a git repository, and a proposal made here names its ",
+        "repository with a line REPO: and its path relative to ", Cwd/binary>>;
+repo_text(not_a_repo, Named, _Cwd) ->
+    <<"REPO ", Named/binary, " is not in a git repository">>;
+repo_text(not_a_directory, Named, _Cwd) ->
+    <<"REPO ", Named/binary, " is not a directory">>;
+repo_text(outside, Named, Cwd) ->
+    <<"REPO ", Named/binary, " is not under ", Cwd/binary>>;
+repo_text(no_git, _Named, _Cwd) ->
+    ~"git is not installed where shikisha looks for it".
 
 read_known(File, Bin, #{files := Files} = Data) ->
     Name = filename:basename(File),
@@ -1216,11 +1314,12 @@ begin_proposed(#{dir := Dir, cwd := Cwd, size := Size, seen := Seen}) ->
     maybe
         {ok, Bin} ?= shikisha_flow_file:read(File),
         true ?= shikisha_flow_file:sha256(Bin) =:= Seen orelse {error, proposal_changed},
-        {ok, #{kind := Kind, title := Title, spec := Spec}} ?=
+        {ok, #{kind := Kind, title := Title, repo := Named, spec := Spec}} ?=
             case proposal(Bin) of
                 {ok, Given} -> {ok, Given};
                 {error, _} -> {error, invalid_proposal}
             end,
+        {ok, Repo} ?= shikisha_flow_git:repository(Cwd, Named),
         Task = <<Title/binary, "\n\n", Spec/binary>>,
         true ?= byte_size(Task) =< ?TASK_BYTES orelse {error, proposal_too_long},
         Sized =
@@ -1231,18 +1330,20 @@ begin_proposed(#{dir := Dir, cwd := Cwd, size := Size, seen := Seen}) ->
         {ok, Child} ?=
             case Kind of
                 plan ->
-                    shikisha_flows:start(#{kind => plan, cwd => Cwd, task => Task});
+                    shikisha_flows:start(#{kind => plan, cwd => Repo, task => Task});
                 build ->
                     shikisha_flows:start_spec(#{
-                        kind => build, cwd => Cwd, spec => Spec, size => Sized, task => Title
+                        kind => build, cwd => Repo, spec => Spec, size => Sized, task => Title
                     })
             end,
-        {ok, Child, Kind}
+        {ok, Child, Kind, Repo}
     end.
 
 %% A flow a conductor proposed tells the conductor when it waits on the
-%% operator or ends.
-heard(Child, #{children := Children} = Data) ->
+%% operator or ends. When one fails while the conductor talks, the proposal
+%% is read again after the conductor's next turn, so that it comes back to
+%% the gate whether or not it was written again.
+heard(Child, State, #{children := Children} = Data) ->
     case shikisha_flows:pid(Child) of
         {ok, Pid} ->
             case info(Pid, 5000) of
@@ -1251,14 +1352,20 @@ heard(Child, #{children := Children} = Data) ->
                         Now ->
                             keep_state_and_data;
                         _ ->
+                            Again = Now =:= failed andalso State =:= talking,
                             _ =
                                 case
                                     lists:member(Now, [at_gate, waiting, done, rejected, failed])
                                 of
-                                    true -> tell(prompt({child, Info}), Data);
+                                    true -> tell(prompt({child, Info, Again}), Data);
                                     false -> ok
                                 end,
-                            {keep_state, Data#{children := Children#{Child => Now}}}
+                            Seen =
+                                case Again of
+                                    true -> none;
+                                    false -> maps:get(seen, Data)
+                                end,
+                            {keep_state, Data#{children := Children#{Child => Now}, seen := Seen}}
                     end;
                 {error, _} ->
                     keep_state_and_data
@@ -1338,9 +1445,9 @@ again(_State, Reason, _File, Data) ->
 
 decided(approve, From, #{kind := conduct, children := Children} = Data) ->
     case begin_proposed(Data) of
-        {ok, Child, Kind} ->
+        {ok, Child, Kind, Repo} ->
             _ = event(Data, #{event => decision, decision => approved, flow => Child}),
-            _ = tell(prompt({started, Child, Kind}), Data),
+            _ = tell(prompt({started, Child, Kind, Repo}), Data),
             replied(From, talk(Data#{children := Children#{Child => started}}));
         {error, proposal_changed} ->
             reread(From, Data);

@@ -1,6 +1,6 @@
 -module(shikisha_flow_git).
 
--export([worktree/2, snapshot/2, moved/3, standing/1, diff/2, name/2]).
+-export([worktree/2, snapshot/2, moved/3, standing/1, repository/2, diff/2, name/2]).
 
 -define(GIT, ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"]).
 -define(OUT_MAX, 65536).
@@ -75,6 +75,61 @@ moved(Cwd, From, To) ->
     else
         _ -> {error, git_failed}
     end.
+
+%% The repository a conductor's proposal names: `Repo` read as a path
+%% relative to the conductor's directory unless it is absolute, at or under
+%% that directory once `.` and `..` are read, a directory, and in a git
+%% repository. `none` names the conductor's own directory.
+-spec repository(binary(), binary() | none) ->
+    {ok, binary()} | {error, outside | not_a_directory | not_a_repo | no_git}.
+repository(Cwd, none) ->
+    repository(Cwd, ~".");
+repository(Cwd, Repo) ->
+    Dir = normal(joined(Cwd, Repo)),
+    case {within(Dir, normal(Cwd)), filelib:is_dir(Dir)} of
+        {false, _} ->
+            {error, outside};
+        {true, false} ->
+            {error, not_a_directory};
+        {true, true} ->
+            case git() of
+                {ok, Git} ->
+                    case line(run(Git, ["-C", Dir, "rev-parse", "--show-toplevel"], ?GIT_MS)) of
+                        {ok, _} -> {ok, Dir};
+                        {error, _} -> {error, not_a_repo}
+                    end;
+                {error, no_git} ->
+                    {error, no_git}
+            end
+    end.
+
+joined(_Cwd, <<"/", _/binary>> = Repo) -> Repo;
+joined(Cwd, Repo) -> <<Cwd/binary, "/", Repo/binary>>.
+
+within(Dir, Dir) ->
+    true;
+within(Dir, ~"/") ->
+    binary:first(Dir) =:= $/;
+within(Dir, Base) ->
+    Prefix = <<Base/binary, "/">>,
+    binary:longest_common_prefix([Dir, Prefix]) =:= byte_size(Prefix).
+
+%% An absolute path with `.` and `..` read, as the directories it names
+%% and not through links. A `..` at the root stays at the root.
+-spec normal(binary()) -> binary().
+normal(Path) ->
+    case filename:split(filename:absname(Path)) of
+        [Root | Parts] when is_binary(Root) ->
+            case unicode:characters_to_binary(filename:join([Root | walk(Parts, [])])) of
+                Normal when is_binary(Normal) -> Normal
+            end
+    end.
+
+walk([~"." | Rest], Seen) -> walk(Rest, Seen);
+walk([~".." | Rest], [_ | Seen]) -> walk(Rest, Seen);
+walk([~".." | Rest], []) -> walk(Rest, []);
+walk([Part | Rest], Seen) -> walk(Rest, [Part | Seen]);
+walk([], Seen) -> lists:reverse(Seen).
 
 %% Where a checkout stands against its default branch as last fetched,
 %% without fetching: its branch, how far behind and ahead, and whether it

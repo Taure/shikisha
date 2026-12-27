@@ -77,6 +77,7 @@
     flow_approve_build/1,
     flow_sizes/1,
     flow_conduct/1,
+    flow_conduct_repo/1,
     flow_dropped/1,
     flow_build_refused/1,
     closed_port/1
@@ -157,6 +158,7 @@ all() ->
         flow_approve_build,
         flow_sizes,
         flow_conduct,
+        flow_conduct_repo,
         flow_dropped,
         flow_build_refused,
         closed_port
@@ -1380,6 +1382,54 @@ flow_conduct(Config) ->
     #{reason := closed} = flow(Id, done),
     until(fun() -> shikisha:sessions() =:= [] end).
 
+%% A conductor in a directory that is in no repository names the
+%% repository of each proposal, and one that does not is sent back. A flow
+%% it proposed starts there; when it fails the conductor is told why, and
+%% the proposal comes back to the gate after the conductor's next turn.
+flow_conduct_repo(_Config) ->
+    Space = outside(),
+    App = init_repo(filename:join(Space, "app")),
+    _ = sh(["git -C ", App, " remote add origin ", filename:join(Space, "gone")]),
+    ok = application:set_env(shikisha, conductor, #{agent => vibe, model => <<>>}),
+    {ok, Lost} = shikisha:start_flow(#{kind => conduct, cwd => Space, task => ~"propose"}),
+    #{sessions := #{author := Wanders}} = flow(Lost, talking),
+    until(fun() -> said(Wanders, ~"not in a git repository, and a proposal made here") end),
+    ?assert(said(Wanders, ~"The directory you run in is not in a git repository")),
+    #{state := talking, proposal := none} = shikisha:flow(Lost),
+    ok = shikisha:stop_session(Wanders),
+    #{reason := closed} = flow(Lost, done),
+    {ok, Id} = shikisha:start_flow(#{kind => conduct, cwd => Space, task => ~"propose in app"}),
+    #{proposal := #{repo := App}, sessions := #{author := Session}} = flow(Id, at_gate),
+    ok = shikisha:decide(Id, approve),
+    [#{id := Child}] = [Flow || #{id := Other} = Flow <- shikisha:flows(), Other > Id],
+    #{cwd := App, reason := fetch_failed} = flow(Child, failed),
+    until(fun() ->
+        said(
+            Session,
+            <<"the operator started flow ", (integer_to_binary(Child))/binary, ", a build in ",
+                App/binary>>
+        )
+    end),
+    until(fun() -> said(Session, ~"failed: git fetch origin failed in its repository") end),
+    #{reason := proposed, proposal := #{repo := App}} = flow(Id, at_gate),
+    ok = shikisha:decide(Id, {reject, ~"later"}),
+    ok = shikisha:stop_session(Session),
+    #{reason := closed} = flow(Id, done),
+    until(fun() -> shikisha:sessions() =:= [] end),
+    ok = file:del_dir_r(Space).
+
+%% A directory in no repository: the suite's priv_dir is in the checkout
+%% it runs from.
+outside() ->
+    Dir = bin(
+        filename:join(
+            filename:basedir(user_cache, "shikisha-tests"),
+            integer_to_list(erlang:unique_integer([positive]))
+        )
+    ),
+    ok = filelib:ensure_path(Dir),
+    Dir.
+
 authoring(#{sessions := #{author := _}}) -> true;
 authoring(_Info) -> false.
 
@@ -1392,21 +1442,16 @@ flow_build_refused(_Config) ->
     {error, {not_a_directory, _}} = shikisha:start_flow(#{
         kind => build, cwd => ~"/no/such/dir", task => ~"x"
     }),
-    %% priv_dir is in the checkout the suite runs from, which is a repository.
-    NoRepo = bin(
-        filename:join(
-            filename:basedir(user_cache, "shikisha-tests"),
-            integer_to_list(erlang:unique_integer([positive]))
-        )
-    ),
-    ok = filelib:ensure_path(NoRepo),
+    NoRepo = outside(),
     {ok, Flow} = shikisha:start_flow(#{kind => build, cwd => NoRepo, task => ~"x"}),
     #{reason := not_a_repo} = flow(Flow, failed),
     ok = file:del_dir(NoRepo),
     [] = shikisha:sessions().
 
 git_repo(Config, Name) ->
-    Repo = filename:join(config(priv_dir, Config), Name),
+    init_repo(filename:join(config(priv_dir, Config), Name)).
+
+init_repo(Repo) ->
     ok = filelib:ensure_path(Repo),
     ok = file:write_file(filename:join(Repo, "README"), ~"x\n"),
     _ = sh(["git -C ", Repo, " init -q -b main"]),
