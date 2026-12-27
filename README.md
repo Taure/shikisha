@@ -64,6 +64,7 @@ _build/default/bin/shikisha
 | `shikisha flow plan [--author AGENT] [--reviewer AGENT] --from ID` | have session `ID` write a spec of what you talked about, then plan from it |
 | `shikisha flow build [--author AGENT] [--reviewer AGENT] DIR TEXT` | start a build flow in a worktree beside `DIR`'s repository |
 | `shikisha flow build [--author AGENT] [--reviewer AGENT] --plan ID` | build the plan of approved plan flow `ID` |
+| `shikisha flow task [--author AGENT] DIR TEXT` | a build without a reviewer: the gate shows the author's report and diff |
 | `shikisha flows` | list the flows, one per line |
 | `shikisha flow wait ID [SECONDS]` | wait until a flow is at its gate or ended, and print its state |
 | `shikisha flow approve ID` | approve a flow at its gate |

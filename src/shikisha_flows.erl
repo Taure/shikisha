@@ -26,11 +26,12 @@ start(#{kind := build, plan := Plan} = Opts) ->
 start(Opts) ->
     started(maps:without([spec, since], Opts)).
 
-%% A build from the spec of a conductor's proposal, which the conductor's
-%% flow read itself. Never reached from a peer: `start/1` drops a spec.
+%% A build or task from the spec of a conductor's proposal, which the
+%% conductor's flow read itself. Never reached from a peer: `start/1` drops
+%% a spec.
 -spec start_spec(map()) -> {ok, shikisha_flow:id()} | {error, term()}.
-start_spec(#{kind := build, spec := Spec, cwd := Cwd} = Opts) when
-    is_binary(Spec), is_binary(Cwd)
+start_spec(#{kind := Kind, spec := Spec, cwd := Cwd} = Opts) when
+    (Kind =:= build orelse Kind =:= task), is_binary(Spec), is_binary(Cwd)
 ->
     started(maps:with([kind, spec, cwd, size, task], Opts)).
 

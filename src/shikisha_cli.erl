@@ -19,6 +19,7 @@
     | {conduct, map()}
     | {flow_plan, map()}
     | {flow_build, map()}
+    | {flow_task, map()}
     | flows
     | {flow_wait, shikisha_flow:id(), pos_integer() | none}
     | {flow_approve, shikisha_flow:id()}
@@ -63,6 +64,8 @@ usage() ->
     "                                            start a build flow in a worktree beside DIR's repository\n"
     "       shikisha flow build [--size SIZE] [--author ROLE] [--reviewer ROLE] --plan ID\n"
     "                                            build the plan of an approved plan flow\n"
+    "       shikisha flow task [--size SIZE] [--author ROLE] DIR TEXT\n"
+    "                                            as a build, without a reviewer: the gate shows the diff\n"
     "                                            ROLE is AGENT or AGENT:MODEL, SIZE small, medium or large\n"
     "       shikisha flows                       list the flows, one per line\n"
     "       shikisha flow wait ID [SECONDS]      wait until a flow is at its gate or ended; prints its state\n"
@@ -92,7 +95,7 @@ placed({ok, {new, #{cwd := Dir} = Opts}}, Here) ->
         {_, _} -> {ok, {new, Opts#{cwd := filename:absname(Dir, Here)}}}
     end;
 placed({ok, {Flow, #{cwd := Dir} = Opts}}, Here) when
-    Flow =:= flow_plan; Flow =:= flow_build; Flow =:= conduct
+    Flow =:= flow_plan; Flow =:= flow_build; Flow =:= flow_task; Flow =:= conduct
 ->
     case {filename:pathtype(Dir), Here} of
         {absolute, _} -> {ok, {Flow, Opts}};
@@ -126,6 +129,8 @@ words([~"flow", ~"plan" | Rest]) ->
     planned(flow_plan, Rest, #{});
 words([~"flow", ~"build" | Rest]) ->
     planned(flow_build, Rest, #{});
+words([~"flow", ~"task" | Rest]) ->
+    planned(flow_task, Rest, #{});
 words([~"flow", Verb, Arg | Rest]) ->
     case id(Arg) of
         {ok, Id} -> flow(Verb, Id, Rest);
@@ -222,8 +227,11 @@ named(_Request, _Command) ->
 
 %% The roles' agents are matched against the closed set here, each flag at
 %% most once and before the directory; the task is the rest. A plan flow
-%% may start from a session, a build from a plan flow.
-planned(Flow, [Flag, Name | Rest], Opts) when Flag =:= ~"--author"; Flag =:= ~"--reviewer" ->
+%% may start from a session, a build from a plan flow. A task has no
+%% reviewer.
+planned(Flow, [Flag, Name | Rest], Opts) when
+    Flag =:= ~"--author"; Flag =:= ~"--reviewer", Flow =/= flow_task
+->
     Role =
         case Flag of
             ~"--author" -> author;
@@ -237,9 +245,11 @@ planned(Flow, [Flag, Name | Rest], Opts) when Flag =:= ~"--author"; Flag =:= ~"-
         _ ->
             usage
     end;
-planned(flow_build, [~"--size", Name | Rest], Opts) when not is_map_key(size, Opts) ->
+planned(Flow, [~"--size", Name | Rest], Opts) when
+    (Flow =:= flow_build orelse Flow =:= flow_task), not is_map_key(size, Opts)
+->
     case shikisha_config:sized(Name) of
-        {ok, Size} -> planned(flow_build, Rest, Opts#{size => Size});
+        {ok, Size} -> planned(Flow, Rest, Opts#{size => Size});
         error -> usage
     end;
 planned(flow_plan, [~"--from", Session], Opts) ->
@@ -327,6 +337,7 @@ request({deny, _Id, _Request, _Text} = Deny) -> Deny;
 request({conduct, Opts}) -> {flow, Opts#{kind => conduct}};
 request({flow_plan, Opts}) -> {flow, Opts};
 request({flow_build, Opts}) -> {flow, Opts#{kind => build}};
+request({flow_task, Opts}) -> {flow, Opts#{kind => task}};
 request(flows) -> flows;
 request({flow_wait, Id, _Seconds}) -> {flow_wait, Id};
 request({flow_approve, Id}) -> {decide, Id, approve};
@@ -364,7 +375,9 @@ replied({wait, _Id, _Seconds}, {ok, State}) when is_atom(State) ->
 replied({new, _Opts}, {ok, Id}) when is_integer(Id) ->
     {ok, [integer_to_binary(Id), $\n]};
 replied({Flow, _Opts}, {ok, Id}) when
-    is_integer(Id), (Flow =:= flow_plan orelse Flow =:= flow_build orelse Flow =:= conduct)
+    is_integer(Id),
+    (Flow =:= flow_plan orelse Flow =:= flow_build orelse Flow =:= flow_task orelse
+        Flow =:= conduct)
 ->
     {ok, [integer_to_binary(Id), $\n]};
 replied(flows, Flows) when is_list(Flows) ->
@@ -381,6 +394,7 @@ replied(Command, ok) when
     element(1, Command) =/= flow_plan,
     element(1, Command) =/= conduct,
     element(1, Command) =/= flow_build,
+    element(1, Command) =/= flow_task,
     element(1, Command) =/= flow_approve_build,
     element(1, Command) =/= flow_wait
 ->
@@ -464,6 +478,7 @@ money(_Cost) ->
     ~"-".
 
 kind(build) -> ~"build";
+kind(task) -> ~"task";
 kind(conduct) -> ~"conduct";
 kind(_Kind) -> ~"plan".
 

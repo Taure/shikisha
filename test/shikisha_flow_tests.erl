@@ -23,6 +23,10 @@ roles_test_() ->
         ),
         ?_assertEqual(Pair(claude, vibe), shikisha_flow:roles(#{author => claude})),
         ?_assertEqual({error, same_family}, shikisha_flow:roles(#{reviewer => opencode})),
+        ?_assertEqual(
+            Pair(opencode, opencode), shikisha_flow:roles(#{kind => task, reviewer => opencode})
+        ),
+        ?_assertEqual({error, invalid_size}, shikisha_flow:roles(#{kind => task, size => huge})),
         ?_assertEqual({error, invalid_agent}, shikisha_flow:roles(#{author => ~"gpt"})),
         ?_assertEqual({error, invalid_agent}, shikisha_flow:roles(#{reviewer => 42})),
         ?_assertEqual({error, invalid_size}, shikisha_flow:roles(#{kind => build, size => huge})),
@@ -118,6 +122,10 @@ proposal_test_() ->
             {ok, #{kind := plan, size := medium}},
             shikisha_flow:proposal(~"KIND: plan\r\nTITLE: t\r\n\r\nspec")
         ),
+        ?_assertMatch(
+            {ok, #{kind := task, size := small}},
+            shikisha_flow:proposal(~"KIND: task\nSIZE: small\nTITLE: t\n\nspec")
+        ),
         ?_assertMatch({error, _}, shikisha_flow:proposal(~"KIND: deploy\nTITLE: t\n\nspec")),
         ?_assertMatch({error, _}, shikisha_flow:proposal(~"TITLE: t\n\nspec")),
         ?_assertMatch(
@@ -168,6 +176,7 @@ prompt_test_() ->
         {revise, ~"/d/review-1.md", ~"/d/plan-2.md"},
         {back, ~"note", ~"/d/plan-2.md"},
         {build, ~"flow/x", ~"task", ~"/d/report-1.md"},
+        {task, ~"flow/x", ~"task", ~"/d/report-1.md"},
         {build_reviewer, ~"task", ~"/d/report-1.md", ~"/d/diff-1.md", ~"/d/review-1.md"},
         {fix, ~"/d/review-1.md", ~"/d/report-2.md"},
         {back_build, ~"note", ~"/d/report-2.md"},
@@ -292,4 +301,14 @@ one_repository_test() ->
     ?assertNotEqual(nomatch, binary:match(Plan, ~"Follow-ups")),
     Conduct = shikisha_flow:prompt({conduct, ~"task", ~"/w/proposal.md", none, ~"RULES-HERE\n\n"}),
     ?assertNotEqual(nomatch, binary:match(Conduct, ~"A proposal is for one repository")),
-    ?assertNotEqual(nomatch, binary:match(Conduct, ~"RULES-HERE")).
+    ?assertNotEqual(nomatch, binary:match(Conduct, ~"RULES-HERE")),
+    ?assertNotEqual(nomatch, binary:match(Conduct, ~"KIND: task")).
+
+%% The author of a task is told nobody but the operator reviews it.
+task_prompt_test() ->
+    Task = shikisha_flow:prompt({task, ~"flow/x", ~"do y", ~"/w/r.md"}),
+    ?assertNotEqual(nomatch, binary:match(Task, ~"shikisha task flow")),
+    ?assertNotEqual(nomatch, binary:match(Task, ~"there is no reviewer")),
+    ?assertNotEqual(nomatch, binary:match(Task, ~"make no other worktree, branch or clone")),
+    Build = shikisha_flow:prompt({build, ~"flow/x", ~"do y", ~"/w/r.md"}),
+    ?assertEqual(nomatch, binary:match(Build, ~"there is no reviewer")).

@@ -968,6 +968,51 @@ approve_build_test() ->
         {_, []}, shikisha_screen:key({char, $b}, shikisha_screen:seek(Other, View, {120, 24}), [])
     ).
 
+%% A task at its gate has no reviewer: the line says who wrote it, and
+%% neither `b` nor a size key acts on it.
+task_gate_test() ->
+    Task = (flow(4, at_gate))#{
+        kind := task,
+        reason := ready,
+        size => small,
+        models => #{author => <<>>, reviewer => <<>>}
+    },
+    View = (view([], []))#{flows => [Task]},
+    Ui = (shikisha_screen:seek(ui(), View, {200, 24}))#{mode := inbox},
+    Text = iolist_to_binary([text(Line) || Line <- shikisha_screen:frame(Ui, View, {200, 24})]),
+    ?assertNotEqual(
+        nomatch,
+        binary:match(
+            Text,
+            ~"flow 4 at its gate: task, the author is done, round 1 · small: opencode writes, no reviewer"
+        )
+    ),
+    ?assertMatch(#{pick := {gate, 4}}, Ui),
+    ?assertMatch({_, [{decide, 4, approve}]}, shikisha_screen:key({char, $a}, Ui, [])),
+    ?assertMatch({_, []}, shikisha_screen:key({char, $b}, Ui, [])),
+    ?assertMatch({_, []}, shikisha_screen:key({char, $2}, Ui, [])),
+    Conductor = (flow(5, at_gate))#{
+        kind := conduct,
+        reason := proposed,
+        size => small,
+        proposal => #{kind => task, size => small, title => ~"add x"},
+        builds => #{
+            author => #{agent => opencode, model => <<>>},
+            reviewer => #{agent => vibe, model => <<>>}
+        }
+    },
+    Proposed = View#{flows := [Conductor]},
+    Said = iolist_to_binary([
+        text(Line)
+     || Line <- shikisha_screen:frame(
+            shikisha_screen:seek(Ui, Proposed, {200, 24}), Proposed, {200, 24}
+        )
+    ]),
+    ?assertNotEqual(
+        nomatch,
+        binary:match(Said, ~"flow 5 proposes a task: add x · small: opencode writes, no reviewer")
+    ).
+
 %% `1`, `2` and `3` set the size a plan at its gate is built at; a gate
 %% says the size and the models its build runs.
 gate_size_test() ->

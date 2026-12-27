@@ -63,6 +63,11 @@ command_test_() ->
             {["flow", "build", "/w", "add", "x"], {flow_build, #{cwd => ~"/w", task => ~"add x"}}},
             {["flow", "build", "app", "go"], {flow_build, #{cwd => ~"/here/app", task => ~"go"}}},
             {["flow", "build", "--plan", "3"], {flow_build, #{plan => 3}}},
+            {["flow", "task", "app", "go"], {flow_task, #{cwd => ~"/here/app", task => ~"go"}}},
+            {
+                ["flow", "task", "--size", "small", "--author", "claude", "/w", "go"],
+                {flow_task, #{size => small, author => claude, cwd => ~"/w", task => ~"go"}}
+            },
             {
                 ["flow", "build", "--author", "claude", "--plan", "3"],
                 {flow_build, #{author => claude, plan => 3}}
@@ -202,7 +207,10 @@ usage_test_() ->
             ["deny", "3", "req-1", ""],
             ["mode", "3", "bypassPermissions"],
             ["stop", "now"],
-            ["daemon", "3"]
+            ["daemon", "3"],
+            ["flow", "task", "--reviewer", "vibe", "/w", "go"],
+            ["flow", "task", "--plan", "3"],
+            ["flow", "task", "/w"]
         ]
     ].
 
@@ -239,6 +247,7 @@ request_test_() ->
             {{deny, 3, ~"r", ~"no"}, {deny, 3, ~"r", ~"no"}},
             {{flow_plan, #{from => 3}}, {flow, #{from => 3}}},
             {{flow_build, #{plan => 3}}, {flow, #{plan => 3, kind => build}}},
+            {{flow_task, #{cwd => ~"/w"}}, {flow, #{cwd => ~"/w", kind => task}}},
             {{flow_size, 3, small}, {decide, 3, {size, small}}},
             {{conduct, #{cwd => ~"/w"}}, {flow, #{cwd => ~"/w", kind => conduct}}}
         ]
