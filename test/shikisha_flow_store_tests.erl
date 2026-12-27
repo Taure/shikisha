@@ -24,7 +24,10 @@ waiting_test_() ->
     ].
 
 round_trip_test() ->
-    Entries = [entry(2), (entry(1))#{step := none, from := 5, base := none, branch := none}],
+    Task = (entry(3))#{
+        kind := task, state := at_gate, reason := ready, step := none, sessions := #{author => 3}
+    },
+    Entries = [entry(2), (entry(1))#{step := none, from := 5, base := none, branch := none}, Task],
     Decoded = shikisha_flow_store:decode(iolist_to_binary(shikisha_flow_store:encode(Entries))),
     ?assertEqual(lists:sort(Entries), lists:sort(Decoded)).
 
@@ -54,6 +57,10 @@ conductor_test() ->
     Entry = conductor(1),
     ?assertEqual(
         [Entry], shikisha_flow_store:decode(iolist_to_binary(shikisha_flow_store:encode([Entry])))
+    ),
+    Task = Entry#{proposal := (maps:get(proposal, Entry))#{kind := task}},
+    ?assertEqual(
+        [Task], shikisha_flow_store:decode(iolist_to_binary(shikisha_flow_store:encode([Task])))
     ),
     Unnamed = Entry#{proposal := maps:without([repo], maps:get(proposal, Entry))},
     ?assertEqual(

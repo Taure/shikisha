@@ -472,6 +472,7 @@ repo_of(#{kind := conduct, proposal := #{repo := Repo}}, _Cwd) when is_binary(Re
 repo_of(_Info, Cwd) -> Cwd.
 
 gated(build) -> build;
+gated(task) -> task;
 gated(conduct) -> conduct;
 gated(_Kind) -> plan.
 
@@ -530,11 +531,13 @@ gate(#{id := Id} = Info) ->
     Kind =
         case maps:get(kind, Info, plan) of
             build -> ~"build";
+            task -> ~"task";
             _ -> ~"plan"
         end,
     Reason =
         case maps:get(reason, Info, none) of
             accepted -> ~"the reviewer accepted it";
+            ready -> ~"the author is done";
             round_limit -> ~"out of rounds";
             Other when is_atom(Other) -> atom_to_binary(Other);
             _ -> ~"-"
@@ -576,6 +579,8 @@ pairing(#{kind := build, size := Size, author := Author, reviewer := Reviewer, m
         played(#{agent => Author, model => maps:get(author, Models, <<>>)}),
         played(#{agent => Reviewer, model => maps:get(reviewer, Models, <<>>)})
     );
+pairing(#{kind := task, size := Size, author := Author, models := Models}) when is_map(Models) ->
+    alone(Size, played(#{agent => Author, model => maps:get(author, Models, <<>>)}));
 pairing(_Info) ->
     <<>>.
 
@@ -589,20 +594,28 @@ proposing(#{
         _ ->
             <<>>
     end;
+proposing(#{proposal := #{kind := task}, size := Size, builds := #{author := Author}}) ->
+    alone(Size, played(Author));
 proposing(#{size := Size, builds := #{author := Author, reviewer := Reviewer}}) ->
     paired(<<>>, Size, played(Author), played(Reviewer));
 proposing(_Info) ->
     <<>>.
 
 paired(Lead, Size, {ok, Author}, {ok, Reviewer}) ->
-    Named =
-        case shikisha_config:sized(Size) of
-            {ok, Given} -> atom_to_binary(Given);
-            error -> ~"medium"
-        end,
-    format(" · ~ts~ts: ~ts writes, ~ts reviews", [Lead, Named, Author, Reviewer]);
+    format(" · ~ts~ts: ~ts writes, ~ts reviews", [Lead, named(Size), Author, Reviewer]);
 paired(_Lead, _Size, _Author, _Reviewer) ->
     <<>>.
+
+alone(Size, {ok, Author}) ->
+    format(" · ~ts: ~ts writes, no reviewer", [named(Size), Author]);
+alone(_Size, error) ->
+    <<>>.
+
+named(Size) ->
+    case shikisha_config:sized(Size) of
+        {ok, Given} -> atom_to_binary(Given);
+        error -> ~"medium"
+    end.
 
 played(#{agent := Name, model := Model}) when is_binary(Model) ->
     case shikisha_driver:agent(Name) of
@@ -1443,6 +1456,7 @@ resized(Id, Digit, Ui) ->
     Size = lists:nth(Digit - $0, shikisha_config:sizes()),
     case kind(Id, Ui) of
         build -> {Ui, []};
+        task -> {Ui, []};
         none -> {Ui, []};
         _ -> {Ui, [{decide, Id, {size, Size}}]}
     end.

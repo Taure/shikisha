@@ -66,7 +66,8 @@ console is a client that attaches over a unix socket and can detach.
 - `shikisha_tui`: raw-mode terminal process. Reads keys, runs the reducer,
   performs the actions through `shikisha_client`, paints the frame.
 - `shikisha_flow`: one `gen_statem` per flow (`docs/flows.md`), of kind
-  `plan`, `build` or `conduct` (a session that proposes flows). Opens its sessions through the fleet, gives each step a
+  `plan`, `build`, `task` (a build without a reviewer) or `conduct` (a
+  session that proposes flows). Opens its sessions through the fleet, gives each step a
   prompt that names the file to write, reads that file and the verdict line,
   and waits at the gate for the operator. It never answers a permission
   request.

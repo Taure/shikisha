@@ -64,6 +64,7 @@
     none,
     accepted,
     round_limit,
+    ready,
     no_verdict,
     missing,
     too_big,
@@ -186,7 +187,7 @@ entry(#{~"id" := Id} = Json) when is_integer(Id), Id > 0, Id =< ?COUNT_MAX ->
         {ok, Reviewer} = shikisha_driver:agent(maps:get(~"reviewer", maps:get(~"agents", Json))),
         Entry = #{
             id => Id,
-            kind => named(maps:get(~"kind", Json), [plan, build, conduct]),
+            kind => named(maps:get(~"kind", Json), [plan, build, task, conduct]),
             state => named(maps:get(~"state", Json), ?STATES),
             cwd => path(maps:get(~"cwd", Json)),
             dir => Dir,
@@ -232,7 +233,7 @@ proposal(null) ->
 proposal(#{} = Json) ->
     {ok, Title} = title(maps:get(~"title", Json)),
     Header = #{
-        kind => named(maps:get(~"kind", Json), [plan, build]),
+        kind => named(maps:get(~"kind", Json), [plan, build, task]),
         size => named(maps:get(~"size", Json), shikisha_config:sizes()),
         title => Title
     },

@@ -336,7 +336,7 @@ prompt(Text) ->
 %% large". A pull request is a URL. A conductor proposes a build at once,
 %% and first a proposal it cannot read when the task says "propose junk";
 %% the proposal names the repository app when the task says "propose in
-%% app".
+%% app", and is a task when it says "propose a task".
 flow(Text) ->
     case binary:split(Text, [~"Write to: ", ~"The proposal goes to: "]) of
         [Before, Path] ->
@@ -372,8 +372,14 @@ propose(Before, Path) ->
                     nomatch -> <<>>;
                     _ -> ~"REPO: app\n"
                 end,
+            Kind =
+                case binary:match(Before, ~"propose a task") of
+                    nomatch -> ~"build";
+                    _ -> ~"task"
+                end,
             file:write_file(
-                Path, [~"KIND: build\nSIZE: small\nTITLE: add x\n", Repo, ~"\n## Goal\n\nx works\n"]
+                Path,
+                [~"KIND: ", Kind, ~"\nSIZE: small\nTITLE: add x\n", Repo, ~"\n## Goal\n\nx works\n"]
             );
         _ ->
             file:write_file(Path, ~"KIND: deploy\nTITLE: x\n\nspec\n")

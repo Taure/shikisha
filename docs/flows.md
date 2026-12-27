@@ -25,10 +25,20 @@ Three flows to start with:
 | --- | --- | --- |
 | `plan` | author writes `plan.md`, reviewer answers with a review | an accepted plan at the gate |
 | `build` | author implements a plan, runs the repo's pre-push checks and opens a PR; reviewer reviews the diff | a PR at the gate |
+| `task` | a build without the reviewer: the author's report and the diff go straight to the gate | a PR at the gate |
 | `review` | reviewer only, on a branch or a PR | the review at the gate |
 
 `build` can start from an accepted `plan`, so one request goes from idea to
 PR with two decisions: the plan and the merge.
+
+A `task` is for a change small and clear enough that the operator's own
+read of the diff is the review. It runs the size's author in a worktree as
+a build does, then goes to its gate with the reason `ready` and
+`report-N.md` and `diff-N.md` among its files. Sending it back gives the
+author another round, approving ships it. It saves the reviewer's session
+and the rounds of review, which is most of what a build spends on a small
+change. `shikisha flow task [--size SIZE] [--author ROLE] DIR TEXT` starts
+one; it takes no `--reviewer` and no `--plan`.
 
 ## The conductor
 
@@ -46,7 +56,7 @@ When they agree, it writes `proposal.md` in the flow's directory:
     ## Goal
     ...
 
-`KIND` is `plan` (needs a reviewed plan first) or `build`, `SIZE` is
+`KIND` is `plan` (needs a reviewed plan first), `build` or `task`, `SIZE` is
 `small`, `medium` or `large` (medium where it is missing), `TITLE` is one
 line of at most 200 bytes, and the spec follows the blank line. `REPO` is
 the repository the flow is for, a path relative to the conductor's
@@ -65,7 +75,7 @@ can read puts the flow at its gate with the reason `proposed`, and the
 inbox says what it would start, in which repository and on which models.
 
 At that gate `a` starts the flow: a plan with the title and the spec as its
-task, or a build with the spec as its plan, at the proposal's size. `1` `2`
+task, or a build or task with the spec as its plan, at the proposal's size. `1` `2`
 `3` change the size, `x` drops the proposal and `s` answers it; each is told
 to the conductor in a line that starts with `shikisha:`, and the conductor
 goes back to talking. The flow it started is not its own: it runs and waits
@@ -372,6 +382,7 @@ so no path from a console reaches the disk.
 | `shikisha conduct DIR [TEXT]` | open a conductor; prints its flow's id |
 | `shikisha flow plan DIR TEXT` | start a plan flow; prints its id |
 | `shikisha flow build DIR TEXT`, `shikisha flow build --plan ID` | start a build flow, from a text or an approved plan |
+| `shikisha flow task DIR TEXT` | start a task flow: a build without a reviewer |
 | `shikisha flow review DIR [PR]` | start a review flow |
 | `shikisha flows` | list the flows, one per line |
 | `shikisha flow approve ID` | approve at the gate |

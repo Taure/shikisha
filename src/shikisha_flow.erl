@@ -21,7 +21,7 @@
     | done
     | rejected
     | failed.
--type kind() :: plan | build | conduct.
+-type kind() :: plan | build | task | conduct.
 
 %% Every token of a review is read again by the author, and the reviewer's
 %% own context grows with it each round.
@@ -33,7 +33,7 @@
 %% repository it is for as the conductor wrote it, and the spec the flow
 %% starts from.
 -type proposal() :: #{
-    kind := plan | build,
+    kind := plan | build | task,
     size := shikisha_config:size(),
     title := binary(),
     repo := binary() | none,
@@ -42,7 +42,10 @@
 %% What the gate shows of a proposal: the repository is the directory the
 %% flow would start in.
 -type header() :: #{
-    kind := plan | build, size := shikisha_config:size(), title := binary(), repo => binary()
+    kind := plan | build | task,
+    size := shikisha_config:size(),
+    title := binary(),
+    repo => binary()
 }.
 -type decision() ::
     approve | {reject, binary()} | {back, binary()} | {size, shikisha_config:size()}.
@@ -90,6 +93,7 @@
     | {revise, binary(), binary()}
     | {back, binary(), binary()}
     | {build, binary(), binary(), binary()}
+    | {task, binary(), binary(), binary()}
     | {build_reviewer, binary(), binary(), binary(), binary()}
     | {fix, binary(), binary()}
     | {back_build, binary(), binary()}
@@ -98,7 +102,7 @@
     | {no_verdict, binary()}
     | {conduct, binary(), binary(), binary() | none, iodata()}
     | {unreadable, binary(), binary()}
-    | {started, id(), plan | build, binary()}
+    | {started, id(), plan | build | task, binary()}
     | {dropped, binary()}
     | {answered, binary()}
     | {child, map(), boolean()}.
@@ -182,18 +186,19 @@ roles(Opts) ->
         {ok, Reviewer} ?= given(reviewer, Opts, Pair),
         ok ?= listed(Author),
         ok ?= listed(Reviewer),
-        case shikisha_config:family(Author) =:= shikisha_config:family(Reviewer) of
+        Reviewed = maps:get(kind, Opts, plan) =/= task,
+        case Reviewed andalso shikisha_config:family(Author) =:= shikisha_config:family(Reviewer) of
             true -> {error, same_family};
             false -> {ok, #{author => Author, reviewer => Reviewer}}
         end
     end.
 
-key(#{kind := build, size := Name}) ->
+key(#{kind := Kind, size := Name}) when Kind =:= build; Kind =:= task ->
     case shikisha_config:sized(Name) of
         {ok, Size} -> {ok, Size};
         error -> {error, invalid_size}
     end;
-key(#{kind := build}) ->
+key(#{kind := Kind}) when Kind =:= build; Kind =:= task ->
     {ok, medium};
 key(#{size := Name}) ->
     case shikisha_config:sized(Name) of
@@ -328,10 +333,11 @@ head([Line | Rest]) ->
 head([]) ->
     {[], []}.
 
--spec proposed_kind(binary()) -> {ok, plan | build} | {error, binary()}.
+-spec proposed_kind(binary()) -> {ok, plan | build | task} | {error, binary()}.
 proposed_kind(~"plan") -> {ok, plan};
 proposed_kind(~"build") -> {ok, build};
-proposed_kind(_Kind) -> {error, ~"KIND is not plan or build"}.
+proposed_kind(~"task") -> {ok, task};
+proposed_kind(_Kind) -> {error, ~"KIND is not plan, build or task"}.
 
 -spec proposed_size(binary()) -> {ok, shikisha_config:size()} | {error, binary()}.
 proposed_size(Name) ->
@@ -425,20 +431,9 @@ prompt({back, Note, Plan}) ->
         written(Plan)
     ]);
 prompt({build, Branch, Task, Report}) ->
-    iolist_to_binary([
-        ~"You are the author in a shikisha build flow, in a git worktree of your own on branch ",
-        Branch,
-        ~". A different model reviews your work.\n\nTask:\n\n",
-        Task,
-        ~"\n\nRead the repository's AGENTS.md or CLAUDE.md first. Implement the task with its ",
-        ~"tests, commit with conventional commit messages, and run the repository's checks. ",
-        ~"Do not push and do not open a pull request. Write only inside this worktree: make ",
-        ~"no other worktree, branch or clone, and change no other repository. Where the task ",
-        ~"needs a change in another repository, leave it and say in the report what that ",
-        ~"repository needs. Then write a short report: what you changed, the commits, the ",
-        ~"checks you ran and how each ended, and what is left open.\n\n",
-        written(Report)
-    ]);
+    implement(~"build", ~"A different model reviews your work.", Branch, Task, Report);
+prompt({task, Branch, Task, Report}) ->
+    implement(~"task", ~"The operator reads the diff; there is no reviewer.", Branch, Task, Report);
 prompt({build_reviewer, Task, Report, Diff, Review}) ->
     iolist_to_binary([
         ~"You are the reviewer in a shikisha build flow. A different model implemented this task:\n\n",
@@ -484,11 +479,13 @@ prompt({conduct, Task, Proposal, Standing, Memory}) ->
     iolist_to_binary([
         ~"You are the conductor in shikisha. Talk the work through with the operator: ask ",
         ~"what is unclear, read the code, weigh the options. Change no file other than the ",
-        ~"proposal and run nothing that changes anything: shikisha flows do the work, each ",
-        ~"with an author and a reviewer of different models, on models picked by its size.\n\n",
+        ~"proposal and run nothing that changes anything: shikisha flows do the work, on ",
+        ~"models picked by their size.\n\n",
         ~"When you and the operator agree on a piece of work, write a proposal, replacing ",
-        ~"any earlier one: a line KIND: build (the work is clear enough to implement) or ",
-        ~"KIND: plan (it needs a reviewed plan first), a line SIZE: small (a few files, clear ",
+        ~"any earlier one: a line KIND: task (a small, clear change: one author, no ",
+        ~"reviewer, the operator reads the diff), KIND: build (clear enough to implement, ",
+        ~"with a reviewer of another model) or KIND: plan (it needs a reviewed plan first), ",
+        ~"a line SIZE: small (a few files, clear ",
         ~"tests, little risk), SIZE: medium or SIZE: large (many modules, a new design or real ",
         ~"risk), a line TITLE: and one line, a line REPO: where it is needed (below), then a ",
         ~"blank line and the spec under Goal, Decisions, Constraints, Out of scope and Done ",
@@ -558,6 +555,26 @@ prompt({no_verdict, Review}) ->
         ~"The review must end with a line that is exactly VERDICT: ACCEPT or VERDICT: REVISE. ",
         ~"Write it again with that line last.\n\n",
         written(Review)
+    ]).
+
+implement(Kind, Review, Branch, Task, Report) ->
+    iolist_to_binary([
+        ~"You are the author in a shikisha ",
+        Kind,
+        ~" flow, in a git worktree of your own on branch ",
+        Branch,
+        ~". ",
+        Review,
+        ~"\n\nTask:\n\n",
+        Task,
+        ~"\n\nRead the repository's AGENTS.md or CLAUDE.md first. Implement the task with its ",
+        ~"tests, commit with conventional commit messages, and run the repository's checks. ",
+        ~"Do not push and do not open a pull request. Write only inside this worktree: make ",
+        ~"no other worktree, branch or clone, and change no other repository. Where the task ",
+        ~"needs a change in another repository, leave it and say in the report what that ",
+        ~"repository needs. Then write a short report: what you changed, the commits, the ",
+        ~"checks you ran and how each ended, and what is left open.\n\n",
+        written(Report)
     ]).
 
 written(File) ->
@@ -638,6 +655,7 @@ failure_text(Reason) -> reason_text(Reason).
 
 reason_text(accepted) -> ~"the reviewer accepted it";
 reason_text(round_limit) -> ~"out of rounds";
+reason_text(ready) -> ~"the author is done, the diff is in its files";
 reason_text(Reason) when is_atom(Reason) -> atom_to_binary(Reason);
 reason_text(Reason) -> text(Reason).
 
@@ -714,12 +732,13 @@ initial({ok, State, Data, Actions}) -> {ok, State, kept(State, Data), Actions};
 initial(Stop) -> Stop.
 
 kind(#{kind := build}) -> build;
+kind(#{kind := task}) -> task;
 kind(#{kind := conduct}) -> conduct;
 kind(#{}) -> plan.
 
-%% A build is of the size it was started with; a plan learns its size from
-%% what its author and reviewer write.
-size(build, Opts) ->
+%% A build or task is of the size it was started with; a plan learns its
+%% size from what its author and reviewer write.
+size(Kind, Opts) when Kind =:= build; Kind =:= task ->
     case shikisha_config:sized(maps:get(size, Opts, medium)) of
         {ok, Size} -> Size;
         error -> medium
@@ -772,7 +791,7 @@ started(conduct, #{id := Id, cwd := Cwd, task := Task} = Data) ->
         {error, Reason} ->
             {stop, {shutdown, Reason}}
     end;
-started(build, #{id := Id, cwd := Cwd} = Data) ->
+started(Kind, #{id := Id, cwd := Cwd} = Data) when Kind =:= build; Kind =:= task ->
     %% A fetch can take seconds, and nobody may wait on the flow meanwhile.
     Self = self(),
     _ = spawn_monitor(fun() -> Self ! {worktree, shikisha_flow_git:worktree(Cwd, Id)} end),
@@ -828,7 +847,7 @@ prepared(#{path := Path, base := Base}, #{kind := plan, id := Id, dir := Was} = 
         {error, Reason} -> failed(Reason, Data#{cwd := Path})
     end;
 %% The worktree is there: the flow's files go in it, and the author starts.
-prepared(#{path := Path, branch := Branch, base := Base}, #{id := Id} = Data) ->
+prepared(#{path := Path, branch := Branch, base := Base}, #{id := Id, kind := Kind} = Data) ->
     maybe
         {ok, Dir} ?= shikisha_flow_file:dir(Path, Id),
         _ = shikisha_flow_file:exclude(Path),
@@ -836,7 +855,7 @@ prepared(#{path := Path, branch := Branch, base := Base}, #{id := Id} = Data) ->
         {ok, Task, Briefed} ?= brief(Ready),
         _ = event(Briefed, opened(Briefed)),
         Report = file(Briefed, report),
-        to(authoring, author, prompt({build, Branch, Task, Report}), Report, Briefed#{task := Task})
+        to(authoring, author, prompt({Kind, Branch, Task, Report}), Report, Briefed#{task := Task})
     else
         {error, Reason} -> failed(Reason, Data#{cwd := Path})
     end.
@@ -891,12 +910,14 @@ since(_Data) ->
 %% Where the flow works and what it starts from: a directory and a task, or
 %% a session the operator talked the work through with, which writes the
 %% spec first, in its own directory.
-source(build, #{spec := Spec, cwd := Cwd}) when is_binary(Spec), is_binary(Cwd) ->
+source(Kind, #{spec := Spec, cwd := Cwd}) when
+    (Kind =:= build orelse Kind =:= task), is_binary(Spec), is_binary(Cwd)
+->
     case filelib:is_dir(Cwd) of
         true -> {ok, Cwd, none};
         false -> {error, {not_a_directory, Cwd}}
     end;
-source(build, #{from := _}) ->
+source(Kind, #{from := _}) when Kind =:= build; Kind =:= task ->
     {error, invalid_text};
 source(conduct, #{cwd := Cwd} = Opts) when is_binary(Cwd) ->
     Task = maps:get(task, Opts, <<>>),
@@ -1227,6 +1248,11 @@ finished(briefing, #{step := #{file := Spec}} = Data) ->
         {error, Reason} ->
             again(briefing, Reason, Spec, Data)
     end;
+finished(authoring, #{kind := task, step := #{file := Authored}} = Data) ->
+    case read(Authored, Data) of
+        {ok, _Bin, Read} -> gate(ready, diffed(Read));
+        {error, Reason} -> again(authoring, Reason, Authored, Data)
+    end;
 finished(authoring, #{step := #{file := Authored}} = Data) ->
     case read(Authored, Data) of
         {ok, Bin, Read} ->
@@ -1366,9 +1392,9 @@ begin_proposed(#{dir := Dir, cwd := Cwd, size := Size, seen := Seen}) ->
             case Kind of
                 plan ->
                     shikisha_flows:start(#{kind => plan, cwd => Repo, task => Task});
-                build ->
+                _ ->
                     shikisha_flows:start_spec(#{
-                        kind => build, cwd => Repo, spec => Spec, size => Sized, task => Title
+                        kind => Kind, cwd => Repo, spec => Spec, size => Sized, task => Title
                     })
             end,
         {ok, Child, Kind, Repo}
@@ -1425,7 +1451,7 @@ first_line(Bin) ->
 
 %% The file the author writes in the current round.
 authored(#{kind := plan} = Data) -> file(Data, plan);
-authored(#{kind := build} = Data) -> file(Data, report).
+authored(#{kind := _} = Data) -> file(Data, report).
 
 review_prompt(Plan, Review, #{kind := plan, task := Task}) ->
     prompt({reviewer, Task, Plan, Review});
@@ -1436,13 +1462,13 @@ revise_prompt(Review, Plan, #{kind := plan}) -> prompt({revise, Review, Plan});
 revise_prompt(Review, Report, #{kind := build}) -> prompt({fix, Review, Report}).
 
 back_prompt(Note, Plan, #{kind := plan}) -> prompt({back, Note, Plan});
-back_prompt(Note, Report, #{kind := build}) -> prompt({back_build, Note, Report}).
+back_prompt(Note, Report, #{kind := _}) -> prompt({back_build, Note, Report}).
 
 %% The diff of the branch for the reviewer to read, written by the flow so
 %% that the reviewer runs nothing.
 diffed(#{kind := plan} = Data) ->
     Data;
-diffed(#{kind := build, round := Round, files := Files} = Data) ->
+diffed(#{round := Round, files := Files} = Data) ->
     Diff = diff(Data),
     Name = filename:basename(Diff),
     _ = event(Data, #{event => diff, round => Round, file => Name}),
@@ -1519,7 +1545,9 @@ decided({size, Name}, From, #{kind := conduct, proposal := #{} = Proposal} = Dat
     end;
 decided(approve, From, #{kind := plan} = Data) ->
     ended(done, approved, #{}, From, Data);
-decided(approve, From, #{kind := build, branch := Branch, dir := Dir} = Data) ->
+decided(approve, From, #{kind := Kind, branch := Branch, dir := Dir} = Data) when
+    Kind =:= build; Kind =:= task
+->
     _ = event(Data, #{event => decision, decision => approved}),
     Pr = shikisha_flow_file:path(Dir, ~"pr.md"),
     replied(From, to(shipping, author, prompt({ship, Branch, Pr}), Pr, Data));
@@ -1790,8 +1818,13 @@ described(State, #{id := Id, round := Round, reason := Reason, cwd := Cwd, dir :
 
 %% The agents and models a build of the plan would run, or the flow a
 %% conductor's proposal would start.
-builds(plan, none, _Proposal) -> shikisha_config:pair(medium);
-builds(plan, Size, _Proposal) -> shikisha_config:pair(Size);
-builds(conduct, _Size, #{kind := plan}) -> shikisha_config:pair(plan);
-builds(conduct, Size, #{kind := build}) -> shikisha_config:pair(Size);
-builds(_Kind, _Size, _Proposal) -> none.
+builds(plan, none, _Proposal) ->
+    shikisha_config:pair(medium);
+builds(plan, Size, _Proposal) ->
+    shikisha_config:pair(Size);
+builds(conduct, _Size, #{kind := plan}) ->
+    shikisha_config:pair(plan);
+builds(conduct, Size, #{kind := Kind}) when Kind =:= build; Kind =:= task ->
+    shikisha_config:pair(Size);
+builds(_Kind, _Size, _Proposal) ->
+    none.

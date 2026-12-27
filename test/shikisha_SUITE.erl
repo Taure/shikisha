@@ -72,6 +72,7 @@
     flow_refused/1,
     flow_from/1,
     flow_build/1,
+    flow_task/1,
     flow_plan_fresh/1,
     flow_build_plan/1,
     flow_approve_build/1,
@@ -153,6 +154,7 @@ all() ->
         flow_refused,
         flow_from,
         flow_build,
+        flow_task,
         flow_plan_fresh,
         flow_build_plan,
         flow_approve_build,
@@ -1197,6 +1199,53 @@ flow_build(Config) ->
         flow(Flow, done),
     #{files := [~"report-1.md", ~"diff-1.md", ~"review-1.md", ~"pr.md"]} = shikisha:flow(Flow),
     ?assertEqual(#{}, Closed),
+    until(fun() -> shikisha:sessions() =:= [] end).
+
+%% A task is a build without a reviewer: its author's report and diff go
+%% to the gate, sending it back gives the author another round, and
+%% approving ships it. A conductor proposes one with KIND: task.
+flow_task(Config) ->
+    Origin = git_repo(Config, "task-origin"),
+    Clone = bin(filename:join(config(priv_dir, Config), "task-clone")),
+    _ = sh(["git clone -q ", Origin, " ", Clone]),
+    {error, invalid_agent} = shikisha:start_flow(#{
+        kind => task, cwd => Clone, task => ~"x", author => ~"nobody"
+    }),
+    {ok, Flow} = shikisha:start_flow(#{kind => task, cwd => Clone, task => ~"add x"}),
+    #{
+        kind := task,
+        round := 1,
+        reason := ready,
+        size := medium,
+        dir := Dir,
+        sessions := #{author := Author} = Sessions,
+        files := [~"report-1.md", ~"diff-1.md"]
+    } = flow(Flow, at_gate),
+    ?assertEqual([author], maps:keys(Sessions)),
+    ?assert(said(Author, ~"The operator reads the diff; there is no reviewer.")),
+    [~"started", ~"step", ~"written", ~"diff", ~"gate"] =
+        [Event || #{~"event" := Event} <- events(Dir)],
+    ok = shikisha:decide(Flow, {back, ~"also y"}),
+    #{
+        round := 2,
+        reason := ready,
+        files := [~"report-1.md", ~"diff-1.md", ~"report-2.md", ~"diff-2.md"]
+    } =
+        flow(Flow, at_gate),
+    {error, not_a_plan} = shikisha:decide(Flow, {size, large}),
+    ok = shikisha:decide(Flow, approve),
+    #{reason := shipped, pr := ~"https://example.invalid/pull/1"} = flow(Flow, done),
+    until(fun() -> shikisha:sessions() =:= [] end),
+    ok = application:set_env(shikisha, conductor, #{agent => vibe, model => <<>>}),
+    {ok, Id} = shikisha:start_flow(#{kind => conduct, cwd => Clone, task => ~"propose a task"}),
+    #{proposal := #{kind := task}, sessions := #{author := Session}} = flow(Id, at_gate),
+    ok = shikisha:decide(Id, approve),
+    [#{id := Child}] = [Info || #{id := Other} = Info <- shikisha:flows(), Other > Id],
+    #{kind := task, size := small, reason := ready} = flow(Child, at_gate),
+    until(fun() -> said(Session, ~"(task) is at its gate: the author is done") end),
+    ok = shikisha:decide(Child, {reject, ~"no"}),
+    ok = shikisha:stop_session(Session),
+    #{reason := closed} = flow(Id, done),
     until(fun() -> shikisha:sessions() =:= [] end).
 
 %% A plan reads the default branch as a fetch finds it, not the branch the
