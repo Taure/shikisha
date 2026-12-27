@@ -1052,7 +1052,7 @@ commands(Config) ->
             Arg,
             ~"\tawaiting_permission\tdefault\t0\t0.00\t",
             dir(Config),
-            ~"\treq-1\tBash echo hi…\tlong\tclaude\n"
+            ~"\treq-1\tBash echo hi…\tlong\tclaude\tfake\n"
         ]),
         iolist_to_binary(Asking)
     ),
@@ -1078,7 +1078,7 @@ commands(Config) ->
     {ok, Idle} = command(Client, ["ls"]),
     ?assertEqual(
         iolist_to_binary([
-            Arg, ~"\tidle\tdefault\t2\t0.01\t", dir(Config), ~"\t-\t-\tlong\tclaude\n"
+            Arg, ~"\tidle\tdefault\t2\t0.01\t", dir(Config), ~"\t-\t-\tlong\tclaude\tfake\n"
         ]),
         iolist_to_binary(Idle)
     ),
@@ -1098,7 +1098,19 @@ shell(Config) ->
     Arg = integer_to_list(Id),
     {0, Listed, <<>>} = shell(Socket, Config, ["ls"]),
     ?assertMatch(
-        [_, ~"awaiting_permission", _, _, _, _, ~"req-1", ~"Bash touch x", ~"perm", ~"claude\n"],
+        [
+            _,
+            ~"awaiting_permission",
+            _,
+            _,
+            _,
+            _,
+            ~"req-1",
+            ~"Bash touch x",
+            ~"perm",
+            ~"claude",
+            ~"fake\n"
+        ],
         fields(Listed)
     ),
     ?assertEqual(
@@ -1209,7 +1221,9 @@ shell_locale(Config) ->
     ?assertEqual({0, <<>>, <<>>}, shell(Socket, Config, ["send", Arg, ~"日本語 ok"], Env)),
     #{title := ~"日本語 ok"} = state(Client, Id, idle),
     {0, Listed, <<>>} = shell(Socket, Config, ["ls"], Env),
-    ?assertMatch([_, ~"idle", _, _, _, _, ~"-", ~"-", ~"日本語 ok", ~"claude\n"], fields(Listed)).
+    ?assertMatch(
+        [_, ~"idle", _, _, _, _, ~"-", ~"-", ~"日本語 ok", ~"claude", ~"fake\n"], fields(Listed)
+    ).
 
 %% A daemon from another build, and one that never answers.
 shell_stranger(Config) ->
