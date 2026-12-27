@@ -461,6 +461,7 @@ money(_Cost) ->
     ~"-".
 
 kind(build) -> ~"build";
+kind(conduct) -> ~"conduct";
 kind(_Kind) -> ~"plan".
 
 reason(Reason) when is_atom(Reason) -> atom_to_binary(Reason);

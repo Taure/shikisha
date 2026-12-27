@@ -469,6 +469,13 @@ flows_test() ->
     ?assertMatch(
         {ok, [<<_/binary>>]},
         printed_flows(shikisha_cli:reply(flows, [maps:without([size, models], Flow)]))
+    ),
+    ?assertMatch(
+        {ok, [
+            <<"4\tat_gate\t2\taccepted\t/w\topencode:9\tvibe\t/w/.shikisha/flows/x\tconduct\t",
+                _/binary>>
+        ]},
+        printed_flows(shikisha_cli:reply(flows, [Flow#{kind := conduct}]))
     ).
 
 printed_flows({ok, Lines}) -> {ok, [iolist_to_binary(Line) || Line <- Lines]};

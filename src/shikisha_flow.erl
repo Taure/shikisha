@@ -836,7 +836,7 @@ handle(Type, resumed, State, #{step := #{session := Session, turns := Turns} = S
         #{} ->
             {keep_state_and_data, [{{timeout, resumed}, ?POLL_MS, resumed}]};
         {error, _} ->
-            failed(session_gone, Data)
+            lost(Data)
     end;
 handle(Type, resumed, _State, _Data) when Type =:= internal; Type =:= {timeout, resumed} ->
     keep_state_and_data;
@@ -872,11 +872,7 @@ handle(
 ) when
     State =/= done
 ->
-    _ = event(Data, #{event => closed}),
-    notify(Data),
-    {next_state, done, Data#{reason := closed, step := none, ended := erlang:system_time(second)}, [
-            {next_event, internal, close}
-        ]};
+    lost(Data);
 handle(
     info, {shikisha_flow, Child, changed}, State, #{kind := conduct, children := Children} = Data
 ) when
@@ -967,8 +963,19 @@ checked(State, #{step := #{session := Session, turns := Turns}} = Data) ->
         #{} ->
             keep_state_and_data;
         {error, _} ->
-            failed(session_gone, Data)
+            lost(Data)
     end.
+
+%% A step's session that is no longer there fails the flow, but a
+%% conductor's ends it: the operator closed it.
+lost(#{kind := conduct} = Data) ->
+    _ = event(Data, #{event => closed}),
+    notify(Data),
+    {next_state, done, Data#{reason := closed, step := none, ended := erlang:system_time(second)}, [
+            {next_event, internal, close}
+        ]};
+lost(Data) ->
+    failed(session_gone, Data).
 
 %% What a session of the flow spent, as it last said. The operator's own
 %% session is not counted.
