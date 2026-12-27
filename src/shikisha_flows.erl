@@ -146,7 +146,7 @@ file() ->
     end.
 
 handle_call({start, Opts}, _From, #{next := Id, flows := Flows} = State) when is_map(Opts) ->
-    Given = maps:with([kind, cwd, task, spec, from, author, reviewer], Opts),
+    Given = maps:with([kind, cwd, task, spec, from, author, reviewer, size], Opts),
     case shikisha_flow_sup:start(Id, Given) of
         {ok, Pid} when is_pid(Pid) ->
             _ = monitor(process, Pid),

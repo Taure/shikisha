@@ -72,7 +72,29 @@ command_test_() ->
             {["flow", "approve", "2"], {flow_approve, 2}},
             {["flow", "reject", "2"], {flow_reject, 2, <<>>}},
             {["flow", "reject", "2", "not", "now"], {flow_reject, 2, ~"not now"}},
-            {["flow", "back", "2", "more", "tests"], {flow_back, 2, ~"more tests"}}
+            {["flow", "back", "2", "more", "tests"], {flow_back, 2, ~"more tests"}},
+            {["flow", "size", "2", "small"], {flow_size, 2, small}},
+            {
+                ["flow", "build", "--size", "large", "/w", "go"],
+                {flow_build, #{size => large, cwd => ~"/w", task => ~"go"}}
+            },
+            {
+                [
+                    "flow",
+                    "build",
+                    "--author",
+                    "opencode:berget/glm",
+                    "--size",
+                    "small",
+                    "--plan",
+                    "3"
+                ],
+                {flow_build, #{author => ~"opencode:berget/glm", size => small, plan => 3}}
+            },
+            {
+                ["flow", "plan", "--reviewer", "vibe:mistral-large-4-0", "/w", "go"],
+                {flow_plan, #{reviewer => ~"vibe:mistral-large-4-0", cwd => ~"/w", task => ~"go"}}
+            }
         ]
     ].
 
@@ -116,6 +138,14 @@ usage_test_() ->
             ["flow", "build", "--plan", "3", "/w"],
             ["flow", "build", "/w"],
             ["flow", "back", "2"],
+            ["flow", "size", "2"],
+            ["flow", "size", "2", "huge"],
+            ["flow", "size", "2", "small", "now"],
+            ["flow", "build", "--size", "huge", "/w", "go"],
+            ["flow", "build", "--size", "small", "--size", "large", "/w", "go"],
+            ["flow", "plan", "--size", "small", "/w", "go"],
+            ["flow", "plan", "--author", "gpt:x", "/w", "go"],
+            ["flow", "plan", "--author", "opencode:--yolo", "/w", "go"],
             ["flow", "approve", "2", "now"],
             ["flow", "wait", "x"],
             ["flow", "nope", "2"],
@@ -200,7 +230,8 @@ request_test_() ->
             {{deny, 3, ~"r"}, {deny, 3, ~"r"}},
             {{deny, 3, ~"r", ~"no"}, {deny, 3, ~"r", ~"no"}},
             {{flow_plan, #{from => 3}}, {flow, #{from => 3}}},
-            {{flow_build, #{plan => 3}}, {flow, #{plan => 3, kind => build}}}
+            {{flow_build, #{plan => 3}}, {flow, #{plan => 3, kind => build}}},
+            {{flow_size, 3, small}, {decide, 3, {size, small}}}
         ]
     ].
 
@@ -387,3 +418,38 @@ wait_test() ->
     ?assertEqual({ok, [~"idle", $\n]}, shikisha_cli:reply({wait, 3, none}, {ok, idle})),
     ?assertMatch({error, _}, shikisha_cli:reply({wait, 3, none}, ok)),
     ?assertMatch({error, _}, shikisha_cli:reply({wait, 3, none}, {ok, "idle"})).
+
+%% A line of `flows` ends with the size and the models of the two roles.
+flows_test() ->
+    Flow = #{
+        id => 4,
+        state => at_gate,
+        round => 2,
+        reason => accepted,
+        cwd => ~"/w",
+        author => opencode,
+        reviewer => vibe,
+        sessions => #{author => 9},
+        dir => ~"/w/.shikisha/flows/x",
+        kind => build,
+        branch => ~"flow/x",
+        pr => none,
+        turns => 3,
+        cost => 0.5,
+        seconds => 60,
+        size => small,
+        models => #{author => ~"berget/glm", reviewer => <<>>}
+    },
+    ?assertEqual(
+        {ok, [
+            ~"4\tat_gate\t2\taccepted\t/w\topencode:9\tvibe\t/w/.shikisha/flows/x\tbuild\tflow/x\t-\t3\t0.50\t60\tsmall\tberget/glm\t-\n"
+        ]},
+        printed_flows(shikisha_cli:reply(flows, [Flow]))
+    ),
+    ?assertMatch(
+        {ok, [<<_/binary>>]},
+        printed_flows(shikisha_cli:reply(flows, [maps:without([size, models], Flow)]))
+    ).
+
+printed_flows({ok, Lines}) -> {ok, [iolist_to_binary(Line) || Line <- Lines]};
+printed_flows(Other) -> Other.

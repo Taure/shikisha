@@ -189,10 +189,13 @@ copy a plan or a review from one session into the other. `shikisha flow plan
 DIR TEXT` has an author write a plan for `TEXT` and a reviewer of another
 model family challenge it, round after round, until the reviewer accepts or
 three rounds have passed. Then the flow waits at its gate for you to approve,
-reject or send it back. By default opencode writes and vibe reviews; set
-`flow_roles`, `flow_families` and `flow_rounds` in the app env, or give
-`--author` and `--reviewer`. The files and an event log are in
-`.shikisha/flows/` of `DIR`.
+reject or send it back. By default opencode writes and vibe reviews, each on
+its own model; the config file (see Models) sets the agent and model of
+each role for a plan and for a build of each size, and `--author`,
+`--reviewer` (`agent` or `agent:model`) and `--size` pick for one flow. A
+plan ends with its size; the gate says the size and the models the build
+will run, `1` `2` `3` change it and `b` builds with it. The files and an
+event log are in `.shikisha/flows/` of `DIR`.
 
 To think something through first, talk it over in an ordinary session, then
 press `h` on it (or `shikisha flow plan --from ID`). That session writes a
@@ -453,7 +456,23 @@ export SHIKISHA_OPENCODE_MODELS="berget/zai-org/GLM-5.3-Flash,berget/moonshotai/
 export SHIKISHA_VIBE_MODELS="mistral-5-0-flash,mistral-large-4-0"
 ```
 
-The daemon reads them when it starts (`models` in the app env). A session is
+or in `~/.config/shikisha/config.json`, which also pairs models for flows
+by size (see [docs/flows.md](docs/flows.md#roles-models-and-sizes)):
+
+```json
+{
+  "models": {"opencode": ["berget/moonshotai/Kimi-K3.1-Pro"]},
+  "flows": {
+    "small": {"author": "opencode:berget/deepseek-ai/DeepSeek-V4.1-Flash-1214",
+              "reviewer": "vibe:mistral-medium-latest"},
+    "large": {"author": "opencode:berget/moonshotai/Kimi-K3.1-Pro",
+              "reviewer": "vibe:mistral-large-4-0"}
+  }
+}
+```
+
+The daemon reads both when it starts, and the file again on `shikisha
+reload`. A model a flow pair names may be given to its agent. A session is
 switched once the agent has opened it and before its first prompt runs; it
 shows the model the agent reports until the agent has taken the new one. An
 agent that refuses the model runs none of the prompts that waited for it.

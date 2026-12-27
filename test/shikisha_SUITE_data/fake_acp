@@ -316,8 +316,10 @@ prompt(Text) ->
 
 %% A prompt of a shikisha flow names the file to write on its last line. A
 %% plan or a report is written, but not at the first ask when the task says
-%% "lazy author". A review says REVISE the first time when the task says
-%% "revise once", and ACCEPT otherwise. A pull request is a URL.
+%% "lazy author", and ends with a size when the task says "sized small". A
+%% review says REVISE the first time when the task says "revise once", and
+%% ACCEPT otherwise, and sizes the work again when the task says "resize
+%% large". A pull request is a URL.
 flow(Text) ->
     case binary:split(Text, ~"Write to: ") of
         [Before, Path] ->
@@ -336,7 +338,12 @@ plan(Before, Path) ->
             put(lazy, done),
             ok;
         false ->
-            file:write_file(Path, ~"a plan\n")
+            Size =
+                case binary:match(Before, ~"sized small") of
+                    nomatch -> <<>>;
+                    _ -> ~"\nSIZE: small\n"
+                end,
+            file:write_file(Path, [~"a plan\n", Size])
     end.
 
 review(Before, Path) ->
@@ -347,7 +354,12 @@ review(Before, Path) ->
             true -> ~"REVISE";
             false -> ~"ACCEPT"
         end,
-    file:write_file(Path, [~"a finding\n\nVERDICT: ", Verdict, ~"\n"]).
+    Size =
+        case binary:match(Before, ~"resize large") of
+            nomatch -> <<>>;
+            _ -> ~"SIZE: large\n"
+        end,
+    file:write_file(Path, [~"a finding\n\n", Size, ~"VERDICT: ", Verdict, ~"\n"]).
 
 turns() ->
     Turns = get_or(turns, 0) + 1,

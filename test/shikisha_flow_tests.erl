@@ -14,15 +14,24 @@ verdict_test_() ->
     ].
 
 roles_test_() ->
+    Role = fun(Agent) -> #{agent => Agent, model => <<>>} end,
+    Pair = fun(Author, Reviewer) -> {ok, #{author => Role(Author), reviewer => Role(Reviewer)}} end,
     {setup, fun() -> application:load(shikisha) end, fun(_) -> ok end, [
-        ?_assertEqual({ok, opencode, vibe}, shikisha_flow:roles(#{})),
+        ?_assertEqual(Pair(opencode, vibe), shikisha_flow:roles(#{})),
         ?_assertEqual(
-            {ok, vibe, opencode}, shikisha_flow:roles(#{author => vibe, reviewer => ~"opencode"})
+            Pair(vibe, opencode), shikisha_flow:roles(#{author => vibe, reviewer => ~"opencode"})
         ),
-        ?_assertEqual({ok, claude, vibe}, shikisha_flow:roles(#{author => claude})),
+        ?_assertEqual(Pair(claude, vibe), shikisha_flow:roles(#{author => claude})),
         ?_assertEqual({error, same_family}, shikisha_flow:roles(#{reviewer => opencode})),
         ?_assertEqual({error, invalid_agent}, shikisha_flow:roles(#{author => ~"gpt"})),
-        ?_assertEqual({error, invalid_agent}, shikisha_flow:roles(#{reviewer => 42}))
+        ?_assertEqual({error, invalid_agent}, shikisha_flow:roles(#{reviewer => 42})),
+        ?_assertEqual({error, invalid_size}, shikisha_flow:roles(#{kind => build, size => huge})),
+        ?_assertEqual(
+            Pair(opencode, vibe), shikisha_flow:roles(#{kind => build, size => ~"small"})
+        ),
+        ?_assertEqual(
+            {error, invalid_model}, shikisha_flow:roles(#{author => ~"opencode:berget/kimi"})
+        )
     ]}.
 
 families_test() ->
@@ -33,6 +42,50 @@ families_test() ->
     after
         application:unset_env(shikisha, flow_families)
     end.
+
+%% A build takes the pair the config sets for its size; the family check
+%% compares models, whoever serves them.
+pairs_test() ->
+    _ = application:load(shikisha),
+    Small = #{
+        author => #{agent => opencode, model => ~"berget/deepseek-ai/DeepSeek-V4.1-Flash"},
+        reviewer => #{agent => vibe, model => ~"mistral-medium-latest"}
+    },
+    ok = application:set_env(shikisha, flow_pairs, #{small => Small}),
+    ok = application:set_env(shikisha, models, #{
+        opencode => [~"berget/deepseek-ai/DeepSeek-V4.1-Flash", ~"berget/mistralai/Mistral-Small"],
+        vibe => [~"mistral-medium-latest", ~"deepseek-v4-1-flash"]
+    }),
+    try
+        ?assertEqual({ok, Small}, shikisha_flow:roles(#{kind => build, size => small})),
+        ?assertMatch(
+            {ok, #{author := #{agent := opencode, model := <<>>}}},
+            shikisha_flow:roles(#{kind => build, size => medium})
+        ),
+        ?assertEqual(
+            {error, same_family},
+            shikisha_flow:roles(#{
+                kind => build, size => small, reviewer => ~"vibe:deepseek-v4-1-flash"
+            })
+        ),
+        ?assertEqual(
+            {error, same_family},
+            shikisha_flow:roles(#{author => ~"opencode:berget/mistralai/Mistral-Small"})
+        )
+    after
+        application:unset_env(shikisha, flow_pairs),
+        application:unset_env(shikisha, models)
+    end.
+
+sized_test_() ->
+    [
+        ?_assertEqual(small, shikisha_flow:sized(~"plan\n\nSIZE: small\n")),
+        ?_assertEqual(large, shikisha_flow:sized(~"SIZE: small\nmore\n  SIZE: large  \r\nend")),
+        ?_assertEqual(none, shikisha_flow:sized(~"SIZE: huge")),
+        ?_assertEqual(none, shikisha_flow:sized(~"size: small")),
+        ?_assertEqual(none, shikisha_flow:sized(~"**SIZE: small**")),
+        ?_assertEqual(none, shikisha_flow:sized(<<>>))
+    ].
 
 mode_test_() ->
     [

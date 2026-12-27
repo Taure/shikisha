@@ -1,0 +1,360 @@
+-module(shikisha_config).
+
+-include_lib("kernel/include/file.hrl").
+-include_lib("kernel/include/logger.hrl").
+
+-export([path/0, load/0, load/1, decode/1, take/1]).
+-export([role/1, family/1, pair/1, conductor/0, sizes/0, sized/1, shown/1]).
+
+-type size() :: small | medium | large.
+-type key() :: plan | size().
+-type role() :: #{agent := shikisha_driver:agent(), model := binary()}.
+-type pair() :: #{author := role(), reviewer := role()}.
+-type config() :: #{
+    models := #{shikisha_driver:agent() => [binary()]},
+    families := [{binary(), binary()}],
+    flows := #{key() => pair()},
+    conductor := role() | none
+}.
+
+-export_type([size/0, key/0, role/0, pair/0, config/0]).
+
+-define(FILE_MAX, 65536).
+-define(ROLES, #{author => opencode, reviewer => vibe}).
+-define(AGENT_FAMILIES, #{claude => ~"claude", opencode => ~"kimi", vibe => ~"mistral"}).
+%% A model is of the family of the first of these its name holds, whoever
+%% serves it: Berget serves a Mistral model, and GLM and DeepSeek are served
+%% by both providers.
+-define(FAMILIES, [
+    {~"claude", ~"claude"},
+    {~"opus", ~"claude"},
+    {~"sonnet", ~"claude"},
+    {~"haiku", ~"claude"},
+    {~"mistral", ~"mistral"},
+    {~"devstral", ~"mistral"},
+    {~"magistral", ~"mistral"},
+    {~"codestral", ~"mistral"},
+    {~"ministral", ~"mistral"},
+    {~"pixtral", ~"mistral"},
+    {~"deepseek", ~"deepseek"},
+    {~"glm", ~"glm"},
+    {~"kimi", ~"kimi"},
+    {~"moonshot", ~"kimi"},
+    {~"gemma", ~"google"},
+    {~"gemini", ~"google"},
+    {~"qwen", ~"qwen"},
+    {~"llama", ~"meta"},
+    {~"gpt", ~"openai"}
+]).
+
+%% `SHIKISHA_CONFIG`, else `config.json` in the `shikisha` directory of the
+%% user's configuration.
+-spec path() -> file:filename_all() | none.
+path() ->
+    case os:getenv("SHIKISHA_CONFIG") of
+        Given when is_list(Given), Given =/= "" ->
+            Given;
+        _ ->
+            case {os:getenv("XDG_CONFIG_HOME"), os:getenv("HOME")} of
+                {[$/ | _] = Config, _} -> filename:join([Config, "shikisha", "config.json"]);
+                {_, [$/ | _] = Home} -> filename:join([Home, ".config", "shikisha", "config.json"]);
+                _ -> none
+            end
+    end.
+
+%% Read when the daemon starts. A file that is not there is no settings; one
+%% that cannot be read is left out whole, and the log says why.
+-spec load() -> ok.
+load() ->
+    case path() of
+        none -> ok;
+        Path -> load(Path)
+    end.
+
+-spec load(file:filename_all()) -> ok.
+load(Path) ->
+    case read(Path) of
+        {ok, Bytes} ->
+            case decode(Bytes) of
+                {ok, Config, Skipped} ->
+                    _ = [?LOG_WARNING(#{msg => config_skipped, what => What}) || What <- Skipped],
+                    take(Config);
+                {error, Reason} ->
+                    ignored(Reason)
+            end;
+        none ->
+            ok;
+        {error, Reason} ->
+            ignored(Reason)
+    end.
+
+ignored(Reason) ->
+    ?LOG_WARNING(#{msg => config_ignored, reason => Reason}),
+    ok.
+
+read(Path) ->
+    case file:read_link_info(Path) of
+        {error, enoent} ->
+            none;
+        {ok, #file_info{type = regular, size = Size}} when Size =< ?FILE_MAX ->
+            file:read_file(Path);
+        {ok, #file_info{type = regular}} ->
+            {error, too_big};
+        {ok, _} ->
+            {error, not_regular};
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+%% The settings of the file, and what in it was left out. Names are matched
+%% against closed sets; no name in it becomes an atom.
+-spec decode(binary()) -> {ok, config(), [binary()]} | {error, not_json | not_an_object}.
+decode(Bytes) ->
+    try json:decode(Bytes) of
+        #{} = Json ->
+            {ok, Config, Skipped} = decoded(Json),
+            {ok, Config, Skipped};
+        _ ->
+            {error, not_an_object}
+    catch
+        error:_ -> {error, not_json}
+    end.
+
+decoded(Json) ->
+    Families = families(maps:get(~"families", Json, #{})),
+    {Flows, Skipped} = flows(maps:get(~"flows", Json, #{}), Families),
+    {Conductor, Unled} =
+        case maps:get(~"conductor", Json, null) of
+            null ->
+                {none, []};
+            Given ->
+                case role(Given) of
+                    {ok, Role} -> {Role, []};
+                    error -> {none, [~"conductor"]}
+                end
+        end,
+    Config = #{
+        models => models(maps:get(~"models", Json, #{})),
+        families => Families,
+        flows => Flows,
+        conductor => Conductor
+    },
+    {ok, Config, Skipped ++ Unled}.
+
+models(#{} = Json) ->
+    #{
+        Agent => [Model || Model <- Given, is_binary(Model), shikisha_driver:named(Model)]
+     || Name := Given <- Json,
+        is_list(Given),
+        {ok, Agent} <- [shikisha_driver:agent(Name)]
+    };
+models(_Json) ->
+    #{}.
+
+families(#{} = Json) ->
+    [
+        {lower(Part), Family}
+     || Part := Family <- maps:iterator(Json, ordered),
+        is_binary(Part),
+        is_binary(Family),
+        Part =/= <<>>,
+        Family =/= <<>>,
+        byte_size(Part) =< 64,
+        byte_size(Family) =< 64,
+        shikisha_proto:valid(Part),
+        shikisha_proto:valid(Family)
+    ];
+families(_Json) ->
+    [].
+
+flows(#{} = Json, Families) ->
+    Read = [
+        {Key, Name, pair(maps:get(Name, Json), Families)}
+     || Key <- keys(), Name <- [atom_to_binary(Key)], is_map_key(Name, Json)
+    ],
+    {#{Key => Pair || {Key, _, {ok, Pair}} <- Read}, [Name || {_, Name, error} <- Read]};
+flows(_Json, _Families) ->
+    {#{}, [~"flows"]}.
+
+%% A pair whose two models are of one family is no pair: a review by the
+%% model that wrote the work is no review.
+pair(#{~"author" := Author, ~"reviewer" := Reviewer}, Families) ->
+    case {role(Author), role(Reviewer)} of
+        {{ok, One}, {ok, Other}} ->
+            case family(One, Families) =:= family(Other, Families) of
+                true -> error;
+                false -> {ok, #{author => One, reviewer => Other}}
+            end;
+        _ ->
+            error
+    end;
+pair(_Json, _Families) ->
+    error.
+
+%% The settings take effect: the models the file names may be given, as
+%% well as those listed for each agent.
+-spec take(config()) -> ok.
+take(#{models := Models, families := Families, flows := Flows, conductor := Conductor}) ->
+    Named =
+        [
+            {Agent, Model}
+         || #{author := One, reviewer := Other} <- maps:values(Flows),
+            #{agent := Agent, model := Model} <- [One, Other],
+            Model =/= <<>>
+        ] ++ [{Agent, Model} || #{agent := Agent, model := Model} <- [Conductor], Model =/= <<>>],
+    Listed = maps:fold(fun allow/3, current(), Models),
+    All = lists:foldl(fun({Agent, Model}, Acc) -> allow(Agent, [Model], Acc) end, Listed, Named),
+    ok = application:set_env(shikisha, models, All),
+    ok = application:set_env(shikisha, model_families, Families),
+    ok = application:set_env(shikisha, flow_pairs, Flows),
+    case Conductor of
+        none -> application:unset_env(shikisha, conductor);
+        _ -> application:set_env(shikisha, conductor, Conductor)
+    end.
+
+current() ->
+    case application:get_env(shikisha, models) of
+        {ok, #{} = Models} -> Models;
+        _ -> #{}
+    end.
+
+allow(Agent, Given, Models) ->
+    Had =
+        case Models of
+            #{Agent := List} when is_list(List) -> List;
+            #{} -> []
+        end,
+    Models#{Agent => Had ++ [Model || Model <- Given, not lists:member(Model, Had)]}.
+
+%% An agent, or an agent and a model as `agent:model`. A name from a peer or
+%% a file is matched against the closed set of agents.
+-spec role(term()) -> {ok, role()} | error.
+role(Name) when is_atom(Name) ->
+    case shikisha_driver:agent(Name) of
+        {ok, Agent} -> {ok, #{agent => Agent, model => <<>>}};
+        error -> error
+    end;
+role(Name) when is_binary(Name) ->
+    {Agent, Model} =
+        case binary:split(Name, ~":") of
+            [One] -> {One, <<>>};
+            [One, Other] -> {One, Other}
+        end,
+    case {shikisha_driver:agent(Agent), Model =:= <<>> orelse shikisha_driver:named(Model)} of
+        {{ok, Known}, true} -> {ok, #{agent => Known, model => Model}};
+        _ -> error
+    end;
+role(_Name) ->
+    error.
+
+%% The family of the model a role runs, or of its agent where it runs the
+%% agent's own.
+-spec family(role()) -> binary().
+family(Role) ->
+    Families =
+        case application:get_env(shikisha, model_families) of
+            {ok, Given} when is_list(Given) -> Given;
+            _ -> []
+        end,
+    family(Role, Families).
+
+family(#{agent := Agent, model := <<>>}, _Families) ->
+    Agents =
+        case application:get_env(shikisha, flow_families) of
+            {ok, #{} = Given} -> maps:merge(?AGENT_FAMILIES, Given);
+            _ -> ?AGENT_FAMILIES
+        end,
+    maps:get(Agent, Agents, atom_to_binary(Agent));
+family(#{model := Model}, Families) ->
+    Name = lower(Model),
+    case
+        [Family || {Part, Family} <- Families ++ ?FAMILIES, binary:match(Name, Part) =/= nomatch]
+    of
+        [Family | _] -> Family;
+        [] -> Name
+    end.
+
+lower(Text) ->
+    case string:lowercase(Text) of
+        Lower when is_binary(Lower) -> Lower
+    end.
+
+%% The agents and models of the two roles of a flow of that size, or of a
+%% plan. One the file does not set is the `flow_roles` env, else opencode
+%% writes and vibe reviews, each on its agent's own model.
+-spec pair(key()) -> pair().
+pair(Key) ->
+    case application:get_env(shikisha, flow_pairs) of
+        {ok, #{Key := #{author := Author, reviewer := Reviewer}}} ->
+            case {kept(Author), kept(Reviewer)} of
+                {{ok, One}, {ok, Other}} -> #{author => One, reviewer => Other};
+                _ -> default()
+            end;
+        _ ->
+            default()
+    end.
+
+%% A role as `take/1` set it in the env.
+kept(#{agent := Agent, model := Model}) when is_binary(Model) ->
+    case shikisha_driver:agent(Agent) of
+        {ok, Known} when is_atom(Agent) -> {ok, #{agent => Known, model => Model}};
+        _ -> error
+    end;
+kept(_Role) ->
+    error.
+
+default() ->
+    Roles =
+        case application:get_env(shikisha, flow_roles) of
+            {ok, #{} = Given} -> Given;
+            _ -> #{}
+        end,
+    #{author => defaulted(author, Roles), reviewer => defaulted(reviewer, Roles)}.
+
+defaulted(Role, Roles) ->
+    case role(maps:get(Role, Roles, maps:get(Role, ?ROLES))) of
+        {ok, Given} -> Given;
+        error -> #{agent => maps:get(Role, ?ROLES), model => <<>>}
+    end.
+
+%% The agent and model of a conductor session: the file's, else vibe on its
+%% own model.
+-spec conductor() -> role().
+conductor() ->
+    Kept =
+        case application:get_env(shikisha, conductor) of
+            {ok, Role} -> kept(Role);
+            undefined -> error
+        end,
+    case Kept of
+        {ok, Conductor} -> Conductor;
+        error -> #{agent => vibe, model => <<>>}
+    end.
+
+-spec sizes() -> [size()].
+sizes() ->
+    [small, medium, large].
+
+keys() ->
+    [plan | sizes()].
+
+%% A size by its name, from the closed set.
+-spec sized(term()) -> {ok, size()} | error.
+sized(Name) when is_atom(Name) -> sized(atom_to_binary(Name));
+sized(~"small") -> {ok, small};
+sized(~"medium") -> {ok, medium};
+sized(~"large") -> {ok, large};
+sized(_Name) -> error.
+
+%% A role as the console and the shell print it: the agent, then the model
+%% without its provider.
+-spec shown(role()) -> binary().
+shown(#{agent := Agent, model := <<>>}) ->
+    atom_to_binary(Agent);
+shown(#{agent := Agent, model := Model}) ->
+    Short =
+        case lists:reverse(binary:split(Model, ~"/", [global, trim_all])) of
+            [Last | _] when is_binary(Last) -> Last;
+            _ -> Model
+        end,
+    <<(atom_to_binary(Agent))/binary, ":", Short/binary>>.

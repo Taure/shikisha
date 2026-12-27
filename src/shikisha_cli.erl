@@ -23,7 +23,8 @@
     | {flow_approve, shikisha_flow:id()}
     | {flow_approve_build, shikisha_flow:id()}
     | {flow_reject, shikisha_flow:id(), binary()}
-    | {flow_back, shikisha_flow:id(), binary()}.
+    | {flow_back, shikisha_flow:id(), binary()}
+    | {flow_size, shikisha_flow:id(), shikisha_config:size()}.
 
 -export_type([command/0]).
 
@@ -52,20 +53,22 @@ usage() ->
     "       shikisha close ID                    close a session for good, as x does in the console\n"
     "       shikisha allow ID REQUEST            allow that request, named as ls and show print it\n"
     "       shikisha deny ID REQUEST [REASON]    deny it, and tell the session why\n"
-    "       shikisha flow plan [--author AGENT] [--reviewer AGENT] DIR TEXT\n"
+    "       shikisha flow plan [--author ROLE] [--reviewer ROLE] DIR TEXT\n"
     "                                            start a plan flow in DIR; prints its id\n"
-    "       shikisha flow plan [--author AGENT] [--reviewer AGENT] --from ID\n"
+    "       shikisha flow plan [--author ROLE] [--reviewer ROLE] --from ID\n"
     "                                            have session ID write a spec, then plan from it\n"
-    "       shikisha flow build [--author AGENT] [--reviewer AGENT] DIR TEXT\n"
+    "       shikisha flow build [--size SIZE] [--author ROLE] [--reviewer ROLE] DIR TEXT\n"
     "                                            start a build flow in a worktree beside DIR's repository\n"
-    "       shikisha flow build [--author AGENT] [--reviewer AGENT] --plan ID\n"
+    "       shikisha flow build [--size SIZE] [--author ROLE] [--reviewer ROLE] --plan ID\n"
     "                                            build the plan of an approved plan flow\n"
+    "                                            ROLE is AGENT or AGENT:MODEL, SIZE small, medium or large\n"
     "       shikisha flows                       list the flows, one per line\n"
     "       shikisha flow wait ID [SECONDS]      wait until a flow is at its gate or ended; prints its state\n"
     "       shikisha flow approve ID             approve a flow at its gate\n"
     "       shikisha flow approve ID --build     approve a plan flow and build it; prints the build's id\n"
     "       shikisha flow reject ID [REASON]     end a flow at its gate\n"
-    "       shikisha flow back ID TEXT           send a flow at its gate back for another round\n".
+    "       shikisha flow back ID TEXT           send a flow at its gate back for another round\n"
+    "       shikisha flow size ID SIZE           set the size a plan flow at its gate is built at\n".
 
 %% What the words after `shikisha` ask for, a directory taken from `Here`
 %% when it is not absolute. An argument that is not text is no command: the
@@ -217,9 +220,18 @@ planned(Flow, [Flag, Name | Rest], Opts) when Flag =:= ~"--author"; Flag =:= ~"-
             ~"--author" -> author;
             ~"--reviewer" -> reviewer
         end,
-    case {is_map_key(Role, Opts), shikisha_driver:agent(Name)} of
-        {false, {ok, Agent}} -> planned(Flow, Rest, Opts#{Role => Agent});
-        _ -> usage
+    case {is_map_key(Role, Opts), shikisha_config:role(Name)} of
+        {false, {ok, #{agent := Agent, model := <<>>}}} ->
+            planned(Flow, Rest, Opts#{Role => Agent});
+        {false, {ok, #{}}} ->
+            planned(Flow, Rest, Opts#{Role => Name});
+        _ ->
+            usage
+    end;
+planned(flow_build, [~"--size", Name | Rest], Opts) when not is_map_key(size, Opts) ->
+    case shikisha_config:sized(Name) of
+        {ok, Size} -> planned(flow_build, Rest, Opts#{size => Size});
+        error -> usage
     end;
 planned(flow_plan, [~"--from", Session], Opts) ->
     case id(Session) of
@@ -259,6 +271,11 @@ flow(~"back", Id, Words) ->
     case spaced(Words) of
         blank -> usage;
         Text -> {ok, {flow_back, Id, Text}}
+    end;
+flow(~"size", Id, [Name]) ->
+    case shikisha_config:sized(Name) of
+        {ok, Size} -> {ok, {flow_size, Id, Size}};
+        error -> usage
     end;
 flow(_Verb, _Id, _Words) ->
     usage.
@@ -305,7 +322,8 @@ request({flow_wait, Id, _Seconds}) -> {flow_wait, Id};
 request({flow_approve, Id}) -> {decide, Id, approve};
 request({flow_approve_build, Id}) -> {build, Id};
 request({flow_reject, Id, Reason}) -> {decide, Id, {reject, Reason}};
-request({flow_back, Id, Text}) -> {decide, Id, {back, Text}}.
+request({flow_back, Id, Text}) -> {decide, Id, {back, Text}};
+request({flow_size, Id, Size}) -> {decide, Id, {size, Size}}.
 
 %% What a command prints for the daemon's answer. Whatever a session wrote
 %% goes through `shikisha_screen:safe/1` first, and an answer this build
@@ -385,7 +403,8 @@ listed(#{id := Id, state := State, turns := Turns, cost := Cost} = Info) when
 
 %% id, state, round, reason, directory, author and its session, reviewer
 %% and its session, the flow's directory, its kind, the branch and the pull
-%% request of a build, then the turns, cost and seconds the flow has taken.
+%% request of a build, the turns, cost and seconds the flow has taken, then
+%% its size and the models of the author and the reviewer.
 flowed(#{id := Id, state := State, round := Round, sessions := Sessions} = Info) when
     is_integer(Id), is_atom(State), is_integer(Round), is_map(Sessions)
 ->
@@ -403,9 +422,24 @@ flowed(#{id := Id, state := State, round := Round, sessions := Sessions} = Info)
         field(maps:get(pr, Info, none)),
         count(maps:get(turns, Info, 0)),
         money(maps:get(cost, Info, 0)),
-        count(maps:get(seconds, Info, 0))
+        count(maps:get(seconds, Info, 0)),
+        sized(maps:get(size, Info, none)),
+        field(model(author, Info)),
+        field(model(reviewer, Info))
     ],
     [tabbed(Fields), $\n].
+
+sized(Size) when Size =:= small; Size =:= medium; Size =:= large -> atom_to_binary(Size);
+sized(_Size) -> ~"-".
+
+%% The model a role of the flow runs, where it is not its agent's own.
+model(Role, #{models := #{} = Models}) ->
+    case maps:get(Role, Models, <<>>) of
+        Model when is_binary(Model) -> Model;
+        _ -> <<>>
+    end;
+model(_Role, _Info) ->
+    <<>>.
 
 count(Count) when is_integer(Count), Count >= 0 -> integer_to_binary(Count);
 count(_Count) -> ~"-".

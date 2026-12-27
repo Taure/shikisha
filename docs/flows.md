@@ -30,29 +30,63 @@ Three flows to start with:
 `build` can start from an accepted `plan`, so one request goes from idea to
 PR with two decisions: the plan and the merge.
 
-## Roles, not agents
+## Roles, models and sizes
 
-A flow names roles. Configuration maps a role to an agent of
-`shikisha_driver` and, when the agent takes one, a model:
+A flow names roles. Each role is an agent of `shikisha_driver` and a model
+it may be given, written `agent:model` (`agent` alone runs the agent's own
+model). The pairs come from `~/.config/shikisha/config.json`
+(`$XDG_CONFIG_HOME/shikisha/config.json`, or `SHIKISHA_CONFIG`), read with
+OTP `json` when the daemon starts and again on `shikisha reload`:
 
-    {flow_roles, #{
-        author => #{agent => opencode, family => kimi},
-        reviewer => #{agent => vibe, family => mistral}
-    }}
+```json
+{
+  "models": {
+    "opencode": ["berget/moonshotai/Kimi-K3.1-Pro"],
+    "vibe": ["mistral-large-4-0"]
+  },
+  "flows": {
+    "plan":   {"author": "vibe:mistral-medium-latest",
+               "reviewer": "opencode:berget/deepseek-ai/DeepSeek-V4.1-Flash-1214"},
+    "small":  {"author": "opencode:berget/deepseek-ai/DeepSeek-V4.1-Flash-1214",
+               "reviewer": "vibe:mistral-medium-latest"},
+    "medium": {"author": "opencode:berget/deepseek-ai/DeepSeek-V4.1-Flash-1214",
+               "reviewer": "vibe:mistral-large-4-0"},
+    "large":  {"author": "opencode:berget/moonshotai/Kimi-K3.1-Pro",
+               "reviewer": "vibe:mistral-large-4-0"}
+  },
+  "families": {"mystery": "mistral"},
+  "conductor": "vibe:mistral-medium-latest"
+}
+```
 
-Built: `flow_roles` (`#{author => Agent, reviewer => Agent}`),
-`flow_families` (`#{Agent => Family}`, by default opencode is `kimi`, vibe
-`mistral`, claude `claude`) and `flow_rounds` in the app env, and
-`--author AGENT` and `--reviewer AGENT` on the command line. Swapping the two
-models is one line.
+- `plan` is the pair of a plan flow; `small`, `medium` and `large` those of
+  a build of that size. A build started without a size is `medium`. A pair
+  the file does not set is `flow_roles` in the app env, else opencode writes
+  and vibe reviews, each on its own model.
+- A model a pair names may be given to its agent, as well as those listed
+  under `models` and in `SHIKISHA_OPENCODE_MODELS`/`SHIKISHA_VIBE_MODELS`.
+  Any other is refused with `invalid_model`.
+- A model's family is read from its name (`deepseek`, `glm`, `kimi`,
+  `mistral`, `devstral`, `claude`, ...), whoever serves it: GLM and DeepSeek
+  are served by both providers, and Berget serves a Mistral model.
+  `families` maps a part of a name to a family for a model the list does not
+  know. A role on its agent's own model is of the agent's family
+  (`flow_families`; opencode `kimi`, vibe `mistral`, claude `claude`). A
+  pair of one family is refused, in the file (the pair is left out and the
+  log says so) and for a flow.
+- `--author ROLE`, `--reviewer ROLE` and `--size SIZE` on the command line
+  pick for one flow.
+- A file that is not JSON, not a regular file or over 64 KB is left out
+  whole, and the log says why. No name in it becomes an atom.
 
-A flow whose author and reviewer have the same family is refused.
+### Sizes
 
-Still to come: a repo file, `.shikisha/flows.json`, read with OTP `json`.
-Not `file:consult/1`, which makes atoms of what a file says. And when an
-agent reports the model it runs, a check of that model against the declared
-family, so that a review cannot quietly be done by the model that wrote the
-code.
+A plan ends with a line `SIZE: small`, `SIZE: medium` or `SIZE: large`, and
+the reviewer writes its own above the verdict when it disagrees; the
+reviewer's counts. Only those exact lines are read, and they pick a pair of
+the file: nothing an agent writes becomes a model name. The gate says the
+size and the pair its build runs, `1`, `2` and `3` change the size (`flow
+size ID SIZE`), and `b` builds with it.
 
 ## Hand-offs are files
 

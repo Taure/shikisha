@@ -4,7 +4,7 @@
 -include_lib("kernel/include/logger.hrl").
 
 -export([start_link/2, info/1, info/2, decide/2, fetch/2]).
--export([roles/1, verdict/1, mode/1, prompt/1]).
+-export([roles/1, verdict/1, sized/1, mode/1, prompt/1]).
 -export([init/1, callback_mode/0, handle_event/4, code_change/4]).
 -export([saved/2]).
 
@@ -22,7 +22,8 @@
     | failed.
 -type kind() :: plan | build.
 -type role() :: author | reviewer.
--type decision() :: approve | {reject, binary()} | {back, binary()}.
+-type decision() ::
+    approve | {reject, binary()} | {back, binary()} | {size, shikisha_config:size()}.
 -type opts() :: #{
     resume => shikisha_flow_store:entry(),
     kind => term(),
@@ -31,7 +32,8 @@
     task => binary(),
     from => shikisha_session:id(),
     author => term(),
-    reviewer => term()
+    reviewer => term(),
+    size => term()
 }.
 -type info() :: #{
     id := id(),
@@ -46,6 +48,9 @@
     dir := binary(),
     author := shikisha_driver:agent(),
     reviewer := shikisha_driver:agent(),
+    models := #{role() => binary()},
+    size := shikisha_config:size() | none,
+    builds := shikisha_config:pair() | none,
     sessions := #{role() => shikisha_session:id()},
     from := shikisha_session:id() | none,
     branch := binary() | none,
@@ -75,8 +80,6 @@
         State =:= shipping)
 ).
 -define(ROUNDS, 3).
--define(ROLES, #{author => opencode, reviewer => vibe}).
--define(FAMILIES, #{claude => ~"claude", opencode => ~"kimi", vibe => ~"mistral"}).
 
 -spec start_link(id(), opts()) -> gen_statem:start_ret().
 start_link(Id, Opts) ->
@@ -122,36 +125,62 @@ call(Pid, Request) ->
 call(Pid, Request, Ms) ->
     gen_statem:call(Pid, Request, Ms).
 
-%% The agents of the two roles: from `Opts`, else the `flow_roles` env, else
-%% opencode writes and vibe reviews. A name is matched against the closed set
-%% of agents. Two agents of one model family are refused: a review by the
-%% model that wrote the work is no review.
+%% The agents and models of the two roles: those `Opts` names, else the
+%% pair the config sets for a plan or for a build of the size asked (medium
+%% when none is), else opencode writes and vibe reviews. A role is an agent
+%% or `agent:model`, matched against the closed set of agents, and a model
+%% must be one the agent may be given. Two models of one family are refused:
+%% a review by the model that wrote the work is no review.
 -spec roles(map()) ->
-    {ok, shikisha_driver:agent(), shikisha_driver:agent()} | {error, invalid_agent | same_family}.
+    {ok, shikisha_config:pair()}
+    | {error, invalid_agent | invalid_model | invalid_size | same_family}.
 roles(Opts) ->
-    Env =
-        case application:get_env(shikisha, flow_roles) of
-            {ok, #{} = Roles} -> maps:merge(?ROLES, Roles);
-            _ -> ?ROLES
-        end,
-    Name = fun(Role) -> maps:get(Role, Opts, maps:get(Role, Env)) end,
-    case {shikisha_driver:agent(Name(author)), shikisha_driver:agent(Name(reviewer))} of
-        {{ok, Author}, {ok, Reviewer}} ->
-            case family(Author) =:= family(Reviewer) of
-                true -> {error, same_family};
-                false -> {ok, Author, Reviewer}
-            end;
-        _ ->
-            {error, invalid_agent}
+    maybe
+        {ok, Key} ?= key(Opts),
+        Pair = shikisha_config:pair(Key),
+        {ok, Author} ?= given(author, Opts, Pair),
+        {ok, Reviewer} ?= given(reviewer, Opts, Pair),
+        ok ?= listed(Author),
+        ok ?= listed(Reviewer),
+        case shikisha_config:family(Author) =:= shikisha_config:family(Reviewer) of
+            true -> {error, same_family};
+            false -> {ok, #{author => Author, reviewer => Reviewer}}
+        end
     end.
 
-family(Agent) ->
-    Families =
-        case application:get_env(shikisha, flow_families) of
-            {ok, #{} = Given} -> maps:merge(?FAMILIES, Given);
-            _ -> ?FAMILIES
-        end,
-    maps:get(Agent, Families, atom_to_binary(Agent)).
+key(#{kind := build, size := Name}) ->
+    case shikisha_config:sized(Name) of
+        {ok, Size} -> {ok, Size};
+        error -> {error, invalid_size}
+    end;
+key(#{kind := build}) ->
+    {ok, medium};
+key(#{size := Name}) ->
+    case shikisha_config:sized(Name) of
+        {ok, _Size} -> {ok, plan};
+        error -> {error, invalid_size}
+    end;
+key(#{}) ->
+    {ok, plan}.
+
+given(Role, Opts, Pair) ->
+    case Opts of
+        #{Role := Name} ->
+            case shikisha_config:role(Name) of
+                {ok, Given} -> {ok, Given};
+                error -> {error, invalid_agent}
+            end;
+        #{} ->
+            {ok, maps:get(Role, Pair)}
+    end.
+
+listed(#{model := <<>>}) ->
+    ok;
+listed(#{agent := Agent, model := Model}) ->
+    case shikisha_driver:model(Agent, Model) of
+        Model -> ok;
+        _ -> {error, invalid_model}
+    end.
 
 %% The mode a reviewer starts in: one that asks before it changes anything,
 %% where its agent has one.
@@ -182,6 +211,22 @@ verdict(Review) ->
 blank(Line) ->
     string:trim(Line) =:= <<>>.
 
+%% The size of the work as a plan or a review gives it: the last line that
+%% is exactly `SIZE: small`, `SIZE: medium` or `SIZE: large`.
+-spec sized(binary()) -> shikisha_config:size() | none.
+sized(Text) ->
+    Lines = [string:trim(Line) || Line <- binary:split(Text, [~"\n", ~"\r\n"], [global])],
+    case
+        [
+            Size
+         || <<"SIZE: ", Name/binary>> <- lists:reverse(Lines),
+            {ok, Size} <- [shikisha_config:sized(Name)]
+        ]
+    of
+        [Size | _] -> Size;
+        [] -> none
+    end.
+
 %% The prompts of a plan flow. Each names the file to write on its last
 %% line, so that nothing is pasted from one session into another.
 -spec prompt(prompt()) -> binary().
@@ -201,8 +246,11 @@ prompt({author, Task, Plan}) ->
         Task,
         ~"\n\nRead the repository's AGENTS.md or CLAUDE.md, and docs/adr/ if it has one. ",
         ~"Write a plan for the task: the goal, the approach, the files to change, the risks, ",
-        ~"how it will be tested, and last a Tasks section: numbered steps, each small enough ",
-        ~"to review on its own. Keep it lean. Change no file other than the plan.\n\n",
+        ~"how it will be tested, and a Tasks section: numbered steps, each small enough ",
+        ~"to review on its own. Keep it lean. End the plan with the size of the work on a line ",
+        ~"of its own: SIZE: small (a few files, clear tests, little risk), SIZE: medium, or ",
+        ~"SIZE: large (many modules, a new design, or real risk). Change no file other than ",
+        ~"the plan.\n\n",
         written(Plan)
     ]);
 prompt({reviewer, Task, Plan, Review}) ->
@@ -212,7 +260,9 @@ prompt({reviewer, Task, Plan, Review}) ->
         ~"\n\nRead the plan at ",
         Plan,
         ~" and the code it touches. Challenge it: what is wrong, missing or risky, ranked by ",
-        ~"severity, each with what would break and a fix. Change no file other than the review. ",
+        ~"severity, each with what would break and a fix. If the plan's SIZE line is wrong, ",
+        ~"write the right one (SIZE: small, SIZE: medium or SIZE: large) on a line of its own ",
+        ~"above the verdict. Change no file other than the review. ",
         ~"The last line of the review must be exactly VERDICT: ACCEPT or VERDICT: REVISE.\n\n",
         written(Review)
     ]);
@@ -220,15 +270,16 @@ prompt({revise, Review, Plan}) ->
     iolist_to_binary([
         ~"The reviewer answered in ",
         Review,
-        ~". Write a revised plan that answers every finding, or says why it does not. ",
-        ~"Change no other file.\n\n",
+        ~". Write a revised plan that answers every finding, or says why it does not, and ",
+        ~"ends with its SIZE line. Change no other file.\n\n",
         written(Plan)
     ]);
 prompt({back, Note, Plan}) ->
     iolist_to_binary([
         ~"The operator sent the plan back with this note:\n\n",
         Note,
-        ~"\n\nWrite a revised plan that answers it. Change no other file.\n\n",
+        ~"\n\nWrite a revised plan that answers it and ends with its SIZE line. ",
+        ~"Change no other file.\n\n",
         written(Plan)
     ]);
 prompt({build, Branch, Task, Report}) ->
@@ -315,7 +366,7 @@ init({Id, Opts}) ->
     Kind = kind(Opts),
     maybe
         {ok, Cwd, From} ?= source(Kind, Opts),
-        {ok, Author, Reviewer} ?= roles(Opts),
+        {ok, #{author := Author, reviewer := Reviewer}} ?= roles(Opts),
         ok ?= pg:join(shikisha, watchers, self()),
         Data = #{
             id => Id,
@@ -328,7 +379,9 @@ init({Id, Opts}) ->
             round => 1,
             rounds => rounds(),
             reason => none,
-            agents => #{author => Author, reviewer => Reviewer},
+            agents => #{author => maps:get(agent, Author), reviewer => maps:get(agent, Reviewer)},
+            models => #{author => maps:get(model, Author), reviewer => maps:get(model, Reviewer)},
+            size => size(Kind, Opts),
             sessions => #{},
             step => none,
             base => none,
@@ -353,6 +406,16 @@ initial(Stop) -> Stop.
 kind(#{kind := build}) -> build;
 kind(#{}) -> plan.
 
+%% A build is of the size it was started with; a plan learns its size from
+%% what its author and reviewer write.
+size(build, Opts) ->
+    case shikisha_config:sized(maps:get(size, Opts, medium)) of
+        {ok, Size} -> Size;
+        error -> medium
+    end;
+size(plan, _Opts) ->
+    none.
+
 spec(#{spec := Spec}) when is_binary(Spec) -> Spec;
 spec(#{}) -> none.
 
@@ -373,7 +436,15 @@ started(build, #{id := Id, cwd := Cwd} = Data) ->
     {ok, preparing, Data}.
 
 opened(#{agents := #{author := Author, reviewer := Reviewer}, from := From} = Data) ->
-    Opened = #{event => started, author => Author, reviewer => Reviewer, from => From},
+    #{models := Models, size := Size} = Data,
+    Opened = #{
+        event => started,
+        author => Author,
+        reviewer => Reviewer,
+        models => Models,
+        size => Size,
+        from => From
+    },
     case Data of
         #{branch := Branch, base := Base} when is_binary(Branch) ->
             Opened#{branch => Branch, base => Base};
@@ -508,6 +579,8 @@ saved(State, Data) ->
         rounds,
         reason,
         agents,
+        models,
+        size,
         sessions,
         from,
         step,
@@ -621,7 +694,9 @@ code_change(_Old, State, Data, _Extra) ->
         ended => none,
         spent => #{},
         held => none,
-        kept => none
+        kept => none,
+        models => #{author => <<>>, reviewer => <<>>},
+        size => none
     },
     {ok, State, maps:merge(Defaults, Data)}.
 
@@ -669,8 +744,8 @@ finished(briefing, #{step := #{file := Spec}} = Data) ->
     end;
 finished(authoring, #{step := #{file := Authored}} = Data) ->
     case read(Authored, Data) of
-        {ok, _Bin, Read} ->
-            Ready = diffed(Read),
+        {ok, Bin, Read} ->
+            Ready = diffed(planned(Bin, Read)),
             Review = file(Ready, review),
             to(reviewing, reviewer, review_prompt(Authored, Review, Ready), Review, Ready);
         {error, Reason} ->
@@ -678,9 +753,12 @@ finished(authoring, #{step := #{file := Authored}} = Data) ->
     end;
 finished(reviewing, #{step := #{file := Review}} = Given) ->
     case read(Review, Given) of
-        {ok, Bin, #{round := Round, rounds := Rounds} = Data} ->
+        {ok, Bin, #{round := Round, rounds := Rounds} = Read} ->
             Verdict = verdict(Bin),
-            _ = event(Data, #{event => verdict, round => Round, verdict => Verdict}),
+            Data = planned(Bin, Read),
+            _ = event(Data, #{
+                event => verdict, round => Round, verdict => Verdict, size => maps:get(size, Data)
+            }),
             case Verdict of
                 accept ->
                     gate(accepted, Data);
@@ -706,6 +784,16 @@ finished(shipping, #{step := #{file := Pr}} = Data) ->
         {error, Reason} ->
             again(shipping, Reason, Pr, Data)
     end.
+
+%% A plan's size is what its author last wrote, or its reviewer where the
+%% reviewer wrote one. A build keeps the size it started with.
+planned(Bin, #{kind := plan} = Data) ->
+    case sized(Bin) of
+        none -> Data;
+        Size -> Data#{size := Size}
+    end;
+planned(_Bin, Data) ->
+    Data.
 
 first_line(Bin) ->
     [Line | _] = binary:split(Bin, [~"\n", ~"\r\n"]),
@@ -772,6 +860,16 @@ decided(approve, From, #{kind := build, branch := Branch, dir := Dir} = Data) ->
     _ = event(Data, #{event => decision, decision => approved}),
     Pr = shikisha_flow_file:path(Dir, ~"pr.md"),
     replied(From, to(shipping, author, prompt({ship, Branch, Pr}), Pr, Data));
+decided({size, Name}, From, #{kind := plan} = Data) ->
+    case shikisha_config:sized(Name) of
+        {ok, Size} ->
+            _ = event(Data, #{event => decision, decision => size, size => Size}),
+            {keep_state, Data#{size := Size}, [{reply, From, ok}]};
+        error ->
+            {keep_state_and_data, [{reply, From, {error, invalid_size}}]}
+    end;
+decided({size, _Name}, From, _Data) ->
+    {keep_state_and_data, [{reply, From, {error, not_a_plan}}]};
 decided({reject, Reason}, From, Data) when is_binary(Reason) ->
     case shikisha_proto:valid(Reason) of
         true -> ended(rejected, rejected, #{note => Reason}, From, Data);
@@ -850,6 +948,7 @@ held(State, Role, Prompt, File, Full, Data) ->
 
 open(Role, Prompt, File, #{agents := Agents, sessions := Sessions, cwd := Cwd} = Data) ->
     Agent = maps:get(Role, Agents),
+    Model = maps:get(Role, maps:get(models, Data), <<>>),
     Mode =
         case Role of
             reviewer -> mode(Agent);
@@ -857,11 +956,13 @@ open(Role, Prompt, File, #{agents := Agents, sessions := Sessions, cwd := Cwd} =
         end,
     Opts = maps:merge(
         #{agent => Agent, cwd => Cwd, prompt => Prompt},
-        maps:from_list([{mode, Mode} || Mode =/= none])
+        maps:from_list([{mode, Mode} || Mode =/= none] ++ [{model, Model} || Model =/= <<>>])
     ),
     case shikisha:start_session(Opts) of
         {ok, Session} ->
-            _ = event(Data, #{event => step, role => Role, agent => Agent, session => Session}),
+            _ = event(Data, #{
+                event => step, role => Role, agent => Agent, model => Model, session => Session
+            }),
             Step = #{
                 role => Role,
                 session => Session,
@@ -962,7 +1063,8 @@ notify(#{id := Id}) ->
 described(State, #{id := Id, round := Round, reason := Reason, cwd := Cwd, dir := Dir} = Data) ->
     #{agents := #{author := Author, reviewer := Reviewer}, sessions := Sessions, from := From} =
         Data,
-    #{kind := Kind, branch := Branch, pr := Pr, files := Files} = Data,
+    #{kind := Kind, branch := Branch, pr := Pr, files := Files, models := Models, size := Size} =
+        Data,
     #{turns := Turns, cost := Cost, seconds := Seconds} = metrics(Data),
     #{
         id => Id,
@@ -980,6 +1082,14 @@ described(State, #{id := Id, round := Round, reason := Reason, cwd := Cwd, dir :
         dir => Dir,
         author => Author,
         reviewer => Reviewer,
+        models => Models,
+        size => Size,
+        builds => builds(Kind, Size),
         sessions => Sessions,
         from => From
     }.
+
+%% The agents and models a build of the plan would run.
+builds(plan, none) -> shikisha_config:pair(medium);
+builds(plan, Size) -> shikisha_config:pair(Size);
+builds(build, _Size) -> none.

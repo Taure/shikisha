@@ -39,13 +39,20 @@ path() ->
     end.
 
 %% Loads the modules that differ between this node and the escript the daemon
-%% was started from. The path is the daemon's own: a peer never names a file.
+%% was started from, then reads the config file again. The path is the
+%% daemon's own: a peer never names a file.
 -spec run() -> {ok, [module()]} | {error, reason()}.
 run() ->
     case path() of
-        Path when is_list(Path) -> run(Path);
+        Path when is_list(Path) -> configured(run(Path));
         undefined -> {error, no_escript}
     end.
+
+configured({ok, _Modules} = Loaded) ->
+    ok = shikisha_config:load(),
+    Loaded;
+configured(Failed) ->
+    Failed.
 
 %% In a process of its own. The caller is a connection, which dies with its
 %% peer or with the server, and a swap that stopped half way would leave the

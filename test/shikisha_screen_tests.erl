@@ -869,7 +869,7 @@ inbox_test() ->
     ?assertMatch(#{pick := {gate, 8}}, type([down, down, down], Gate)),
     ?assertMatch(#{pick := {request, 3}}, type([up, up, up], Gate)),
     ?assertMatch(
-        ~" enter reads it · a approve · b and build · x reject · s send back · esc back",
+        ~" enter reads · a approve · b build · 1 2 3 size · x reject · s send back · esc",
         text(lists:last(shikisha_screen:frame(Gate, View, {80, 24})))
     ),
     ?assertMatch({_, [{decide, 2, approve}]}, shikisha_screen:key({char, $a}, Gate, [])),
@@ -949,7 +949,7 @@ approve_build_test() ->
     ?assertMatch(#{pick := {gate, 2}}, Plan),
     ?assertMatch({_, [{build, 2}]}, shikisha_screen:key({char, $b}, Plan, [])),
     ?assertEqual(
-        ~" enter reads it · a approve · b and build · x reject · s send back · esc back",
+        ~" enter reads · a approve · b build · 1 2 3 size · x reject · s send back · esc",
         text(lists:last(shikisha_screen:frame(Plan, View, {120, 24})))
     ),
     Build = shikisha_screen:seek(type([down], Plan), View, {120, 24}),
@@ -966,6 +966,35 @@ approve_build_test() ->
     ?assertMatch(
         {_, []}, shikisha_screen:key({char, $b}, shikisha_screen:seek(Other, View, {120, 24}), [])
     ).
+
+%% `1`, `2` and `3` set the size a plan at its gate is built at; a gate
+%% says the size and the models its build runs.
+gate_size_test() ->
+    Deep = #{agent => opencode, model => ~"berget/deepseek-ai/DeepSeek-V4.1-Flash"},
+    Medium = #{agent => vibe, model => ~"mistral-medium-latest"},
+    Plan = (flow(2, at_gate))#{size => small, builds => #{author => Deep, reviewer => Medium}},
+    Build = (flow(4, at_gate))#{
+        kind := build, size => large, models => #{author => ~"berget/kimi", reviewer => <<>>}
+    },
+    View = (view([], []))#{flows => [Plan, Build]},
+    Ui = (shikisha_screen:seek(ui(), View, {200, 24}))#{mode := inbox},
+    ?assertMatch({_, [{decide, 2, {size, small}}]}, shikisha_screen:key({char, $1}, Ui, [])),
+    ?assertMatch({_, [{decide, 2, {size, large}}]}, shikisha_screen:key({char, $3}, Ui, [])),
+    ?assertMatch({_, []}, shikisha_screen:key({char, $4}, Ui, [])),
+    OnBuild = shikisha_screen:seek(type([down], Ui), View, {200, 24}),
+    ?assertMatch({_, []}, shikisha_screen:key({char, $2}, OnBuild, [])),
+    Text = iolist_to_binary([text(Line) || Line <- shikisha_screen:frame(Ui, View, {200, 24})]),
+    ?assertNotEqual(
+        nomatch,
+        binary:match(
+            Text,
+            ~" · builds small: opencode:DeepSeek-V4.1-Flash writes, vibe:mistral-medium-latest reviews"
+        )
+    ),
+    ?assertNotEqual(nomatch, binary:match(Text, ~" · large: opencode:kimi writes, vibe reviews")),
+    {Open, []} = shikisha_screen:key(enter, Ui, []),
+    Read = shikisha_screen:seek(Open, View, {200, 24}),
+    ?assertMatch({_, [{decide, 2, {size, medium}}]}, shikisha_screen:key({char, $2}, Read, [])).
 
 inbox_pick_test() ->
     View = (view([], []))#{flows => [flow(2, at_gate), flow(4, at_gate)]},
@@ -1000,7 +1029,7 @@ flow_view_test() ->
     ?assert(lists:member(~"── end of diff-1.md", [trimmed(Line) || Line <- Frame])),
     ?assertEqual([], [T || T <- Texts, is_binary(T), binary:match(T, ~"\e") =/= nomatch]),
     ?assertEqual(
-        ~" a approve · b and build · x reject · s send back · tab next file · esc back",
+        ~" a approve · b build · 1 2 3 size · x reject · s send back · tab file · esc",
         lists:last(Texts)
     ),
     ?assertMatch(#{mode := {flow, 2, ~"plan-1.md", 0}}, type([tab], Diff)),

@@ -530,7 +530,45 @@ gate(#{id := Id} = Info) ->
             Number when is_integer(Number) -> Number;
             _ -> 1
         end,
-    format("flow ~b at its gate: ~ts, ~ts, round ~b~ts", [Id, Kind, Reason, Round, spent(Info)]).
+    format("flow ~b at its gate: ~ts, ~ts, round ~b~ts~ts", [
+        Id, Kind, Reason, Round, spent(Info), pairing(Info)
+    ]).
+
+%% The size and the models of the build a plan would start, or of the build
+%% itself, where the daemon says.
+pairing(#{kind := plan, size := Size, builds := #{author := Author, reviewer := Reviewer}}) ->
+    paired(~"builds ", Size, played(Author), played(Reviewer));
+pairing(#{kind := build, size := Size, author := Author, reviewer := Reviewer, models := Models}) when
+    is_map(Models)
+->
+    paired(
+        <<>>,
+        Size,
+        played(#{agent => Author, model => maps:get(author, Models, <<>>)}),
+        played(#{agent => Reviewer, model => maps:get(reviewer, Models, <<>>)})
+    );
+pairing(_Info) ->
+    <<>>.
+
+paired(Lead, Size, {ok, Author}, {ok, Reviewer}) ->
+    Named =
+        case shikisha_config:sized(Size) of
+            {ok, Given} -> atom_to_binary(Given);
+            error -> ~"medium"
+        end,
+    format(" · ~ts~ts: ~ts writes, ~ts reviews", [Lead, Named, Author, Reviewer]);
+paired(_Lead, _Size, _Author, _Reviewer) ->
+    <<>>.
+
+played(#{agent := Name, model := Model}) when is_binary(Model) ->
+    case shikisha_driver:agent(Name) of
+        {ok, Agent} when is_atom(Name) ->
+            {ok, shikisha_config:shown(#{agent => Agent, model => Model})};
+        _ ->
+            error
+    end;
+played(_Role) ->
+    error.
 
 %% What the flow has taken so far, when the daemon says.
 spent(#{turns := Turns, cost := Cost, seconds := Seconds}) when
@@ -1317,6 +1355,8 @@ inbox_gate({char, $a}, Id, Ui) ->
     {Ui, [{decide, Id, approve}]};
 inbox_gate({char, $b}, Id, Ui) ->
     built(Id, Ui);
+inbox_gate({char, Digit}, Id, Ui) when Digit >= $1, Digit =< $3 ->
+    resized(Id, Digit, Ui);
 inbox_gate({char, $x}, Id, Ui) ->
     {Ui#{mode := {input, {flow_reject, Id}, ~""}}, []};
 inbox_gate({char, $s}, Id, Ui) ->
@@ -1329,6 +1369,15 @@ inbox_gate(_Key, _Id, Ui) ->
 built(Id, Ui) ->
     case plan(Id, Ui) of
         true -> {Ui, [{build, Id}]};
+        false -> {Ui, []}
+    end.
+
+%% `1`, `2` and `3` set the size a plan at its gate is built at, and so
+%% the models its build runs.
+resized(Id, Digit, Ui) ->
+    Size = lists:nth(Digit - $0, shikisha_config:sizes()),
+    case plan(Id, Ui) of
+        true -> {Ui, [{decide, Id, {size, Size}}]};
         false -> {Ui, []}
     end.
 
@@ -1367,6 +1416,8 @@ flow_view({char, $a}, Id, _Name, _Scroll, Ui) ->
     {Ui, [{decide, Id, approve}]};
 flow_view({char, $b}, Id, _Name, _Scroll, Ui) ->
     built(Id, Ui);
+flow_view({char, Digit}, Id, _Name, _Scroll, Ui) when Digit >= $1, Digit =< $3 ->
+    resized(Id, Digit, Ui);
 flow_view({char, $x}, Id, _Name, _Scroll, Ui) ->
     {Ui#{mode := {input, {flow_reject, Id}, ~""}}, []};
 flow_view({char, $s}, Id, _Name, _Scroll, Ui) ->
@@ -1649,9 +1700,9 @@ agent(_Agent) -> ~"-".
 
 %% The agent and all of the model, where the session has said it.
 runs(#{model := Model} = Info) when is_binary(Model), Model =/= <<>> ->
-    <<" · ", (agent(maps:get(agent, Info, claude)))/binary, " · ", Model/binary>>;
+    iolist_to_binary([~" · ", agent(maps:get(agent, Info, claude)), ~" · ", Model]);
 runs(Info) ->
-    <<" · ", (agent(maps:get(agent, Info, claude)))/binary>>.
+    iolist_to_binary([~" · ", agent(maps:get(agent, Info, claude))]).
 
 age(Seconds) when Seconds < 60 -> format("~bs", [most(0, Seconds)]);
 age(Seconds) when Seconds < 3600 -> format("~bm", [Seconds div 60]);
@@ -2087,7 +2138,7 @@ footer(#{mode := {flow, Id, _, _}} = Ui, _Chosen, _Cols) ->
             [
                 {
                     [bold, accent],
-                    ~" a approve · b and build · x reject · s send back · tab next file · esc back"
+                    ~" a approve · b build · 1 2 3 size · x reject · s send back · tab file · esc"
                 }
             ];
         false ->
@@ -2101,7 +2152,7 @@ footer(#{mode := inbox, pick := {gate, Id}} = Ui, _Chosen, _Cols) when is_intege
             [
                 {
                     [bold, accent],
-                    ~" enter reads it · a approve · b and build · x reject · s send back · esc back"
+                    ~" enter reads · a approve · b build · 1 2 3 size · x reject · s send back · esc"
                 }
             ];
         false ->

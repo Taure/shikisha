@@ -73,6 +73,7 @@
     flow_build/1,
     flow_build_plan/1,
     flow_approve_build/1,
+    flow_sizes/1,
     flow_build_refused/1,
     closed_port/1
 ]).
@@ -148,6 +149,7 @@ all() ->
         flow_build,
         flow_build_plan,
         flow_approve_build,
+        flow_sizes,
         flow_build_refused,
         closed_port
     ].
@@ -176,6 +178,7 @@ end_per_testcase(_Case, _Config) ->
     ok = application:unset_env(shikisha, budget_turns),
     ok = application:unset_env(shikisha, flow_rounds),
     ok = application:unset_env(shikisha, models),
+    ok = application:unset_env(shikisha, flow_pairs),
     _ = [shikisha:stop_session(Id) || #{id := Id} <- shikisha:sessions()],
     until(fun() -> shikisha:sessions() =:= [] end).
 
@@ -1199,6 +1202,55 @@ flow_approve_build(Config) ->
     ok = shikisha:decide(Build, {reject, ~"not now"}),
     _ = flow(Build, rejected),
     until(fun() -> shikisha:sessions() =:= [] end).
+
+%% A plan names its size, the reviewer may size it again, the operator sets
+%% it at the gate, and the build runs the models the config pairs with it.
+flow_sizes(Config) ->
+    Repo = git_repo(Config, "sizes"),
+    Role = fun(Agent, Model) -> #{agent => Agent, model => Model} end,
+    ok = application:set_env(shikisha, models, #{
+        opencode => [~"fake-small", ~"fake-large"], vibe => [~"fake-default"]
+    }),
+    ok = application:set_env(shikisha, flow_pairs, #{
+        small => #{
+            author => Role(opencode, ~"fake-small"), reviewer => Role(vibe, ~"fake-default")
+        },
+        large => #{author => Role(opencode, ~"fake-large"), reviewer => Role(vibe, <<>>)}
+    }),
+    {ok, Plan} = shikisha:start_flow(#{cwd => Repo, task => ~"add x, sized small"}),
+    #{size := small, builds := #{author := #{model := ~"fake-small"}}} = flow(Plan, at_gate),
+    {ok, Resized} = shikisha:start_flow(#{cwd => Repo, task => ~"add y, sized small, resize large"}),
+    #{size := large, builds := #{author := #{model := ~"fake-large"}}} = flow(Resized, at_gate),
+    ok = shikisha:decide(Resized, {reject, ~"done"}),
+    ok = shikisha:decide(Plan, {size, large}),
+    #{size := large} = shikisha:flow(Plan),
+    {error, invalid_size} = sized(Plan, huge),
+    ok = shikisha:decide(Plan, {size, small}),
+    {ok, Build} = shikisha:build(Plan),
+    #{kind := build, size := small, models := #{author := ~"fake-small"}} = shikisha:flow(Build),
+    until(fun() -> authoring(shikisha:flow(Build)) end),
+    #{sessions := #{author := Author}} = shikisha:flow(Build),
+    until(fun() -> modelled(shikisha:info(Author)) =:= ~"fake-small" end),
+    _ = flow(Build, at_gate),
+    {error, not_a_plan} = shikisha:decide(Build, {size, large}),
+    ok = shikisha:decide(Build, {reject, ~"not now"}),
+    _ = flow(Build, rejected),
+    {error, invalid_size} = shikisha:start_flow(#{
+        kind => build, cwd => Repo, task => ~"x", size => huge
+    }),
+    {error, invalid_model} = shikisha:start_flow(#{
+        cwd => Repo, task => ~"x", author => ~"opencode:fake-huge"
+    }),
+    until(fun() -> shikisha:sessions() =:= [] end).
+
+sized(Flow, Size) ->
+    shikisha:decide(Flow, {size, Size}).
+
+authoring(#{sessions := #{author := _}}) -> true;
+authoring(_Info) -> false.
+
+modelled(#{model := Model}) -> Model;
+modelled(_Info) -> none.
 
 flow_build_refused(_Config) ->
     {error, no_flow} = shikisha:start_flow(#{kind => build, plan => 999}),

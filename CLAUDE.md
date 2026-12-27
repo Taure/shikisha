@@ -82,6 +82,9 @@ console is a client that attaches over a unix socket and can detach.
   starts.
 - `shikisha_flow_store`: the saved flows file beside the socket
   (`<socket>.flows`). Encodes, decodes and validates entries.
+- `shikisha_config`: the config file, read when the daemon starts and on
+  reload: the models each agent may be given, the agent and model of each
+  flow role for a plan and for a build of each size, and model families.
 - `shikisha_cli`: pure. The commands for scripts: turns the arguments into a
   command, the command into one request, and the reply into what is printed.
 - `shikisha`: public API and the escript entry point: `shikisha` attaches and
@@ -198,6 +201,17 @@ console is a client that attaches over a unix socket and can detach.
   is the one the agent reports, and the one asked for after a restart is
   the one picked (`chosen`). Keep `model_test`, `model_refused_test`,
   `models_test`, `acp_model` and `acp_model_refused` passing.
+- The config file (`shikisha_config`, `~/.config/shikisha/config.json`) is
+  read with OTP `json`, never `file:consult/1`: a regular file of at most
+  64 KB, agents matched through `shikisha_driver:agent/1`, models through
+  `shikisha_driver:named/1`, and nothing in it made an atom. A file it
+  cannot read is left out whole. A flow pair of one model family is left
+  out; family is read from the model's name, not its host. Keep the
+  `shikisha_config_tests` passing.
+- The size of a flow comes only from the exact lines `SIZE: small|medium|
+  large` (`shikisha_flow:sized/1`) and from the operator, and only picks a
+  pair the config sets: no model name is ever taken from what an agent
+  writes. Keep `sized_test_`, `pairs_test` and `flow_sizes` passing.
 - A request of an agent that is not a permission request is answered with
   an error: the driver declares no client capabilities, so it reads no file
   and runs no terminal for an agent. Keep `other_requests_test` passing.

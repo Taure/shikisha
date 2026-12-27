@@ -81,9 +81,9 @@ decide(Id, Decision) ->
 -spec build(shikisha_flow:id()) -> {ok, shikisha_flow:id()} | {error, term()}.
 build(Id) ->
     case flow(Id) of
-        #{kind := plan, state := at_gate} ->
+        #{kind := plan, state := at_gate} = Plan ->
             case decide(Id, approve) of
-                ok -> start_flow(#{kind => build, plan => Id});
+                ok -> start_flow(sized(Plan, #{kind => build, plan => Id}));
                 {error, Reason} -> {error, Reason}
             end;
         #{kind := plan} ->
@@ -93,6 +93,10 @@ build(Id) ->
         {error, Reason} ->
             {error, Reason}
     end.
+
+%% A build is of the size its plan ended with, medium where it named none.
+sized(#{size := Size}, Opts) when Size =/= none -> Opts#{size => Size};
+sized(#{}, Opts) -> Opts.
 
 -spec stop_session(id()) -> ok | {error, not_found}.
 stop_session(Id) ->
@@ -192,6 +196,7 @@ main(["daemon"]) ->
     ok = application:load(shikisha),
     ok = commands(),
     ok = models(),
+    ok = shikisha_config:load(),
     ok = limits(),
     ok = application:set_env(shikisha, socket, socket()),
     ok = script(),

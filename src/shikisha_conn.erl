@@ -35,7 +35,7 @@
 
 -export_type([request/0]).
 
--define(VERSION, 23).
+-define(VERSION, 24).
 %% A console asks for its status every second; a flow busy with a step for
 %% longer is left out of that one.
 -define(FLOW_MS, 500).
@@ -231,7 +231,7 @@ handle({shutdown, forget}) ->
     _ = shikisha_server:shutdown(forget),
     ok;
 handle({flow, Opts}) when is_map(Opts) ->
-    shikisha:start_flow(maps:with([kind, cwd, task, plan, from, author, reviewer], Opts));
+    shikisha:start_flow(maps:with([kind, cwd, task, plan, from, author, reviewer, size], Opts));
 handle(flows) ->
     shikisha:flows();
 handle({flow_wait, Id}) when is_integer(Id) ->
@@ -244,6 +244,8 @@ handle({decide, Id, {How, Text}}) when
     is_integer(Id), (How =:= reject orelse How =:= back), is_binary(Text)
 ->
     shikisha:decide(Id, {How, Text});
+handle({decide, Id, {size, Size}}) when is_integer(Id), is_atom(Size) ->
+    shikisha:decide(Id, {size, Size});
 handle({build, Id}) when is_integer(Id) ->
     shikisha:build(Id);
 handle(reload) ->

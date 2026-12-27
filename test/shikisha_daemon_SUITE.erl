@@ -1185,7 +1185,10 @@ shell_flow(Config) ->
             ~"-",
             ~"2",
             <<"0.", _/binary>>,
-            _
+            _,
+            ~"-",
+            ~"-",
+            ~"-"
         ],
         fields(string:trim(Listed))
     ),
