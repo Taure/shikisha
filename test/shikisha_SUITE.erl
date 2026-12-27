@@ -70,6 +70,7 @@
     flow_from/1,
     flow_build/1,
     flow_build_plan/1,
+    flow_approve_build/1,
     flow_build_refused/1,
     closed_port/1
 ]).
@@ -142,6 +143,7 @@ all() ->
         flow_from,
         flow_build,
         flow_build_plan,
+        flow_approve_build,
         flow_build_refused,
         closed_port
     ].
@@ -1143,6 +1145,25 @@ flow_build_plan(Config) ->
     ?assertNotEqual(Repo, Tree),
     ok = shikisha:decide(Flow, {reject, ~"not now"}),
     _ = flow(Flow, rejected),
+    until(fun() -> shikisha:sessions() =:= [] end).
+
+%% One step approves a plan at its gate and starts its build. A build at its
+%% gate is never built this way: approving it ships.
+flow_approve_build(Config) ->
+    Repo = git_repo(Config, "approve-build"),
+    {ok, Plan} = shikisha:start_flow(#{cwd => Repo, task => ~"add x"}),
+    {error, not_at_gate} = shikisha:build(Plan),
+    _ = flow(Plan, at_gate),
+    {ok, Build} = shikisha:build(Plan),
+    #{reason := approved} = flow(Plan, done),
+    #{kind := build, reason := accepted, dir := Dir} = flow(Build, at_gate),
+    {ok, ~"a plan\n"} = file:read_file(filename:join(Dir, "plan.md")),
+    {error, not_a_plan} = shikisha:build(Build),
+    #{state := at_gate} = shikisha:flow(Build),
+    {error, not_at_gate} = shikisha:build(Plan),
+    {error, no_flow} = shikisha:build(Build + 1000),
+    ok = shikisha:decide(Build, {reject, ~"not now"}),
+    _ = flow(Build, rejected),
     until(fun() -> shikisha:sessions() =:= [] end).
 
 flow_build_refused(_Config) ->

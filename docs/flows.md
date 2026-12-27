@@ -173,7 +173,10 @@ One view lists what waits on the operator, oldest first:
 
 Built: `w` in the console. `enter` goes to a session, where its request is
 answered as always. On a flow at the gate: `a` approves, `x` rejects, `s`
-sends it back with a note, which becomes the next round's input. An entry
+sends it back with a note, which becomes the next round's input. On a plan
+at the gate `b` approves it and starts the build of it (`shikisha flow
+approve ID --build`, the `build` request); a build at its gate has no such
+key, since approving a build ships it. An entry
 is picked by what it is, a request of a session or a flow, never by its
 place in the list, so a key acts on the entry the operator saw. The header
 counts the inbox, the window title says how many wait, and the bell rings

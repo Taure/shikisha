@@ -23,7 +23,8 @@
     flows/0,
     flow/1,
     flow_file/2,
-    decide/2
+    decide/2,
+    build/1
 ]).
 -export([main/1, await/0, reloaded/1]).
 
@@ -74,6 +75,23 @@ decide(Id, Decision) ->
     case shikisha_flows:pid(Id) of
         {ok, Pid} -> shikisha_flow:decide(Pid, Decision);
         error -> {error, no_flow}
+    end.
+
+%% Approves a plan flow at its gate and starts the build of its plan.
+-spec build(shikisha_flow:id()) -> {ok, shikisha_flow:id()} | {error, term()}.
+build(Id) ->
+    case flow(Id) of
+        #{kind := plan, state := at_gate} ->
+            case decide(Id, approve) of
+                ok -> start_flow(#{kind => build, plan => Id});
+                {error, Reason} -> {error, Reason}
+            end;
+        #{kind := plan} ->
+            {error, not_at_gate};
+        #{} ->
+            {error, not_a_plan};
+        {error, Reason} ->
+            {error, Reason}
     end.
 
 -spec stop_session(id()) -> ok | {error, not_found}.

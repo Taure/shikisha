@@ -132,6 +132,7 @@
     | {close, id()}
     | {flow, #{cwd => binary(), task => binary(), from => id()}}
     | {decide, pos_integer(), shikisha_flow:decision()}
+    | {build, pos_integer()}
     | quit.
 %% `log` holds the lines from `first` on, the oldest first.
 -type view() :: #{
@@ -451,7 +452,13 @@ entries(#{sessions := Sessions} = View) ->
         operators(Info, Id, Roles)
     ],
     Gates = [
-        #{key => {gate, Id}, text => gate(Info), where => Cwd, files => names(Info)}
+        #{
+            key => {gate, Id},
+            text => gate(Info),
+            where => Cwd,
+            files => names(Info),
+            plan => maps:get(kind, Info, plan) =:= plan
+        }
      || #{id := Id, state := at_gate, cwd := Cwd} = Info <- Flows
     ],
     Slots = [
@@ -1308,12 +1315,25 @@ inbox_gate(enter, Id, #{inbox := Entries} = Ui) ->
     {Ui#{mode := {flow, Id, Name, 0}, files := Files, page := none}, []};
 inbox_gate({char, $a}, Id, Ui) ->
     {Ui, [{decide, Id, approve}]};
+inbox_gate({char, $b}, Id, Ui) ->
+    built(Id, Ui);
 inbox_gate({char, $x}, Id, Ui) ->
     {Ui#{mode := {input, {flow_reject, Id}, ~""}}, []};
 inbox_gate({char, $s}, Id, Ui) ->
     {Ui#{mode := {input, {flow_back, Id}, ~""}}, []};
 inbox_gate(_Key, _Id, Ui) ->
     {Ui, []}.
+
+%% A plan at its gate can be approved and built in one key. A build has no
+%% such key: approving it ships.
+built(Id, Ui) ->
+    case plan(Id, Ui) of
+        true -> {Ui, [{build, Id}]};
+        false -> {Ui, []}
+    end.
+
+plan(Id, #{inbox := Entries}) ->
+    lists:member(true, [Plan || #{key := {gate, Gate}, plan := Plan} <- Entries, Gate =:= Id]).
 
 %% A flow waiting for a session can be read and rejected, nothing more.
 inbox_slot(Key, Id, Ui) when Key =:= enter; Key =:= {char, $x} ->
@@ -1345,6 +1365,8 @@ flow_view({char, $[}, Id, Name, _Scroll, #{files := Files} = Ui) ->
     {Ui#{mode := {flow, Id, beside(-1, Name, Files), 0}, page := none}, []};
 flow_view({char, $a}, Id, _Name, _Scroll, Ui) ->
     {Ui, [{decide, Id, approve}]};
+flow_view({char, $b}, Id, _Name, _Scroll, Ui) ->
+    built(Id, Ui);
 flow_view({char, $x}, Id, _Name, _Scroll, Ui) ->
     {Ui#{mode := {input, {flow_reject, Id}, ~""}}, []};
 flow_view({char, $s}, Id, _Name, _Scroll, Ui) ->
@@ -2037,22 +2059,34 @@ footer(#{mode := {input, Kind, Text}, agent := Agent}, _Chosen, Cols) ->
     [{[bold], <<Label/binary, Tail/binary, "▏"/utf8>>}];
 footer(#{mode := {flow, _, _, _}, note := Note}, _Chosen, _Cols) when Note =/= ~"" ->
     [{[yellow], <<" ", Note/binary>>}];
-footer(#{mode := {flow, _, _, _}}, _Chosen, _Cols) ->
-    [
-        {
-            [bold, accent],
-            ~" a approve · x reject · s send back · tab next file, [ the one before · esc back"
-        }
-    ];
+footer(#{mode := {flow, Id, _, _}} = Ui, _Chosen, _Cols) ->
+    case plan(Id, Ui) of
+        true ->
+            [
+                {
+                    [bold, accent],
+                    ~" a approve · b and build · x reject · s send back · tab next file · esc back"
+                }
+            ];
+        false ->
+            flow_footer()
+    end;
 footer(#{mode := inbox, note := Note}, _Chosen, _Cols) when Note =/= ~"" ->
     [{[yellow], <<" ", Note/binary>>}];
+footer(#{mode := inbox, pick := {gate, Id}} = Ui, _Chosen, _Cols) when is_integer(Id) ->
+    case plan(Id, Ui) of
+        true ->
+            [
+                {
+                    [bold, accent],
+                    ~" enter reads it · a approve · b and build · x reject · s send back · esc back"
+                }
+            ];
+        false ->
+            gate_footer()
+    end;
 footer(#{mode := inbox, pick := {gate, _}}, _Chosen, _Cols) ->
-    [
-        {
-            [bold, accent],
-            ~" enter reads it · a approve · x reject · s send back · up down pick · esc back"
-        }
-    ];
+    gate_footer();
 footer(#{mode := inbox, pick := {slot, _}}, _Chosen, _Cols) ->
     [{[bold, yellow], ~" enter reads it · x reject · up down pick · esc back"}];
 footer(#{mode := inbox, pick := {_, _}}, _Chosen, _Cols) ->
@@ -2085,6 +2119,22 @@ footer(_Ui, [#{held := true, pending := []}], _Cols) ->
     [{[bold, yellow], ~" this session spent its budget · C renews it and lets it go on"}];
 footer(_Ui, _Chosen, _Cols) ->
     [{[dim], <<" ", ?HINTS/binary>>}].
+
+gate_footer() ->
+    [
+        {
+            [bold, accent],
+            ~" enter reads it · a approve · x reject · s send back · up down pick · esc back"
+        }
+    ].
+
+flow_footer() ->
+    [
+        {
+            [bold, accent],
+            ~" a approve · x reject · s send back · tab next file, [ the one before · esc back"
+        }
+    ].
 
 %% The agent is picked with the directory. Its mode is picked with the
 %% prompt, where it has modes to pick from.
@@ -2254,6 +2304,8 @@ reason(not_text) ->
     ~"that file is not UTF-8 text";
 reason(not_regular) ->
     ~"that is not a regular file";
+reason(not_a_plan) ->
+    ~"only a plan flow is built from its gate";
 reason(not_approved) ->
     ~"that plan flow has not been approved";
 reason(no_git) ->
