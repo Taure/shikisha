@@ -101,6 +101,19 @@ is one request from the closed set of `shikisha_conn`.
 | `flow_file` | a file of a flow by name, as the console's flow view serves it |
 | `open` | a session in a directory at or under the conductor's (read lexically), with a first prompt, an agent and a model; it is owned by the conductor's flow |
 | `send`, `title`, `close` | only on a session the conductor's flow owns |
+| `notes` | the notes conductors kept, numbered |
+| `remember`, `forget` | keep a note of one line (at most 300 bytes, 50 notes), or drop one by number |
+
+### The conductor's memory
+
+Beside the config file are two files a conductor is given in its first
+prompt. `conductor.md` is the operator's standing rules, at most 8 KB,
+written by hand and never by shikisha. `notes.md` holds the notes
+conductors kept, one line each, written only by the daemon (`remember` and
+`forget`, one change at a time) and open to the operator to edit. The
+prompt gives the rules first and says the notes are the conductors' own and
+give way to them. A note is a request an agent makes, so `remember` and
+`forget` stay among the tools an operator answers; `notes` only reads.
 
 No tool answers a permission request, decides at a gate, renews a budget or
 stops the daemon: those stay the operator's. A session the conductor opens

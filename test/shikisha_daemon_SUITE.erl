@@ -147,6 +147,7 @@ end_per_testcase(_Case, Config) ->
     ok = application:unset_env(shikisha, escript),
     ok = application:unset_env(shikisha, conductor),
     ok = application:unset_env(shikisha, mcp),
+    true = os:unsetenv("SHIKISHA_CONFIG"),
     file:del_dir_r(config(dir, Config)).
 
 attach(Config) ->
@@ -1729,6 +1730,13 @@ again(Check, Tries) ->
 %% conductor opened, under its own directory. Both marks are saved.
 conductor_tools(Config) ->
     Repo = repo(Config),
+    Settings = filename:join(config(dir, Config), "settings"),
+    ok = filelib:ensure_path(Settings),
+    true = os:putenv(
+        "SHIKISHA_CONFIG", lists:flatten(io_lib:format("~ts/config.json", [Settings]))
+    ),
+    ok = file:write_file(filename:join(Settings, "conductor.md"), ~"RULE: say little"),
+    ok = shikisha_notes:remember(~"NOTE: flows first"),
     ok = application:set_env(shikisha, escript, "/opt/shikisha"),
     ok = application:set_env(shikisha, conductor, #{agent => vibe, model => <<>>}),
     {ok, Client} = shikisha_client:attach(path(Config)),
@@ -1736,6 +1744,8 @@ conductor_tools(Config) ->
     #{sessions := #{author := Conductor}} = flow(Flow, talking),
     Told = <<"mcp: shikisha /opt/shikisha mcp ", (integer_to_binary(Flow))/binary>>,
     until(fun() -> logged(Client, Conductor, Told) end),
+    ?assert(logged(Client, Conductor, ~"RULE: say little")),
+    ?assert(logged(Client, Conductor, ~"- NOTE: flows first")),
     #{conductor := Flow, owner := none} = shikisha:info(Conductor),
     ok = application:set_env(shikisha, mcp, #{flow => Flow, socket => path(Config)}),
     {ok, <<"opened session ", Number/binary>>} = shikisha_mcp_open:call(#{
@@ -1779,5 +1789,11 @@ conductor_tools(Config) ->
         ]) =:=
             [{Conductor, none, Flow}, {Helper, Flow, none}]
     end),
+    {ok, ~"kept"} = shikisha_mcp_remember:call(#{~"note" => ~"second"}),
+    {ok, ~"1. NOTE: flows first\n2. second\n"} = shikisha_mcp_notes:call(#{}),
+    {error, _} = shikisha_mcp_remember:call(#{~"note" => binary:copy(~"x", 301)}),
+    {ok, ~"forgotten"} = shikisha_mcp_forget:call(#{~"number" => 1}),
+    {error, _} = shikisha_mcp_forget:call(#{~"number" => 9}),
+    {ok, ~"1. second\n"} = shikisha_mcp_notes:call(#{}),
     {ok, ~"closed"} = shikisha_mcp_close:call(#{~"session" => Helper}),
     until(fun() -> [Id || #{id := Id} <- call(Client, sessions)] =:= [Conductor] end).

@@ -93,6 +93,9 @@ console is a client that attaches over a unix socket and can detach.
   conductor's agent starts, and `servers/1`, the entry the session gives
   its driver. One module per tool, `shikisha_mcp_*`, each a request over the
   socket.
+- `shikisha_notes`: the conductor's memory beside the config file: the
+  operator's `conductor.md` (read only) and `notes.md`, which the daemon
+  alone writes, one change at a time.
 - `shikisha_cli`: pure. The commands for scripts: turns the arguments into a
   command, the command into one request, and the reply into what is printed.
 - `shikisha`: public API and the escript entry point: `shikisha` attaches and
@@ -248,6 +251,11 @@ console is a client that attaches over a unix socket and can detach.
   `open` only at or under its directory (`shikisha_flow_git:place/2`).
   Nothing but MCP reaches stdout in `shikisha mcp`. Keep `conductor_tools`
   passing.
+- `conductor.md` is the operator's and nothing in shikisha writes it. A
+  note is one line of valid text of at most 300 bytes, at most 50 of them,
+  read back trusting nothing (`shikisha_flow_file:read/1`); a conductor's
+  prompt marks notes as its own and below the rules. Keep the
+  `shikisha_notes_tests` passing.
 - A request of an agent that is not a permission request is answered with
   an error: the driver declares no client capabilities, so it reads no file
   and runs no terminal for an agent. Keep `other_requests_test` passing.
