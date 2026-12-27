@@ -380,8 +380,9 @@ prompt({author, Task, Plan}) ->
         ~"how it will be tested, and a Tasks section: numbered steps, each small enough ",
         ~"to review on its own. Keep it lean. End the plan with the size of the work on a line ",
         ~"of its own: SIZE: small (a few files, clear tests, little risk), SIZE: medium, or ",
-        ~"SIZE: large (many modules, a new design, or real risk). Change no file other than ",
-        ~"the plan.\n\n",
+        ~"SIZE: large (many modules, a new design, or real risk). The plan is for this ",
+        ~"repository: what another repository needs goes under Follow-ups, as work of its ",
+        ~"own. Change no file other than the plan.\n\n",
         written(Plan)
     ]);
 prompt({reviewer, Task, Plan, Review}) ->
@@ -421,8 +422,11 @@ prompt({build, Branch, Task, Report}) ->
         Task,
         ~"\n\nRead the repository's AGENTS.md or CLAUDE.md first. Implement the task with its ",
         ~"tests, commit with conventional commit messages, and run the repository's checks. ",
-        ~"Do not push and do not open a pull request. Then write a report: what you changed, ",
-        ~"the commits, the checks you ran and how each ended, and what is left open.\n\n",
+        ~"Do not push and do not open a pull request. Write only inside this worktree: make ",
+        ~"no other worktree, branch or clone, and change no other repository. Where the task ",
+        ~"needs a change in another repository, leave it and say in the report what that ",
+        ~"repository needs. Then write a report: what you changed, the commits, the checks ",
+        ~"you ran and how each ended, and what is left open.\n\n",
         written(Report)
     ]);
 prompt({build_reviewer, Task, Report, Diff, Review}) ->
@@ -477,7 +481,9 @@ prompt({conduct, Task, Proposal, Standing}) ->
         ~"tests, little risk), SIZE: medium or SIZE: large (many modules, a new design or real ",
         ~"risk), a line TITLE: and one line, a line REPO: where it is needed (below), then a ",
         ~"blank line and the spec under Goal, Decisions, Constraints, Out of scope and Done ",
-        ~"when. Then say in a sentence that it is written.\n\n",
+        ~"when. A proposal is for one repository: work that spans several is one proposal ",
+        ~"for each, in the order they depend on each other, the next written once the ",
+        ~"operator has started the one before. Then say in a sentence that it is written.\n\n",
         ~"shikisha shows the proposal to the operator at a gate, and the operator's approval ",
         ~"starts the flow in the repository. You never start a flow, and never ask the ",
         ~"operator to start one by hand or with a command: a proposal is how a flow starts. ",

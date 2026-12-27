@@ -281,3 +281,14 @@ child_test() ->
     ?assertEqual(
         nomatch, binary:match(shikisha_flow:prompt({child, Failed, false}), ~"goes back")
     ).
+
+%% A flow works in one repository: the author of a build writes only in its
+%% worktree, a plan names other repositories as follow-ups, and a conductor
+%% proposes one flow per repository.
+one_repository_test() ->
+    Build = shikisha_flow:prompt({build, ~"flow/x", ~"task", ~"/w/r.md"}),
+    ?assertNotEqual(nomatch, binary:match(Build, ~"make no other worktree, branch or clone")),
+    Plan = shikisha_flow:prompt({author, ~"task", ~"/w/p.md"}),
+    ?assertNotEqual(nomatch, binary:match(Plan, ~"Follow-ups")),
+    Conduct = shikisha_flow:prompt({conduct, ~"task", ~"/w/proposal.md", none}),
+    ?assertNotEqual(nomatch, binary:match(Conduct, ~"A proposal is for one repository")).
