@@ -338,6 +338,7 @@ admit(Opts, Pids) ->
         ok ?= model(Agent, Opts),
         {ok, Cwd} ?= directory(Opts),
         {ok, Command} ?= command(Agent),
+        ok ?= prepared(Agent),
         ok ?= shikisha_admission:check(load(Pids)),
         shikisha_session_sup:start(Opts#{agent => Agent, cwd => Cwd, command => Command})
     end.
@@ -411,7 +412,13 @@ command(Agent) ->
 
 setting(claude) -> claude_cmd;
 setting(opencode) -> opencode_cmd;
-setting(vibe) -> vibe_cmd.
+setting(vibe) -> vibe_cmd;
+setting(pi) -> pi_cmd.
+
+%% pi runs every call it is given unless shikisha's gate is loaded, so the
+%% gate is written before pi starts and pi is not started without it.
+prepared(pi) -> shikisha_pi:install();
+prepared(_Agent) -> ok.
 
 found(Name, Fixed) ->
     case os:find_executable(Name) of

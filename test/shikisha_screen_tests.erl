@@ -484,8 +484,9 @@ start_agent_test() ->
     Picked = type([tab], Asking),
     ?assertMatch(#{agent := opencode, mode := {input, directory, ~""}}, Picked),
     ?assertMatch(#{agent := vibe}, type([tab], Picked)),
-    ?assertMatch(#{agent := conductor}, type([tab, tab], Picked)),
-    ?assertMatch(#{agent := claude}, type([tab, tab, tab], Picked)),
+    ?assertMatch(#{agent := pi}, type([tab, tab], Picked)),
+    ?assertMatch(#{agent := conductor}, type([tab, tab, tab], Picked)),
+    ?assertMatch(#{agent := claude}, type([tab, tab, tab, tab], Picked)),
     Prompted = type([enter, {char, $g}, {char, $o}], Picked),
     ?assertEqual(Prompted, type([tab], Prompted)),
     {Started, Actions} = shikisha_screen:key(enter, Prompted, []),
@@ -1082,7 +1083,7 @@ gate_size_test() ->
 %% what was typed as its first words, and tab at its prompt picks nothing.
 conductor_start_test() ->
     {Asking, []} = shikisha_screen:key({char, $n}, ui(), []),
-    Picked = type([tab, tab, tab], Asking),
+    Picked = type([tab, tab, tab, tab], Asking),
     ?assertMatch(#{agent := conductor}, Picked),
     Prompted = type([enter, {char, $g}, {char, $o}], Picked),
     ?assertEqual(Prompted, type([tab], Prompted)),

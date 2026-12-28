@@ -171,14 +171,15 @@ OTP `json` when the daemon starts and again on `shikisha reload`:
   the file does not set is `flow_roles` in the app env, else opencode writes
   and vibe reviews, each on its own model.
 - A model a pair names may be given to its agent, as well as those listed
-  under `models` and in `SHIKISHA_OPENCODE_MODELS`/`SHIKISHA_VIBE_MODELS`.
+  under `models` and in `SHIKISHA_OPENCODE_MODELS`/`SHIKISHA_VIBE_MODELS`/
+  `SHIKISHA_PI_MODELS`.
   Any other is refused with `invalid_model`.
 - A model's family is read from its name (`deepseek`, `glm`, `kimi`,
   `mistral`, `devstral`, `claude`, ...), whoever serves it: GLM and DeepSeek
   are served by both providers, and Berget serves a Mistral model.
   `families` maps a part of a name to a family for a model the list does not
   know. A role on its agent's own model is of the agent's family
-  (`flow_families`; opencode `kimi`, vibe `mistral`, claude `claude`). A
+  (`flow_families`; opencode `kimi`, vibe `mistral`, pi `pi`, claude `claude`). A
   pair of one family is refused, in the file (the pair is left out and the
   log says so) and for a flow.
 - `--author ROLE`, `--reviewer ROLE` and `--size SIZE` on the command line

@@ -3,10 +3,11 @@
 -include_lib("eunit/include/eunit.hrl").
 
 agents_test() ->
-    ?assertEqual([claude, opencode, vibe], shikisha_driver:agents()),
+    ?assertEqual([claude, opencode, vibe, pi], shikisha_driver:agents()),
     ?assertEqual(shikisha_claude, shikisha_driver:module(claude)),
     ?assertEqual(shikisha_acp, shikisha_driver:module(opencode)),
     ?assertEqual(shikisha_acp, shikisha_driver:module(vibe)),
+    ?assertEqual(shikisha_pi, shikisha_driver:module(pi)),
     ?assertEqual(
         lists:usort([shikisha_driver:module(Agent) || Agent <- shikisha_driver:agents()]),
         lists:sort(shikisha_driver:modules())
@@ -28,10 +29,12 @@ agent_test_() ->
         ?_assertEqual(
             [~"accept-edits", ~"ask", ~"smart-approve"], shikisha_driver:modes(~"vibe")
         ),
+        ?_assertEqual([~"ask"], shikisha_driver:modes(pi)),
         ?_assertEqual([], shikisha_driver:modes(~"nobody")),
         ?_assertEqual(["opencode", "acp"], shikisha_driver:command(opencode)),
         ?_assertEqual(["vibe-acp"], shikisha_driver:command(vibe)),
-        ?_assertEqual(["claude"], shikisha_driver:command(claude))
+        ?_assertEqual(["claude"], shikisha_driver:command(claude)),
+        ?_assertEqual(["pi"], shikisha_driver:command(pi))
     ].
 
 %% Claude takes the name of any model. Another agent takes only the models
@@ -40,6 +43,7 @@ agent_test_() ->
 models_test() ->
     ?assertEqual(any, shikisha_driver:models(claude)),
     ?assertEqual([], shikisha_driver:models(opencode)),
+    ?assertEqual([], shikisha_driver:models(pi)),
     ?assertEqual(~"haiku", shikisha_driver:model(claude, ~"haiku")),
     ?assertEqual(~"", shikisha_driver:model(opencode, ~"berget/flash")),
     application:set_env(shikisha, models, #{opencode => [~"berget/flash", 7], vibe => none}),
@@ -130,6 +134,17 @@ asking(shikisha_acp) ->
                 #{optionId => ~"once", kind => allow_once}
             ]
         }
+    }),
+    {iolist_to_binary(Line), Busy};
+asking(shikisha_pi) ->
+    {_, Opened} = shikisha_pi:open(start()),
+    {_, Busy} = shikisha_pi:user(~"go", shikisha_pi_tests:ready(Opened)),
+    Line = json:encode(#{
+        type => extension_ui_request,
+        id => ~"r",
+        method => confirm,
+        title => ~"shikisha-gate",
+        message => iolist_to_binary(json:encode(#{tool => bash, input => #{command => ~"ls"}}))
     }),
     {iolist_to_binary(Line), Busy}.
 

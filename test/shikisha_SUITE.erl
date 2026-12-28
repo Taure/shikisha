@@ -61,6 +61,16 @@
     acp_long_line/1,
     acp_deaf/1,
     acp_stop_kills/1,
+    pi_echo/1,
+    pi_allow/1,
+    pi_deny/1,
+    pi_interrupt/1,
+    pi_resume/1,
+    pi_forgets/1,
+    pi_ungated/1,
+    pi_model/1,
+    pi_model_refused/1,
+    pi_stop_kills/1,
     invalid_agent/1,
     flow_accept/1,
     flow_revise/1,
@@ -145,6 +155,16 @@ all() ->
         acp_long_line,
         acp_deaf,
         acp_stop_kills,
+        pi_echo,
+        pi_allow,
+        pi_deny,
+        pi_interrupt,
+        pi_resume,
+        pi_forgets,
+        pi_ungated,
+        pi_model,
+        pi_model_refused,
+        pi_stop_kills,
         invalid_agent,
         flow_accept,
         flow_revise,
@@ -179,6 +199,11 @@ init_per_suite(Config) ->
     Acp = filename:join(config(data_dir, Config), "fake_acp"),
     ok = application:set_env(shikisha, opencode_cmd, ["escript", Acp, "--resume"]),
     ok = application:set_env(shikisha, vibe_cmd, ["escript", Acp, "--load"]),
+    Pi = filename:join(config(data_dir, Config), "fake_pi"),
+    ok = application:set_env(shikisha, pi_cmd, ["escript", Pi]),
+    ok = application:set_env(
+        shikisha, pi_gate, filename:join(config(priv_dir, Config), "pi-gate.ts")
+    ),
     ok = application:set_env(shikisha, min_free_mb, 0),
     Gh = filename:join(config(data_dir, Config), "fake_gh"),
     ok = application:set_env(shikisha, gh_cmd, ["escript", Gh]),
@@ -1000,6 +1025,123 @@ acp_deaf(Config) ->
 
 acp_stop_kills(_Config) ->
     {ok, Id} = shikisha:start_session(#{agent => vibe, prompt => ~"slow"}),
+    #{os_pid := OsPid} = state(Id, working),
+    ?assert(alive(OsPid)),
+    ok = shikisha:stop_session(Id),
+    until(fun() -> not alive(OsPid) end).
+
+%% pi is a session like any other once its gate is loaded: what it is in and
+%% the model it is on are asked first, and nobody sees that.
+pi_echo(Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => pi, prompt => ~"hi"}),
+    #{
+        agent := pi,
+        session_id := <<"pi-", _/binary>>,
+        model := ~"fake/default",
+        mode := ~"ask",
+        turns := 1,
+        cost := 0.01,
+        tokens := 40
+    } = state(Id, idle),
+    ?assertEqual([~"> hi", ~"echo: hi", ~"✓ done"], log(Id)),
+    {ok, Text} = file:read_file(filename:join(config(priv_dir, Config), "pi-gate.ts")),
+    ?assertNotEqual(nomatch, binary:match(Text, ~"ctx.ui.confirm")),
+    ?assertEqual({error, invalid_mode}, start(#{agent => pi, mode => ~"yolo"})).
+
+%% The gate's question is a request the operator answers by its name.
+pi_allow(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => pi, prompt => ~"perm"}),
+    #{pending := [#{id := Request, tool := ~"bash", summary := ~"touch x"}]} =
+        state(Id, awaiting_permission),
+    ?assertEqual({error, another_request}, shikisha:allow(Id, ~"gate-1")),
+    ok = shikisha:allow(Id, Request),
+    _ = state(Id, idle),
+    ?assert(lists:member(~"allowed", log(Id))).
+
+pi_deny(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => pi, prompt => ~"perm"}),
+    ok = shikisha:deny(Id, asked(Id), ~"not today"),
+    _ = state(Id, idle),
+    ?assert(lists:member(~"denied", log(Id))),
+    ?assertNot(lists:member(~"allowed", log(Id))).
+
+%% An interrupt cancels the question, then the run.
+pi_interrupt(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => pi, prompt => ~"perm"}),
+    Request = asked(Id),
+    ok = shikisha:interrupt(Id),
+    #{pending := []} = state(Id, idle),
+    ?assertEqual(~"✗ cancelled", lists:last(log(Id))),
+    ?assertEqual({error, nothing_pending}, shikisha:allow(Id, Request)),
+    ok = shikisha:send(Id, ~"slow"),
+    _ = state(Id, working),
+    ok = shikisha:interrupt(Id),
+    _ = state(Id, idle),
+    ?assertEqual(~"✗ cancelled", lists:last(log(Id))).
+
+%% pi started again takes the conversation up by its id.
+pi_resume(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => pi, prompt => ~"hi"}),
+    #{os_pid := First, session_id := Session} = state(Id, idle),
+    ok = shikisha:send(Id, ~"crash"),
+    until(fun() -> maps:get(restarts, info(Id)) =:= 1 end),
+    ok = shikisha:send(Id, ~"back"),
+    until(fun() -> lists:member(~"echo: back", log(Id)) end),
+    #{os_pid := Second, session_id := Session} = state(Id, idle),
+    ?assertNotEqual(First, Second),
+    ?assertNot(said(Id, ~"a new one")).
+
+%% One it no longer has, it starts again under the same id. That is told.
+pi_forgets(Config) ->
+    Pi = filename:join(config(data_dir, Config), "fake_pi"),
+    with(pi_cmd, ["escript", Pi, "--forgets"], fun() ->
+        {ok, Id} = shikisha:start_session(#{agent => pi, prompt => ~"hi"}),
+        _ = state(Id, idle),
+        ok = shikisha:send(Id, ~"crash"),
+        until(fun() -> maps:get(restarts, info(Id)) =:= 1 end),
+        ok = shikisha:send(Id, ~"back"),
+        until(fun() -> lists:member(~"echo: back", log(Id)) end),
+        ?assert(said(Id, ~"pi did not have the conversation"))
+    end).
+
+%% A pi that did not load the gate would run every call: it is given no
+%% prompt, and says why each time it is asked.
+pi_ungated(Config) ->
+    Pi = filename:join(config(data_dir, Config), "fake_pi"),
+    with(pi_cmd, ["escript", Pi, "--ungated"], fun() ->
+        {ok, Id} = shikisha:start_session(#{agent => pi, prompt => ~"hi"}),
+        #{turns := 0} = state(Id, idle),
+        Refused = ~"✗ the permission gate did not load, pi was given no prompt",
+        ?assertEqual([~"> hi", Refused], log(Id)),
+        ok = shikisha:send(Id, ~"again"),
+        until(fun() -> length(log(Id)) =:= 4 end),
+        ?assertEqual(Refused, lists:last(log(Id))),
+        ?assertNot(said(Id, ~"echo"))
+    end).
+
+pi_model(_Config) ->
+    ?assertEqual({error, invalid_model}, start(#{agent => pi, model => ~"fake/small"})),
+    ok = application:set_env(shikisha, models, #{pi => [~"fake/small"]}),
+    {ok, Id} = shikisha:start_session(#{agent => pi, model => ~"fake/small", prompt => ~"model?"}),
+    #{model := ~"fake/small"} = state(Id, idle),
+    ?assert(said(Id, ~"fake/small")),
+    ok = shikisha:send(Id, ~"crash"),
+    until(fun() -> maps:get(restarts, info(Id)) =:= 1 end),
+    ok = shikisha:send(Id, ~"model?"),
+    until(fun() -> length([Line || Line <- log(Id), Line =:= ~"fake/small"]) =:= 2 end),
+    ?assertNot(said(Id, ~"fake/default")).
+
+pi_model_refused(_Config) ->
+    ok = application:set_env(shikisha, models, #{pi => [~"fake/nope"]}),
+    {ok, Id} = shikisha:start_session(#{agent => pi, model => ~"fake/nope", prompt => ~"hi"}),
+    #{turns := 0, model := ~"fake/default"} = state(Id, idle),
+    ?assertEqual(
+        ~"✗ pi did not change its model: Model not found: fake/nope", lists:last(log(Id))
+    ),
+    ?assertNot(said(Id, ~"echo: hi")).
+
+pi_stop_kills(_Config) ->
+    {ok, Id} = shikisha:start_session(#{agent => pi, prompt => ~"slow"}),
     #{os_pid := OsPid} = state(Id, working),
     ?assert(alive(OsPid)),
     ok = shikisha:stop_session(Id),

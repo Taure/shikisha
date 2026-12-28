@@ -18,6 +18,10 @@ console is a client that attaches over a unix socket and can detach.
   Protocol, JSON-RPC over stdio: `opencode acp` and `vibe-acp`. Keeps the
   handshake, the prompts that wait for the agent, the text it streams and
   the requests it has open.
+- `shikisha_pi`: the driver for `pi --mode rpc`: JSON commands and
+  records, one a line. Starts pi with the gate (`source/0`, written
+  beside the socket by `install/0`), turns the gate's `confirm` into a
+  permission request, and sends no prompt until pi lists the gate.
 - `shikisha_session`: the state machine. Owns the port, the log and the
   pending permission requests, and reaches the CLI only through its driver.
   Restarts the CLI with the driver's resume arguments when it dies. Starts
@@ -113,8 +117,8 @@ console is a client that attaches over a unix socket and can detach.
   may call it. The console ships as one escript.
 - Never commit captured output of the real CLI. It carries session ids, local
   paths and account rate-limit data. Tests use
-  `test/shikisha_SUITE_data/fake_claude`, and `fake_acp` beside it for an
-  agent of `shikisha_acp`.
+  `test/shikisha_SUITE_data/fake_claude`, `fake_acp` beside it for an
+  agent of `shikisha_acp`, and `fake_pi` for pi.
 - Text from a session reaches the terminal only through
   `shikisha_screen:frame/3`, through `shikisha_screen:transcript/3` for the
   log written into the scrollback by `o`, or through `shikisha_screen:safe/1`
@@ -276,6 +280,14 @@ console is a client that attaches over a unix socket and can detach.
   in `pr.md`. An author that committed nothing gets a `no_changes` gate and
   no pull request. Keep `branch_test_`, `opened_test_` and `flow_ship`
   passing.
+- pi runs every call it is given. A session of pi is started only with the
+  gate written by `shikisha_pi:install/0` (the fleet does it before pi
+  starts, and refuses the session without a place for it), and given no
+  prompt until `get_commands` lists `shikisha-gate` from that very file.
+  Only the gate's `confirm`, while a prompt is at work, becomes a request;
+  every other dialog is cancelled. A pi session id becomes `--session-id`
+  and is checked with `shikisha_store:argument/1`. Keep `ungated_test_`,
+  `refusals_test`, `opaque_test` and `pi_ungated` passing.
 - A request of an agent that is not a permission request is answered with
   an error: the driver declares no client capabilities, so it reads no file
   and runs no terminal for an agent. Keep `other_requests_test` passing.

@@ -1,0 +1,175 @@
+#!/usr/bin/env escript
+%%! -noshell
+
+%% pi in RPC mode: JSON commands on stdin, records on stdout, one a line.
+%% Like pi it refuses to start when the extension given with `-e` is not
+%% there, and lists the gate's command only when that file is the gate.
+%% With `--forgets` it has no conversation it is asked to take up again,
+%% and with `--ungated` it does not list the gate.
+
+main(Args) ->
+    ok = io:setopts([binary, {encoding, unicode}]),
+    put(args, Args),
+    put(model, ~"fake/default"),
+    Gate = after_flag("-e"),
+    case file:read_file(Gate) of
+        {ok, Text} ->
+            put(gate, Gate),
+            put(
+                gated, binary:match(Text, ~"shikisha-gate") =/= nomatch andalso not can("--ungated")
+            );
+        {error, _} ->
+            io:format(standard_error, "Error: Failed to load extension~n", []),
+            halt(1)
+    end,
+    Main = self(),
+    spawn_link(fun() -> read(Main) end),
+    loop().
+
+read(Main) ->
+    case io:get_line("") of
+        Line when is_binary(Line) ->
+            Main ! {line, Line},
+            read(Main);
+        _ ->
+            Main ! eof
+    end.
+
+loop() ->
+    receive
+        {line, Line} ->
+            handle(json:decode(Line)),
+            loop();
+        eof ->
+            halt(0)
+    end.
+
+after_flag(Flag) ->
+    case lists:dropwhile(fun(Arg) -> Arg =/= Flag end, get(args)) of
+        [Flag, Value | _] -> list_to_binary(Value);
+        _ -> undefined
+    end.
+
+can(Flag) ->
+    lists:member(Flag, get(args)).
+
+handle(#{~"type" := ~"get_commands", ~"id" := Id}) ->
+    Gate = [
+        #{
+            name => ~"shikisha-gate",
+            source => extension,
+            sourceInfo => #{path => get(gate), source => cli}
+        }
+     || get(gated)
+    ],
+    respond(Id, get_commands, #{commands => Gate ++ [#{name => ~"other", source => prompt}]});
+handle(#{~"type" := ~"get_state", ~"id" := Id}) ->
+    {Session, Count} =
+        case after_flag("--session-id") of
+            undefined ->
+                {<<"pi-", (integer_to_binary(erlang:unique_integer([positive])))/binary>>, 0};
+            Given ->
+                {Given, count()}
+        end,
+    [Provider, Model] = binary:split(get(model), ~"/"),
+    respond(Id, get_state, #{
+        sessionId => Session, messageCount => Count, model => #{provider => Provider, id => Model}
+    });
+handle(#{~"type" := ~"set_model", ~"id" := Id, ~"provider" := ~"fake", ~"modelId" := Model}) when
+    Model =/= ~"nope"
+->
+    put(model, <<"fake/", Model/binary>>),
+    respond(Id, set_model, #{id => Model});
+handle(#{~"type" := ~"set_model", ~"id" := Id, ~"provider" := Provider, ~"modelId" := Model}) ->
+    refuse(Id, set_model, <<"Model not found: ", Provider/binary, "/", Model/binary>>);
+handle(#{~"type" := ~"prompt", ~"id" := Id, ~"message" := Message}) ->
+    respond(Id, prompt, #{disposition => started}),
+    emit(#{type => agent_start}),
+    prompt(Message);
+handle(#{~"type" := ~"abort", ~"id" := Id}) ->
+    case get(running) of
+        true -> settle(true);
+        _ -> ok
+    end,
+    respond(Id, abort, #{});
+handle(#{~"type" := ~"extension_ui_response", ~"id" := ~"gate-1"} = Answer) ->
+    case Answer of
+        #{~"confirmed" := true} ->
+            ended(~"ok", false),
+            say(~"allowed"),
+            settle(false);
+        #{~"confirmed" := false} ->
+            ended(~"The operator did not allow this call.", true),
+            say(~"denied"),
+            settle(false);
+        #{~"cancelled" := true} ->
+            ended(~"cancelled", true)
+    end;
+handle(_) ->
+    ok.
+
+count() ->
+    case can("--forgets") of
+        true -> 0;
+        false -> 3
+    end.
+
+prompt(~"crash") ->
+    halt(7);
+prompt(~"slow") ->
+    put(running, true);
+prompt(~"perm") ->
+    put(running, true),
+    emit(#{
+        type => tool_execution_start,
+        toolCallId => ~"c1",
+        toolName => bash,
+        args => #{command => ~"touch x"}
+    }),
+    emit(#{
+        type => extension_ui_request,
+        id => ~"gate-1",
+        method => confirm,
+        title => ~"shikisha-gate",
+        message => iolist_to_binary(json:encode(#{tool => bash, input => #{command => ~"touch x"}}))
+    });
+prompt(~"model?") ->
+    say(get(model)),
+    settle(false);
+prompt(Message) ->
+    say(<<"echo: ", Message/binary>>),
+    settle(false).
+
+ended(Text, Error) ->
+    emit(#{
+        type => tool_execution_end,
+        toolCallId => ~"c1",
+        toolName => bash,
+        result => #{content => [#{type => text, text => Text}]},
+        isError => Error
+    }).
+
+say(Text) ->
+    emit(#{
+        type => message_end,
+        message => #{
+            role => assistant,
+            content => [#{type => text, text => Text}],
+            usage => #{totalTokens => 40, cost => #{total => 0.01}},
+            stopReason => stop
+        }
+    }).
+
+settle(Aborted) ->
+    put(running, false),
+    emit(#{type => agent_end, messages => []}),
+    emit(#{type => agent_settled, aborted => Aborted}).
+
+respond(Id, Command, Data) ->
+    emit(#{id => Id, type => response, command => Command, success => true, data => Data}).
+
+refuse(Id, Command, Error) ->
+    emit(#{id => Id, type => response, command => Command, success => false, error => Error}).
+
+emit(Json) ->
+    io:put_chars([json:encode(Json), $\n]).

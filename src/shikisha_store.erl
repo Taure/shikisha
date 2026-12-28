@@ -3,7 +3,17 @@
 -include_lib("kernel/include/file.hrl").
 
 -export([
-    beside/1, load/1, save/2, replace/2, encode/1, decode/1, opaque/1, short/1, count/1, amount/1
+    beside/1,
+    load/1,
+    save/2,
+    replace/2,
+    encode/1,
+    decode/1,
+    opaque/1,
+    argument/1,
+    short/1,
+    count/1,
+    amount/1
 ]).
 
 -type entry() :: #{
@@ -170,13 +180,22 @@ flows(Json) ->
         Flow =< ?COUNT_MAX
     }.
 
+%% The session id of claude and of pi becomes an argument and is matched as
+%% one.
 pattern(claude) -> ?SESSION_ID;
+pattern(pi) -> ?SESSION_ID;
 pattern(_Agent) -> ?OPAQUE_ID.
 
 %% Whether the session id another agent gave can be saved and read back.
 -spec opaque(term()) -> boolean().
 opaque(Id) ->
     named(Id, ?OPAQUE_ID).
+
+%% Whether a session id can be given to a CLI as an argument: it cannot read
+%% as a flag.
+-spec argument(term()) -> boolean().
+argument(Id) ->
+    named(Id, ?SESSION_ID).
 
 named(Name, Pattern) ->
     is_binary(Name) andalso re:run(Name, Pattern, [{capture, none}]) =:= match.

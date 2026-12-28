@@ -17,7 +17,7 @@
     module/1, modules/0, agents/0, agent/1, modes/1, models/1, model/2, listed/1, named/1, command/1
 ]).
 
--type agent() :: claude | opencode | vibe.
+-type agent() :: claude | opencode | vibe | pi.
 -type state() :: term().
 -type start() :: #{
     cwd := binary(),
@@ -72,12 +72,13 @@
 %% The set is closed: a name from outside is matched here, never applied.
 -spec agents() -> [agent()].
 agents() ->
-    [claude, opencode, vibe].
+    [claude, opencode, vibe, pi].
 
 -spec module(agent()) -> module().
 module(claude) -> shikisha_claude;
 module(opencode) -> shikisha_acp;
-module(vibe) -> shikisha_acp.
+module(vibe) -> shikisha_acp;
+module(pi) -> shikisha_pi.
 
 %% The agent a name stands for, as a peer or the sessions file gives it.
 -spec agent(term()) -> {ok, agent()} | error.
@@ -97,9 +98,9 @@ modes(Name) ->
     end.
 
 %% The models a session of that agent may be given. Claude takes the name
-%% as an argument and the store checks it; an agent of `shikisha_acp` can
-%% switch to models served outside the providers the operator chose, so it
-%% gets only those listed in `models` in the app env, none by default.
+%% as an argument and the store checks it; an agent of `shikisha_acp` and
+%% pi can switch to models served outside the providers the operator chose,
+%% so they get only those listed in `models` in the app env, none by default.
 -spec models(agent()) -> any | [binary()].
 models(claude) ->
     any;
@@ -152,9 +153,10 @@ named(Model) ->
 -spec command(agent()) -> [string()].
 command(claude) -> ["claude"];
 command(opencode) -> ["opencode", "acp"];
-command(vibe) -> ["vibe-acp"].
+command(vibe) -> ["vibe-acp"];
+command(pi) -> ["pi"].
 
 %% The module of every agent, each once.
 -spec modules() -> [module()].
 modules() ->
-    [shikisha_claude, shikisha_acp].
+    [shikisha_claude, shikisha_acp, shikisha_pi].
