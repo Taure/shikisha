@@ -34,7 +34,9 @@ round_trip_test() ->
         sessions := #{},
         pr := ~"https://github.com/o/r/pull/1"
     },
+    Pushing = (entry(5))#{state := pushing, reason := approved, step := none},
     Entries = [
+        Pushing,
         entry(2),
         (entry(1))#{step := none, from := 5, base := none, branch := none},
         Task,

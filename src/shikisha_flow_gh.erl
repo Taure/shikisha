@@ -1,6 +1,6 @@
 -module(shikisha_flow_gh).
 
--export([pr/1, checks/1, state/1, merge/1, classify/1, command/0]).
+-export([pr/1, checks/1, state/1, merge/1, open/4, opened/1, classify/1, command/0]).
 
 -define(GH_MS, 30000).
 -define(MERGE_MS, 60000).
@@ -136,6 +136,51 @@ merge(Url) ->
         {error, _Reason} -> {error, ~"gh could not be run"}
     end.
 
+%% Opens the pull request of a flow's branch, from the worktree so that gh
+%% reads its repository, and answers its URL. A pull request that is
+%% already open for the branch is that one.
+-spec open(binary(), binary(), binary(), binary()) -> {ok, binary()} | {error, binary()}.
+open(Dir, <<"flow/", _/binary>> = Branch, Title, Body) ->
+    Args = [
+        ~"pr",
+        ~"create",
+        <<"--head=", Branch/binary>>,
+        <<"--title=", Title/binary>>,
+        <<"--body-file=", Body/binary>>
+    ],
+    case gh(Args, ?MERGE_MS, Dir) of
+        {ok, _Status, Out} ->
+            case opened(Out) of
+                {ok, Url} -> {ok, Url};
+                error -> {error, Out}
+            end;
+        {error, _Reason} ->
+            {error, ~"gh could not be run"}
+    end;
+open(_Dir, _Branch, _Title, _Body) ->
+    {error, ~"not a branch of a flow"}.
+
+%% The last line of what gh printed that is a pull request's URL.
+-spec opened(binary()) -> {ok, binary()} | error.
+opened(Out) ->
+    newest(binary:split(Out, [~"\n", ~"\r\n"], [global]), error).
+
+-spec newest([binary()], {ok, binary()} | error) -> {ok, binary()} | error.
+newest([Line | Lines], Found) ->
+    case pr(trimmed(Line)) of
+        {ok, Url} -> newest(Lines, {ok, Url});
+        error -> newest(Lines, Found)
+    end;
+newest([], Found) ->
+    Found.
+
+-spec trimmed(binary()) -> binary().
+trimmed(Line) ->
+    case string:trim(Line) of
+        Trimmed when is_binary(Trimmed) -> Trimmed;
+        _ -> <<>>
+    end.
+
 decoded(Out) ->
     try json:decode(Out) of
         Json -> {ok, Json}
@@ -144,11 +189,13 @@ decoded(Out) ->
     end.
 
 gh(Args, Ms) ->
+    gh(Args, Ms, ~"/").
+
+gh(Args, Ms, Dir) ->
     case command() of
         {ok, [Gh | Fixed]} ->
-            case
-                shikisha_admission:exited(Gh, Fixed ++ [chars(Arg) || Arg <- Args], ?OUT_MAX, Ms)
-            of
+            Given = Fixed ++ [chars(Arg) || Arg <- Args],
+            case shikisha_admission:exited(Gh, Given, ?OUT_MAX, Ms, chars(Dir)) of
                 {ok, Status, Out} -> {ok, Status, Out};
                 undefined -> {error, gh_failed}
             end;

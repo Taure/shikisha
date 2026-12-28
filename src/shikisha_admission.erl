@@ -1,6 +1,14 @@
 -module(shikisha_admission).
 
--export([check/1, setting/2, free_mb/0, parse/1, pages/1, output/2, output/3, output/4, exited/4]).
+-export([
+    check/1,
+    setting/2,
+    free_mb/0,
+    parse/1,
+    pages/1,
+    output/2, output/3, output/4,
+    exited/4, exited/5
+]).
 
 -define(VM_STAT, "/usr/bin/vm_stat").
 -define(OUTPUT_MAX, 8192).
@@ -83,7 +91,14 @@ output(Program, Args, Max, Ms) ->
 -spec exited(file:filename(), [string()], pos_integer(), pos_integer()) ->
     {ok, non_neg_integer(), binary()} | undefined.
 exited(Program, Args, Max, Ms) ->
-    case started(Program, Args, Max, Ms, [stderr_to_stdout, {cd, "/"}]) of
+    exited(Program, Args, Max, Ms, "/").
+
+%% As `exited/4`, run from `Dir`, for a program that reads the repository
+%% it runs in.
+-spec exited(file:filename(), [string()], pos_integer(), pos_integer(), file:filename()) ->
+    {ok, non_neg_integer(), binary()} | undefined.
+exited(Program, Args, Max, Ms, Dir) ->
+    case started(Program, Args, Max, Ms, [stderr_to_stdout, {cd, Dir}]) of
         {Status, Printed} -> {ok, Status, Printed};
         undefined -> undefined
     end.
