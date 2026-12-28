@@ -1,11 +1,14 @@
 -module(shikisha_flow_git).
 
 -export([worktree/2, snapshot/2, moved/3, standing/1, repository/2, place/2, diff/2, name/2]).
+-export([push/2, subject/1]).
 
 -define(GIT, ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"]).
 -define(OUT_MAX, 65536).
 -define(FETCH_MS, 30000).
 -define(GIT_MS, 10000).
+-define(PUSH_MS, 60000).
+-define(PUSH_MAX, 16384).
 -define(DIFF_MAX, 4194304).
 -define(SYMREF, ~B"^ref: refs/heads/([A-Za-z0-9][A-Za-z0-9._/-]{0,200})\tHEAD$").
 
@@ -26,6 +29,33 @@ diff(Cwd, Base) ->
                 ?GIT_MS
             )
         )
+    end.
+
+%% Pushes a flow's own branch to origin, never with force: the only push a
+%% flow makes, on the operator's approval. What git said comes back when it
+%% fails.
+-spec push(binary(), binary()) -> ok | {error, binary()}.
+push(Cwd, <<"flow/", _/binary>> = Branch) ->
+    case git() of
+        {ok, Git} ->
+            Args = ["-C", Cwd, "push", "--quiet", "--set-upstream", "origin", Branch],
+            case shikisha_admission:exited(Git, [chars(Arg) || Arg <- Args], ?PUSH_MAX, ?PUSH_MS) of
+                {ok, 0, _Out} -> ok;
+                {ok, _Status, Out} -> {error, Out};
+                undefined -> {error, ~"git push did not finish"}
+            end;
+        {error, _} ->
+            {error, ~"git was not found"}
+    end;
+push(_Cwd, _Branch) ->
+    {error, ~"not a branch of a flow"}.
+
+%% The subject of the newest commit in `Cwd`.
+-spec subject(binary()) -> {ok, binary()} | {error, term()}.
+subject(Cwd) ->
+    maybe
+        {ok, Git} ?= git(),
+        line(run(Git, ["-C", Cwd, "log", "-1", "--format=%s"], ?GIT_MS))
     end.
 
 %% A new worktree beside the repository `Cwd` is in, on a branch of its own

@@ -24,7 +24,7 @@ Three flows to start with:
 | Flow | Steps | Ends with |
 | --- | --- | --- |
 | `plan` | author writes `plan.md`, reviewer answers with a review | an accepted plan at the gate |
-| `build` | author implements a plan, runs the repo's pre-push checks and opens a PR; reviewer reviews the diff | a PR at the gate |
+| `build` | author implements a plan, commits and runs the repo's pre-push checks; reviewer reviews the diff; shikisha pushes and opens the PR | a PR at the gate |
 | `task` | a build without the reviewer: the author's report and the diff go straight to the gate | a PR at the gate |
 | `review` | reviewer only, on a branch or a PR | the review at the gate |
 
@@ -282,7 +282,7 @@ since the last one.
 
 ## Build
 
-    preparing -> authoring -> reviewing -> ... -> at_gate -> shipping -> done
+    preparing -> authoring -> reviewing -> ... -> at_gate -> pushing -> landing
 
 Built. A build works in a git worktree of its own, beside the repository:
 `<repo>-flow-<stamp>` on branch `flow/<stamp>`, where the stamp is the time
@@ -303,14 +303,27 @@ The flow's files are in `.shikisha/flows/` of the worktree:
     report-1.md      what the author did, its commits and checks
     diff-1.md        `git diff <base>`, written by the flow
     review-1.md
-    pr.md            the pull request's URL
+    pr.md            the pull request's body, written by the flow
+    push-1.md        what a failed push or `gh pr create` said
 
-The author commits and runs the repository's checks, and does not push. The
-reviewer reads the report and the diff and runs nothing, so a reviewer in a
-mode that asks is never stopped by a request. `REVISE` asks the author to
-fix, commit and report again. Approving at the gate sends the author to push
-the branch and open a pull request with `gh`: those commands ask the
-operator as any other. A failed or rejected build leaves its worktree.
+The author commits and runs the repository's checks, and does not push.
+Its report starts with a line `PR: <title>`, a conventional commit. An
+author that committed nothing goes to the gate as `no_changes`, without a
+review: approving ends the flow `done` with no pull request, as a question
+that reading answered should. The reviewer reads the report and the diff
+and runs nothing, so a reviewer in a mode that asks is never stopped by a
+request. `REVISE` asks the author to fix, commit and report again.
+
+Approving at the gate moves the flow to `pushing`, where the daemon itself,
+not an agent, runs `git push --set-upstream origin flow/<stamp>` from the
+worktree and then `gh pr create --head=flow/<stamp> --title=... --body-file=pr.md`
+there. Only a branch named `flow/` is pushed, and never with force. The
+title is the last `PR:` line of the reports (one that starts with `-` is
+not taken), else the last commit's subject, else the first line of the
+task; the body is the reports. The URL `gh` prints is taken only through
+`shikisha_flow_gh:pr/1`, and the flow goes to landing. A push or `gh` that
+fails writes `push-N.md` and goes to the gate as `push_failed`, where
+approving tries again. A failed or rejected build leaves its worktree.
 
 A build of a plan flow needs that flow approved (`done`), and is given its
 last plan. The plan is read before the flow starts, so that the flow never
@@ -345,8 +358,8 @@ it back: a new author session is told the pull request, the branch, the
 note and the checks file, fixes, pushes the same branch, reports, and the
 flow watches again. `x` ends the flow and leaves the pull request open.
 Nothing merges without `M`, a shifted key so that `m`, which switches a
-session's mode in the list, is never a merge. A pull request of another host ends the flow
-at `shipped`, as before.
+session's mode in the list, is never a merge. `gh pr create` that prints
+no pull request of github.com is a `push_failed` gate with what it printed.
 
 ## Plans read the default branch
 
@@ -465,8 +478,8 @@ touches:
 - `.shikisha/` goes into the exclude file of the repository's common git
   directory, which in a worktree is not the `.git` in the working directory.
   shikisha writes that file itself. The only `git` it runs is a build's:
-  remote, fetch, ls-remote, rev-parse, worktree add and diff, and never
-  push.
+  remote, fetch, ls-remote, rev-parse, worktree add, diff, log, and on
+  approve a push of the flow's own `flow/` branch, never with force.
 - The OTLP exporter is off unless its endpoint is set. It is the daemon's
   only outbound connection, and it sends hashes, never content.
 - Tests run flows against `fake_acp`. The live suite is not needed for a

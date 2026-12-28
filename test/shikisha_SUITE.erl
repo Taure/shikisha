@@ -74,6 +74,7 @@
     flow_build/1,
     flow_task/1,
     flow_land/1,
+    flow_ship/1,
     flow_plan_fresh/1,
     flow_build_plan/1,
     flow_approve_build/1,
@@ -157,6 +158,7 @@ all() ->
         flow_build,
         flow_task,
         flow_land,
+        flow_ship,
         flow_plan_fresh,
         flow_build_plan,
         flow_approve_build,
@@ -180,6 +182,12 @@ init_per_suite(Config) ->
     ok = application:set_env(shikisha, min_free_mb, 0),
     Gh = filename:join(config(data_dir, Config), "fake_gh"),
     ok = application:set_env(shikisha, gh_cmd, ["escript", Gh]),
+    Answers = filename:join(config(priv_dir, Config), "gh-default"),
+    ok = filelib:ensure_path(Answers),
+    ok = file:write_file(
+        filename:join(Answers, "view.json"), ~"{\"state\":\"OPEN\",\"mergeable\":\"MERGEABLE\"}"
+    ),
+    true = os:putenv("FAKE_GH_DIR", binary_to_list(bin(Answers))),
     {ok, _} = application:ensure_all_started(shikisha),
     Config.
 
@@ -1195,17 +1203,24 @@ flow_build(Config) ->
     <<Prefix:(byte_size(Clone))/binary, "-flow-", _/binary>> = Tree,
     ?assertEqual(Clone, Prefix),
     ?assertEqual(Branch, git(Tree, "rev-parse --abbrev-ref HEAD")),
-    ?assertEqual(git(Clone, "rev-parse origin/HEAD"), git(Tree, "rev-parse HEAD")),
-    {ok, ~"a plan\n"} = file:read_file(filename:join(Dir, "report-1.md")),
+    ?assertEqual(git(Clone, "rev-parse origin/HEAD"), git(Tree, "rev-parse HEAD~1")),
+    {ok, ~"PR: feat: add x\na plan\n"} = file:read_file(filename:join(Dir, "report-1.md")),
     {ok, _} = file:read_file(filename:join(Dir, "diff-1.md")),
     ?assertEqual(<<>>, git(Tree, "status --porcelain")),
     [~"started", ~"step", ~"written", ~"diff", ~"step", ~"written", ~"verdict", ~"gate"] =
         [Event || #{~"event" := Event} <- events(Dir)],
+    ok = application:set_env(shikisha, flow_land_ms, 50),
     ok = shikisha:decide(Flow, approve),
-    #{reason := shipped, pr := ~"https://example.invalid/pull/1", sessions := Closed} =
-        flow(Flow, done),
-    #{files := [~"report-1.md", ~"diff-1.md", ~"review-1.md", ~"pr.md"]} = shikisha:flow(Flow),
+    #{
+        reason := no_checks,
+        pr := ~"https://github.com/o/r/pull/1",
+        sessions := Closed,
+        files := [~"report-1.md", ~"diff-1.md", ~"review-1.md", ~"pr.md"]
+    } = flow(Flow, at_gate),
     ?assertEqual(#{}, Closed),
+    ?assertEqual(git(Tree, "rev-parse HEAD"), git(Origin, ["rev-parse ", Branch])),
+    {ok, ~"a plan"} = file:read_file(filename:join(Dir, "pr.md")),
+    ok = shikisha:decide(Flow, {reject, ~"done"}),
     until(fun() -> shikisha:sessions() =:= [] end).
 
 %% A task is a build without a reviewer: its author's report and diff go
@@ -1240,8 +1255,11 @@ flow_task(Config) ->
     } =
         flow(Flow, at_gate),
     {error, not_a_plan} = shikisha:decide(Flow, {size, large}),
+    ok = application:set_env(shikisha, flow_land_ms, 50),
     ok = shikisha:decide(Flow, approve),
-    #{reason := shipped, pr := ~"https://example.invalid/pull/1"} = flow(Flow, done),
+    #{reason := no_checks, pr := ~"https://github.com/o/r/pull/1"} = flow(Flow, at_gate),
+    {ok, ~"a plan\n\n---\n\na plan"} = file:read_file(filename:join(Dir, "pr.md")),
+    ok = shikisha:decide(Flow, {reject, ~"done"}),
     until(fun() -> shikisha:sessions() =:= [] end),
     ok = application:set_env(shikisha, conductor, #{agent => vibe, model => <<>>}),
     {ok, Id} = shikisha:start_flow(#{kind => conduct, cwd => Clone, task => ~"propose a task"}),
@@ -1253,6 +1271,46 @@ flow_task(Config) ->
     ok = shikisha:decide(Child, {reject, ~"no"}),
     ok = shikisha:stop_session(Session),
     #{reason := closed} = flow(Id, done),
+    until(fun() -> shikisha:sessions() =:= [] end).
+
+%% Approved work is pushed and its pull request opened by the flow, titled
+%% by the report's PR line. Work that commits nothing never ships; a push
+%% or a pull request that fails comes back to the gate, and approving again
+%% tries again.
+flow_ship(Config) ->
+    Gh = bin(filename:join(config(priv_dir, Config), "ship-gh")),
+    ok = filelib:ensure_path(Gh),
+    true = os:putenv("FAKE_GH_DIR", binary_to_list(Gh)),
+    ok = application:set_env(shikisha, flow_land_ms, 50),
+    ok = file:write_file(
+        filename:join(Gh, "view.json"), ~"{\"state\":\"OPEN\",\"mergeable\":\"MERGEABLE\"}"
+    ),
+    Origin = git_repo(Config, "ship-origin"),
+    Clone = bin(filename:join(config(priv_dir, Config), "ship-clone")),
+    _ = sh(["git clone -q ", Origin, " ", Clone]),
+    {ok, Still} = shikisha:start_flow(#{kind => build, cwd => Clone, task => ~"change nothing"}),
+    #{reason := no_changes, files := [~"report-1.md"], branch := Unused} = flow(Still, at_gate),
+    ok = shikisha:decide(Still, approve),
+    #{reason := no_changes} = flow(Still, done),
+    ?assertMatch(
+        <<"fatal", _/binary>>,
+        git(Origin, ["rev-parse --verify --quiet ", Unused, " || echo fatal"])
+    ),
+    ok = file:write_file(filename:join(Gh, "create_fails"), ~""),
+    {ok, Flow} = shikisha:start_flow(#{kind => task, cwd => Clone, task => ~"add x"}),
+    _ = flow(Flow, at_gate),
+    ok = shikisha:decide(Flow, approve),
+    #{reason := push_failed, files := Files, dir := Dir} = flow(Flow, at_gate),
+    ?assert(lists:member(~"push-1.md", Files)),
+    {ok, ~"could not open the pull request\n"} = file:read_file(filename:join(Dir, "push-1.md")),
+    ok = file:delete(filename:join(Gh, "create_fails")),
+    ok = shikisha:decide(Flow, approve),
+    #{reason := no_checks, pr := ~"https://github.com/o/r/pull/1"} = flow(Flow, at_gate),
+    {ok, Created} = file:read_file(filename:join(Gh, "created")),
+    [_, Second] = binary:split(Created, ~"\n", [global, trim_all]),
+    ?assertMatch(<<"pr create --head=flow/", _/binary>>, Second),
+    ?assertNotEqual(nomatch, binary:match(Second, ~" --title=feat: add x --body-file=")),
+    ok = shikisha:decide(Flow, {reject, ~"done"}),
     until(fun() -> shikisha:sessions() =:= [] end).
 
 %% A shipped pull request of github.com is watched with gh, with the flow's
@@ -1312,14 +1370,14 @@ flow_land(Config) ->
     Write("view.json", ~"{\"state\":\"MERGED\",\"mergeable\":\"UNKNOWN\"}"),
     ok = shikisha:decide(Quiet, {back, ~"again"}),
     #{reason := merged} = flow(Quiet, done),
-    {ok, Command} = application:get_env(shikisha, gh_cmd),
-    ok = application:set_env(shikisha, gh_cmd, ["no-such-gh"]),
+    Write("checks_broken", ~""),
     {ok, Blind} = shikisha:start_flow(#{kind => task, cwd => Clone, task => ~"land it"}),
     _ = flow(Blind, at_gate),
     ok = shikisha:decide(Blind, approve),
     #{reason := unwatched} = flow(Blind, at_gate),
-    ok = application:set_env(shikisha, gh_cmd, Command),
     {error, not_green} = shikisha:decide(Blind, merge),
+    {error, use_merge} = shikisha:decide(Blind, approve),
+    ok = file:delete(filename:join(Gh, "checks_broken")),
     ok = shikisha:decide(Blind, {reject, ~"by hand"}),
     until(fun() -> shikisha:sessions() =:= [] end).
 
@@ -1543,16 +1601,14 @@ flow_conduct_repo(_Config) ->
     until(fun() -> shikisha:sessions() =:= [] end),
     ok = file:del_dir_r(Space).
 
-%% A directory in no repository: the suite's priv_dir is in the checkout
-%% it runs from.
+%% A new directory in no repository: the suite's priv_dir is in the
+%% checkout it runs from. The name holds the time, since a failed run
+%% leaves its directory and unique integers start over in each node.
 outside() ->
-    Dir = bin(
-        filename:join(
-            filename:basedir(user_cache, "shikisha-tests"),
-            integer_to_list(erlang:unique_integer([positive]))
-        )
-    ),
+    Name = io_lib:format("~b-~b", [os:system_time(), erlang:unique_integer([positive])]),
+    Dir = bin(filename:join(filename:basedir(user_cache, "shikisha-tests"), Name)),
     ok = filelib:ensure_path(Dir),
+    {ok, []} = file:list_dir(Dir),
     Dir.
 
 authoring(#{sessions := #{author := _}}) -> true;

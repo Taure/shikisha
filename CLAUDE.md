@@ -76,10 +76,12 @@ console is a client that attaches over a unix socket and can detach.
   succeed (`main` or `master` without a remote, never the checked-out
   branch; keep `remote_test_` passing), the detached worktree a plan reads
   at the same commit (`snapshot/2`), where a checkout stands for the
-  conductor (`standing/1`), and the diff for the
-  reviewer. Nothing that pushes.
+  conductor (`standing/1`), the diff for the
+  reviewer, and the push of a flow's own `flow/` branch on approve,
+  never with force.
 - `shikisha_flow_gh`: the `gh` a landing runs (`docs/flows.md`): the
-  checks of a pull request, whether it is open and merges, and the merge.
+  checks of a pull request, whether it is open and merges, the merge, and
+  `gh pr create` for a flow's branch on approve.
 - `shikisha_flow_file`: the files of a flow: its directory, reading what an
   agent wrote trusting nothing, `events.jsonl`, and `.shikisha/` in the
   repository's exclude file, found without running `git`.
@@ -267,6 +269,13 @@ console is a client that attaches over a unix socket and can detach.
   cannot hand `gh` a flag. `gh` is found as an agent's CLI is (`gh_cmd`)
   and run with `shikisha_admission:exited/4`, from `/`. Keep `pr_test_`,
   `landing_gate_test` and `flow_land` passing.
+- The daemon, not an agent, pushes and opens a flow's pull request, and
+  only after the operator's `approve`: `git push` of a branch named
+  `flow/` and nothing else, never with force, then `gh pr create` with the
+  title read from the reports (never one that starts with `-`) and the body
+  in `pr.md`. An author that committed nothing gets a `no_changes` gate and
+  no pull request. Keep `branch_test_`, `opened_test_` and `flow_ship`
+  passing.
 - A request of an agent that is not a permission request is answered with
   an error: the driver declares no client capabilities, so it reads no file
   and runs no terminal for an agent. Keep `other_requests_test` passing.

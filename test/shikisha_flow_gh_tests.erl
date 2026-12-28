@@ -29,6 +29,33 @@ pr_test_() ->
             ]
         ].
 
+opened_test_() ->
+    [
+        ?_assertEqual(
+            {ok, ~"https://github.com/o/r/pull/7"},
+            shikisha_flow_gh:opened(~"Creating pull request\nhttps://github.com/o/r/pull/7\n")
+        ),
+        ?_assertEqual(
+            {ok, ~"https://github.com/o/r/pull/3"},
+            shikisha_flow_gh:opened(
+                ~"a pull request for branch \"flow/x\" into branch \"main\" already exists:\r\nhttps://github.com/o/r/pull/3\r\n"
+            )
+        ),
+        ?_assertEqual(
+            error, shikisha_flow_gh:opened(~"see https://github.com/o/r/pull/7 for it\n")
+        ),
+        ?_assertEqual(error, shikisha_flow_gh:opened(~"https://example.invalid/pull/1\n")),
+        ?_assertEqual(error, shikisha_flow_gh:opened(<<>>))
+    ].
+
+%% Only a flow's own branch is ever opened or pushed.
+branch_test_() ->
+    [
+        ?_assertMatch({error, _}, shikisha_flow_gh:open(~"/tmp", ~"main", ~"t", ~"/tmp/b")),
+        ?_assertMatch({error, _}, shikisha_flow_git:push(~"/tmp", ~"main")),
+        ?_assertMatch({error, _}, shikisha_flow_git:push(~"/tmp", ~"--force"))
+    ].
+
 classify_test_() ->
     Check = fun(Bucket) -> #{~"name" => Bucket, ~"bucket" => Bucket} end,
     [

@@ -1,23 +1,30 @@
 #!/usr/bin/env escript
 %%! -noshell
 
-%% The `gh` a landing runs, answered from files in $FAKE_GH_DIR: `checks.json`
-%% for `pr checks` (none there is "no checks reported"), `view.json` for
-%% `pr view`. `pr merge` is logged to `merged` and fails while `merge_fails`
-%% is there.
+%% The `gh` a flow runs, answered from files in $FAKE_GH_DIR: `checks.json`
+%% for `pr checks` (none there is "no checks reported", and `checks_broken`
+%% makes it fail without a word), `view.json` for `pr view`. `pr create` is
+%% logged to `created` and fails while `create_fails` is there; `pr merge`
+%% is logged to `merged` and fails while `merge_fails` is there.
 main(["pr", "checks", _Url | _]) ->
-    case file:read_file(path("checks.json")) of
-        {ok, Json} ->
-            io:put_chars(Json),
-            halt(0);
-        {error, _} ->
-            io:put_chars(standard_error, "no checks reported on the 'x' branch\n"),
-            halt(1)
+    case filelib:is_regular(path("checks_broken")) of
+        true -> halt(4);
+        false -> checks()
     end;
 main(["pr", "view", _Url | _]) ->
     {ok, Json} = file:read_file(path("view.json")),
     io:put_chars(Json),
     halt(0);
+main(["pr", "create" | _] = Args) ->
+    ok = file:write_file(path("created"), [lists:join(" ", Args), $\n], [append]),
+    case filelib:is_regular(path("create_fails")) of
+        true ->
+            io:put_chars("could not open the pull request\n"),
+            halt(1);
+        false ->
+            io:put_chars("Creating pull request\nhttps://github.com/o/r/pull/1\n"),
+            halt(0)
+    end;
 main(["pr", "merge" | _] = Args) ->
     case filelib:is_regular(path("merge_fails")) of
         true ->
@@ -29,6 +36,16 @@ main(["pr", "merge" | _] = Args) ->
     end;
 main(_Args) ->
     halt(2).
+
+checks() ->
+    case file:read_file(path("checks.json")) of
+        {ok, Json} ->
+            io:put_chars(Json),
+            halt(0);
+        {error, _} ->
+            io:put_chars(standard_error, "no checks reported on the 'x' branch\n"),
+            halt(1)
+    end.
 
 path(Name) ->
     filename:join(os:getenv("FAKE_GH_DIR"), Name).

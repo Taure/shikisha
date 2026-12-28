@@ -180,7 +180,6 @@ prompt_test_() ->
         {build_reviewer, ~"task", ~"/d/report-1.md", ~"/d/diff-1.md", ~"/d/review-1.md"},
         {fix, ~"/d/review-1.md", ~"/d/report-2.md"},
         {back_build, ~"note", ~"/d/report-2.md"},
-        {ship, ~"flow/x", ~"/d/pr.md"},
         {land_fix, ~"https://github.com/o/r/pull/1", ~"flow/x", ~"fix", none, ~"/d/report-2.md"},
         {land_fix, ~"https://github.com/o/r/pull/1", ~"flow/x", ~"fix", ~"/d/c.md",
             ~"/d/report-2.md"},

@@ -6,7 +6,7 @@
 -export([start_link/2, info/1, info/2, decide/2, fetch/2]).
 -export([roles/1, verdict/1, sized/1, proposal/1, plain/1, mode/1, prompt/1]).
 -export([init/1, callback_mode/0, handle_event/4, code_change/4]).
--export([saved/2, look/1]).
+-export([saved/2, look/1, push/5]).
 
 -type id() :: pos_integer().
 -type state() ::
@@ -18,6 +18,7 @@
     | waiting
     | at_gate
     | shipping
+    | pushing
     | landing
     | merging
     | done
@@ -99,7 +100,6 @@
     | {build_reviewer, binary(), binary(), binary(), binary()}
     | {fix, binary(), binary()}
     | {back_build, binary(), binary()}
-    | {ship, binary(), binary()}
     | {land_fix, binary(), binary(), binary(), binary() | none, binary()}
     | {missing, binary()}
     | {no_verdict, binary()}
@@ -462,24 +462,16 @@ prompt({fix, Review, Report}) ->
         ~"The reviewer answered in ",
         Review,
         ~". Fix every finding or say why not, commit, run the checks again, and write a new ",
-        ~"report of what changed since the last one.\n\n",
+        ~"report of what changed since the last one, its first line PR: and the title.\n\n",
         written(Report)
     ]);
 prompt({back_build, Note, Report}) ->
     iolist_to_binary([
         ~"The operator sent the work back with this note:\n\n",
         Note,
-        ~"\n\nAnswer it, commit, run the checks again, and write a new report.\n\n",
+        ~"\n\nAnswer it, commit, run the checks again, and write a new report, its first line ",
+        ~"PR: and the title.\n\n",
         written(Report)
-    ]);
-prompt({ship, Branch, Pr}) ->
-    iolist_to_binary([
-        ~"The operator approved the work. Push branch ",
-        Branch,
-        ~" to origin and open a pull request for it with gh, titled as a conventional commit, ",
-        ~"saying what changed and how it was tested. Write only the pull request's URL to ",
-        ~"the file.\n\n",
-        written(Pr)
     ]);
 prompt({land_fix, Pr, Branch, Note, Checks, Report}) ->
     iolist_to_binary([
@@ -525,7 +517,9 @@ prompt({conduct, Task, Proposal, Standing, Memory}) ->
         ~"you how the flows go.\n\n",
         ~"Your shikisha tools, where you have them, show the sessions, flows, logs and flow ",
         ~"files. For work too small for a flow, open a session with them; you may send to, ",
-        ~"retitle and close only the sessions you opened.\n\n",
+        ~"retitle and close only the sessions you opened. A question that reading answers is ",
+        ~"yours to answer, or a session's: a flow is for work that commits a change, and one ",
+        ~"that commits nothing ends without a pull request.\n\n",
         Memory,
         case Standing of
             none ->
@@ -598,7 +592,8 @@ implement(Kind, Review, Branch, Task, Report) ->
         ~"Do not push and do not open a pull request. Write only inside this worktree: make ",
         ~"no other worktree, branch or clone, and change no other repository. Where the task ",
         ~"needs a change in another repository, leave it and say in the report what that ",
-        ~"repository needs. Then write a short report: what you changed, the commits, the ",
+        ~"repository needs. Then write a short report, its first line PR: and a title for ",
+        ~"the pull request as a conventional commit, then what you changed, the commits, the ",
         ~"checks you ran and how each ended, and what is left open.\n\n",
         written(Report)
     ]).
@@ -679,6 +674,7 @@ failure_text(fetch_failed) -> ~"git fetch origin failed in its repository";
 failure_text(no_default_branch) -> ~"its repository has no main or master branch";
 failure_text(step_dropped) -> ~"an agent dropped its prompt twice";
 failure_text(session_gone) -> ~"a session it opened was closed";
+failure_text(no_pr) -> ~"its author wrote no pull request's URL";
 failure_text(Reason) -> reason_text(Reason).
 
 reason_text(accepted) -> ~"the reviewer accepted it";
@@ -690,6 +686,8 @@ reason_text(red) -> ~"a check of its pull request failed";
 reason_text(conflict) -> ~"its pull request does not merge cleanly";
 reason_text(merge_failed) -> ~"gh could not merge its pull request";
 reason_text(unwatched) -> ~"gh gave no answer about its pull request";
+reason_text(no_changes) -> ~"its author committed nothing";
+reason_text(push_failed) -> ~"its branch could not be pushed or its pull request opened";
 reason_text(Reason) when is_atom(Reason) -> atom_to_binary(Reason);
 reason_text(Reason) -> text(Reason).
 
@@ -718,6 +716,7 @@ init({Id, #{resume := #{id := Id, state := State} = Entry}}) ->
         case State of
             waiting -> slot();
             landing -> [{next_event, internal, land}];
+            pushing -> [{next_event, internal, push}];
             _ when ?WORKING(State) -> [{next_event, internal, resumed} | poll()];
             _ -> []
         end,
@@ -1073,7 +1072,7 @@ saved(State, Data) ->
 
 %% A merge that was at work when the daemon stopped is looked at again.
 -spec stored(state()) ->
-    briefing | talking | authoring | reviewing | waiting | at_gate | shipping | landing.
+    briefing | talking | authoring | reviewing | waiting | at_gate | shipping | pushing | landing.
 stored(briefing) -> briefing;
 stored(talking) -> talking;
 stored(authoring) -> authoring;
@@ -1081,6 +1080,7 @@ stored(reviewing) -> reviewing;
 stored(waiting) -> waiting;
 stored(at_gate) -> at_gate;
 stored(shipping) -> shipping;
+stored(pushing) -> pushing;
 stored(landing) -> landing;
 stored(merging) -> landing.
 
@@ -1177,6 +1177,19 @@ handle(Type, land, landing, #{pr := Pr}) when Type =:= internal; Type =:= {timeo
     keep_state_and_data;
 handle(info, {landed, Looked}, landing, Data) ->
     looked(Looked, Data);
+handle(internal, push, pushing, #{cwd := Cwd, branch := Branch} = Data) ->
+    {Title, Body} = pull_request(Data),
+    case write_pr(Body, Data) of
+        {ok, File, Written} ->
+            _ = spawn_monitor(shikisha_flow, push, [self(), Cwd, Branch, Title, File]),
+            {keep_state, Written};
+        {error, Reason} ->
+            pushed({error, unicode:characters_to_binary(io_lib:format("~p", [Reason]))}, Data)
+    end;
+handle(info, {pushed, Pushed}, pushing, Data) ->
+    pushed(Pushed, Data);
+handle(info, {'DOWN', _Ref, process, _Pid, Reason}, pushing, Data) when Reason =/= normal ->
+    pushed({error, ~"the push stopped before git and gh answered"}, Data);
 handle(info, {merged, Merged}, merging, Data) ->
     merged(Merged, Data);
 handle(info, {'DOWN', _Ref, process, _Pid, Reason}, landing, _Data) when Reason =/= normal ->
@@ -1318,8 +1331,27 @@ finished(authoring, #{pr := Pr, step := #{file := Authored}} = Data) when is_bin
     end;
 finished(authoring, #{kind := task, step := #{file := Authored}} = Data) ->
     case read(Authored, Data) of
-        {ok, _Bin, Read} -> gate(ready, diffed(Read));
-        {error, Reason} -> again(authoring, Reason, Authored, Data)
+        {ok, _Bin, Read} ->
+            case changed(Read) of
+                true -> gate(ready, diffed(Read));
+                false -> gate(no_changes, Read)
+            end;
+        {error, Reason} ->
+            again(authoring, Reason, Authored, Data)
+    end;
+finished(authoring, #{kind := build, step := #{file := Authored}} = Data) ->
+    case read(Authored, Data) of
+        {ok, _Bin, Read} ->
+            case changed(Read) of
+                true ->
+                    Ready = diffed(Read),
+                    Review = file(Ready, review),
+                    to(reviewing, reviewer, review_prompt(Authored, Review, Ready), Review, Ready);
+                false ->
+                    gate(no_changes, Read)
+            end;
+        {error, Reason} ->
+            again(authoring, Reason, Authored, Data)
     end;
 finished(authoring, #{step := #{file := Authored}} = Data) ->
     case read(Authored, Data) of
@@ -1359,13 +1391,8 @@ finished(shipping, #{step := #{file := Pr}} = Data) ->
             Url = first_line(Bin),
             _ = event(Read, #{event => shipped, pr => Url}),
             case shikisha_flow_gh:pr(Url) of
-                {ok, Github} ->
-                    land(Read#{reason := shipped, pr := Github});
-                error ->
-                    Shipped = Read#{
-                        reason := shipped, pr := Url, ended := erlang:system_time(second)
-                    },
-                    {next_state, done, Shipped, [{next_event, internal, close}]}
+                {ok, Github} -> land(Read#{reason := shipped, pr := Github});
+                error -> failed(no_pr, Read)
             end;
         {error, Reason} ->
             again(shipping, Reason, Pr, Data)
@@ -1519,6 +1546,146 @@ planned(Bin, #{kind := plan} = Data) ->
     end;
 planned(_Bin, Data) ->
     Data.
+
+%% Whether the author committed anything on the branch. Where git cannot
+%% say, the work goes on as if it had.
+changed(#{cwd := Cwd, base := Base}) when is_binary(Base) ->
+    shikisha_flow_git:moved(Cwd, Base, ~"HEAD") =/= {ok, 0};
+changed(_Data) ->
+    true.
+
+%% Approved work is pushed and its pull request opened by the flow itself:
+%% no agent turn, and nothing an agent is allowed to push.
+ship(Data) ->
+    notify(Data),
+    {next_state, pushing, Data#{step := none}, [{next_event, internal, push}]}.
+
+%% Run in a process of its own: both reach the network.
+-spec push(pid(), binary(), binary(), binary(), binary()) -> ok.
+push(Flow, Cwd, Branch, Title, File) ->
+    Pushed =
+        case shikisha_flow_git:push(Cwd, Branch) of
+            ok -> shikisha_flow_gh:open(Cwd, Branch, Title, File);
+            {error, Out} -> {error, Out}
+        end,
+    Flow ! {pushed, Pushed},
+    ok.
+
+pushed({ok, Url}, Data) ->
+    _ = event(Data, #{event => shipped, pr => Url}),
+    land(Data#{reason := shipped, pr := Url});
+pushed({error, Out}, #{files := Files} = Data) ->
+    File = file(Data, push),
+    Kept =
+        case file:write_file(File, Out) of
+            ok ->
+                Name = filename:basename(File),
+                Data#{files := (Files -- [Name]) ++ [Name]};
+            {error, _} ->
+                Data
+        end,
+    gate(push_failed, Kept).
+
+%% The pull request's title and body: the PR line of the newest report that
+%% has one, else the newest commit's subject, else the task; the body is
+%% the reports in order, without their PR lines.
+pull_request(#{dir := Dir, files := Files, cwd := Cwd, task := Task}) ->
+    Reports = reports(Dir, Files),
+    Title =
+        case newest_title(Reports, none) of
+            none -> fallback(Cwd, Task);
+            Newest -> Newest
+        end,
+    {Title, joined([unlined(Bin) || Bin <- Reports])}.
+
+-spec joined([binary()]) -> binary().
+joined([First | Rest]) -> iolist_to_binary([First | [[~"\n\n---\n\n", Bin] || Bin <- Rest]]);
+joined([]) -> <<>>.
+
+-spec reports(binary(), [binary()]) -> [binary()].
+reports(Dir, [<<"report-", _/binary>> = Name | Names]) ->
+    case shikisha_flow_file:read(shikisha_flow_file:path(Dir, Name)) of
+        {ok, Bin} when is_binary(Bin) -> [Bin | reports(Dir, Names)];
+        _ -> reports(Dir, Names)
+    end;
+reports(Dir, [_Name | Names]) ->
+    reports(Dir, Names);
+reports(_Dir, []) ->
+    [].
+
+-spec newest_title([binary()], binary() | none) -> binary() | none.
+newest_title([Bin | Reports], Found) ->
+    case pr_line(Bin) of
+        {ok, Title} -> newest_title(Reports, Title);
+        error -> newest_title(Reports, Found)
+    end;
+newest_title([], Found) ->
+    Found.
+
+-spec pr_line(binary()) -> {ok, binary()} | error.
+pr_line(Bin) ->
+    case first_line(Bin) of
+        <<"PR:", Rest/binary>> -> pr_title(Rest);
+        _ -> error
+    end.
+
+-spec pr_title(binary()) -> {ok, binary()} | error.
+pr_title(Given) ->
+    case string:trim(Given) of
+        <<C, _/binary>> = Title when C =/= $- ->
+            case titled(Title) of
+                {ok, Titled} -> {ok, Titled};
+                {error, _} -> error
+            end;
+        _ ->
+            error
+    end.
+
+fallback(Cwd, Task) ->
+    Subject =
+        case shikisha_flow_git:subject(Cwd) of
+            {ok, Line} -> pr_title(Line);
+            {error, _} -> error
+        end,
+    case Subject of
+        {ok, Title} ->
+            Title;
+        error ->
+            case pr_title(sliced(first_line(Task), 120)) of
+                {ok, Title} -> Title;
+                error -> ~"Work of a shikisha flow"
+            end
+    end.
+
+-spec unlined(binary()) -> binary().
+unlined(Bin) ->
+    case pr_line(Bin) of
+        {ok, _} ->
+            case binary:split(Bin, [~"\n"]) of
+                [_, Rest] -> sliced(string:trim(Rest), 60000);
+                [_] -> <<>>
+            end;
+        error ->
+            sliced(string:trim(Bin), 60000)
+    end.
+
+%% At most `Count` characters of text, cut between characters.
+-spec sliced(unicode:chardata(), non_neg_integer()) -> binary().
+sliced(Text, Count) ->
+    case unicode:characters_to_binary(string:slice(Text, 0, Count)) of
+        Cut when is_binary(Cut) -> Cut;
+        _ -> <<>>
+    end.
+
+%% The body goes to gh as a file, kept among the flow's files so that the
+%% operator reads what was sent. GitHub takes at most 65536 characters.
+write_pr(Body, #{dir := Dir, files := Files} = Data) ->
+    File = shikisha_flow_file:path(Dir, ~"pr.md"),
+    Cut = sliced(Body, 60000),
+    case file:write_file(File, Cut) of
+        ok -> {ok, File, Data#{files := (Files -- [~"pr.md"]) ++ [~"pr.md"]}};
+        {error, Reason} -> {error, Reason}
+    end.
 
 %% A shipped pull request is watched until its checks end: the flow's
 %% sessions are closed meanwhile, and the operator decides at the gate.
@@ -1757,12 +1924,13 @@ decided({back, Note}, From, #{pr := Pr, round := Round, branch := Branch} = Data
     end;
 decided(approve, From, #{kind := plan} = Data) ->
     ended(done, approved, #{}, From, Data);
-decided(approve, From, #{kind := Kind, branch := Branch, dir := Dir} = Data) when
+decided(approve, From, #{kind := Kind, reason := no_changes} = Data) when
     Kind =:= build; Kind =:= task
 ->
+    ended(done, no_changes, #{}, From, Data);
+decided(approve, From, #{kind := Kind} = Data) when Kind =:= build; Kind =:= task ->
     _ = event(Data, #{event => decision, decision => approved}),
-    Pr = shikisha_flow_file:path(Dir, ~"pr.md"),
-    replied(From, to(shipping, author, prompt({ship, Branch, Pr}), Pr, Data));
+    replied(From, ship(Data));
 decided({size, Name}, From, #{kind := plan} = Data) ->
     case shikisha_config:sized(Name) of
         {ok, Size} ->

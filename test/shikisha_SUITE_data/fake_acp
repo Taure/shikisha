@@ -343,27 +343,43 @@ flow(Text) ->
             case filename:basename(Path) of
                 ~"proposal.md" -> propose(Before, Path);
                 <<"review", _/binary>> -> review(Before, Path);
-                ~"pr.md" -> file:write_file(Path, [pull(), $\n]);
+                <<"report", _/binary>> -> report(Before, Path);
                 _ -> plan(Before, Path)
             end;
         [_] ->
             ok
     end.
 
-%% A pull request of github.com is watched until it lands; the author of a
-%% task that says "land it" opens one.
-pull() ->
-    case get(land) of
-        true -> ~"https://github.com/o/r/pull/1";
-        _ -> ~"https://example.invalid/pull/1"
-    end.
+%% The author of a build or task commits a file in its worktree, the
+%% directory that holds `.shikisha/flows/<id>/`, and its report names the pull request. One
+%% whose task says "change nothing" commits nothing.
+report(Before, Path) ->
+    _ =
+        case binary:match(Before, ~"change nothing") of
+            nomatch -> ok;
+            _ -> put(still, true)
+        end,
+    _ =
+        case get(still) of
+            true ->
+                ok;
+            _ ->
+                Flows = filename:dirname(filename:dirname(Path)),
+                Tree = binary_to_list(filename:dirname(filename:dirname(Flows))),
+                Name = "work-" ++ filename:rootname(binary_to_list(filename:basename(Path))),
+                ok = file:write_file(filename:join(Tree, Name), Name),
+                os:cmd(
+                    "git -C '" ++ Tree ++ "' add '" ++ Name ++ "' && git -C '" ++ Tree ++
+                        "' -c user.name=t -c user.email=t@example.invalid commit -q -m 'feat: " ++
+                        Name ++ "'"
+                )
+        end,
+    plan(Before, Path, ~"PR: feat: add x\n").
 
 plan(Before, Path) ->
-    _ =
-        case binary:match(Before, ~"land it") of
-            nomatch -> ok;
-            _ -> put(land, true)
-        end,
+    plan(Before, Path, <<>>).
+
+plan(Before, Path, Lead) ->
     case binary:match(Before, ~"lazy author") =/= nomatch andalso get(lazy) =:= undefined of
         true ->
             put(lazy, done),
@@ -374,7 +390,7 @@ plan(Before, Path) ->
                     nomatch -> <<>>;
                     _ -> ~"\nSIZE: small\n"
                 end,
-            file:write_file(Path, [~"a plan\n", Size])
+            file:write_file(Path, [Lead, ~"a plan\n", Size])
     end.
 
 propose(Before, Path) ->
