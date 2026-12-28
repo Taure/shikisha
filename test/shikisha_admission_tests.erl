@@ -62,7 +62,7 @@ exited_test() ->
     ?assertEqual(undefined, shikisha_admission:exited("/no/such/program", [], 64, 2000)),
     ?assertEqual(undefined, shikisha_admission:exited("false", [], 64, 2000)),
     ?assertEqual(
-        {ok, 0, ~"/tmp\n"}, shikisha_admission:exited("/bin/pwd", ["-P"], 64, 2000, "/tmp")
+        {ok, 0, ~"/usr\n"}, shikisha_admission:exited("/bin/pwd", ["-P"], 64, 2000, "/usr")
     ),
     ?assertNotMatch(
         {ok, 0, _}, shikisha_admission:exited("/bin/pwd", [], 64, 2000, "/no/such/dir")
