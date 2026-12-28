@@ -14,7 +14,7 @@ input_schema() ->
         properties => #{
             directory => #{type => string, description => ~"relative to yours"},
             prompt => #{type => string},
-            agent => #{type => string, description => ~"claude (default), opencode or vibe"},
+            agent => #{type => string, description => ~"claude (default), opencode, vibe or pi"},
             model => #{type => string},
             title => #{type => string}
         },

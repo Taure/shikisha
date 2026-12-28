@@ -583,7 +583,8 @@ commands() ->
      || {Setting, Name} <- [
             {claude_cmd, "SHIKISHA_CLAUDE"},
             {opencode_cmd, "SHIKISHA_OPENCODE"},
-            {vibe_cmd, "SHIKISHA_VIBE"}
+            {vibe_cmd, "SHIKISHA_VIBE"},
+            {pi_cmd, "SHIKISHA_PI"}
         ]
     ],
     _ = [
@@ -599,7 +600,9 @@ models() ->
         #{
             Agent => shikisha_driver:listed(Text)
          || {Agent, Name} <- [
-                {opencode, "SHIKISHA_OPENCODE_MODELS"}, {vibe, "SHIKISHA_VIBE_MODELS"}
+                {opencode, "SHIKISHA_OPENCODE_MODELS"},
+                {vibe, "SHIKISHA_VIBE_MODELS"},
+                {pi, "SHIKISHA_PI_MODELS"}
             ],
             Text <- [os:getenv(Name)],
             is_list(Text)

@@ -47,7 +47,7 @@ _build/default/bin/shikisha
 | `shikisha stop --forget` | close every session for good and stop the daemon |
 | `shikisha daemon` | run the daemon in the foreground |
 | `shikisha reload` | load a new build into the running daemon |
-| `shikisha new [--agent AGENT] [--mode MODE] [--model MODEL] DIR [TEXT]` | open a session in `DIR`, `TEXT` its first prompt; prints its id. For opencode and vibe `MODEL` must be listed (see Models) |
+| `shikisha new [--agent AGENT] [--mode MODE] [--model MODEL] DIR [TEXT]` | open a session in `DIR`, `TEXT` its first prompt; prints its id. For opencode, vibe and pi `MODEL` must be listed (see Models) |
 | `shikisha ls` | list the sessions, one per line |
 | `shikisha show ID` | print the permission request a session waits on, all of it |
 | `shikisha send ID TEXT` | send a message to a session |
@@ -260,8 +260,9 @@ new session asks for its directory, or give `--agent` to `shikisha new`:
 | `claude` | `claude -p` | Claude Code |
 | `opencode` | `opencode acp` | [OpenCode](https://opencode.ai/docs/acp/), which is what Berget Code runs on |
 | `vibe` | `vibe-acp` | [Mistral Vibe](https://github.com/mistralai/mistral-vibe) |
+| `pi` | `pi --mode rpc` | [pi](https://pi.dev), which Berget Code also supports |
 
-The last two speak the [Agent Client Protocol](https://agentclientprotocol.com).
+`opencode` and `vibe` speak the [Agent Client Protocol](https://agentclientprotocol.com).
 Mistral Vibe has been run for real: turns, permission requests, an interrupt,
 a resume and a daemon restart. OpenCode 1.19 has been run for real: turns,
 tool calls, a resume and a daemon restart. It asks for no permission by
@@ -472,9 +473,35 @@ shikisha: loaded shikisha_fleet shikisha_session from /home/me/shikisha/_build/d
 - Closing a session closes the port and sends SIGTERM, so `claude` stops the
   commands it started.
 
+### pi
+
+pi asks before nothing: it runs every tool call its model makes. shikisha
+starts it with an extension of its own, the gate (`shikisha_pi:source/0`),
+written beside the socket as `<socket>.pi-gate.ts` and loaded with `-e`.
+The gate lets `read`, `grep`, `find` and `ls` run inside the session's
+directory and asks you for every other call, and for those four outside it,
+as a permission request like any other. shikisha sends pi no prompt until
+pi lists the gate's command from that file; a pi without it says so in the
+log each time you send something, and runs nothing.
+
+- The one mode is `ask`: the gate.
+- A denial carries no reason; pi tells its model that the operator did not
+  allow the call.
+- A dialog of another extension of yours is cancelled with a line in the
+  log, and a notification is logged.
+- An interrupt cancels the question that waits, then the run.
+- A conversation is taken up again by its id (`--session-id`). Where pi no
+  longer has it, it starts a new one under the same id, and the log says so.
+- pi loads its other extensions, skills and context files as usual: those
+  are yours to set in pi.
+
+To use it with Berget Code: install pi, then `pi install
+npm:@bergetai/pi-provider`, start `pi` once and sign in with `/login` →
+"Use a subscription" → "Berget AI". Models are named `berget/<id>`.
+
 ## Models
 
-`claude` takes any model `--model` names. opencode and vibe can be switched to
+`claude` takes any model `--model` names. opencode, vibe and pi can be switched to
 a model of any provider they know, some of them served where you did not mean
 to send your code, so they take only a model you list for them, and none by
 default:
@@ -482,6 +509,7 @@ default:
 ```sh
 export SHIKISHA_OPENCODE_MODELS="berget/zai-org/GLM-5.3-Flash,berget/moonshotai/Kimi-K3.1-Pro"
 export SHIKISHA_VIBE_MODELS="mistral-5-0-flash,mistral-large-4-0"
+export SHIKISHA_PI_MODELS="berget/moonshotai/Kimi-K3.1-Pro"
 ```
 
 or in `~/.config/shikisha/config.json`, which also pairs models for flows
@@ -518,13 +546,14 @@ machine.
     {claude_cmd, ["claude"]},
     {opencode_cmd, ["opencode", "acp"]},
     {vibe_cmd, ["vibe-acp"]},
+    {pi_cmd, ["pi"]},
     {max_sessions, 4},
     {min_free_mb, 1500}
 ]}
 ```
 
-`SHIKISHA_CLAUDE`, `SHIKISHA_OPENCODE` and `SHIKISHA_VIBE` override the three
-commands for the daemon. `SHIKISHA_MAX_SESSIONS` and `SHIKISHA_MIN_FREE_MB`
+`SHIKISHA_CLAUDE`, `SHIKISHA_OPENCODE`, `SHIKISHA_VIBE` and `SHIKISHA_PI`
+override the four commands for the daemon. `SHIKISHA_MAX_SESSIONS` and `SHIKISHA_MIN_FREE_MB`
 override the two limits; a value that is not a whole number (or, for
 `SHIKISHA_MAX_SESSIONS`, below 1) is ignored and logged. The daemon reads them
 from the environment of the `shikisha` that starts it, so they take effect at

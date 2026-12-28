@@ -21,7 +21,9 @@
 
 -define(FILE_MAX, 65536).
 -define(ROLES, #{author => opencode, reviewer => vibe}).
--define(AGENT_FAMILIES, #{claude => ~"claude", opencode => ~"kimi", vibe => ~"mistral"}).
+-define(AGENT_FAMILIES, #{
+    claude => ~"claude", opencode => ~"kimi", vibe => ~"mistral", pi => ~"pi"
+}).
 %% A model is of the family of the first of these its name holds, whoever
 %% serves it: Berget serves a Mistral model, and GLM and DeepSeek are served
 %% by both providers.
