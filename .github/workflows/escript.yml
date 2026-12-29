@@ -1,6 +1,6 @@
 name: Escript
 
-# Builds the console and attaches it to a release. CI calls this for the
+# Builds the console and attaches it to a release. Release calls this for the
 # release it just created; a release made with the workflow token starts no
 # workflow of its own. Started by hand, it does the same for an existing tag.
 on:
