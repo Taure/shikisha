@@ -1,18 +1,17 @@
 {"1.2.0",
 [{<<"cowboy">>,{pkg,<<"cowboy">>,<<"2.22.0">>},1},
  {<<"cowlib">>,{pkg,<<"cowlib">>,<<"2.24.0">>},2},
- {<<"madoguchi">>,
-  {git,"https://github.com/Taure/madoguchi.git",
-       {ref,"5de7ca6b0e9e0b4e1893c8c413dcbe7243293609"}},
-  0},
+ {<<"madoguchi">>,{pkg,<<"madoguchi">>,<<"0.1.14">>},0},
  {<<"ranch">>,{pkg,<<"ranch">>,<<"2.5.0">>},2}]}.
 [
 {pkg_hash,[
  {<<"cowboy">>, <<"0330A4B9B701CB2469B76EF287E36163458810D8BC5E5D1480264ADB31B71C99">>},
  {<<"cowlib">>, <<"413E233EEDFB4CE9C5257902467BEDAA9FB39396F50A862EE1FD4530DAC4E8DD">>},
+ {<<"madoguchi">>, <<"616ED141C4CD8BD6DCE0D91FAFC3EBC8D5B4CEF116654EEDF12EA906EA618765">>},
  {<<"ranch">>, <<"2D320DAC51B7591FDE2C7A8310815413E83EC758EB85D6D2105E6C757EDBFEFC">>}]},
 {pkg_hash_ext,[
  {<<"cowboy">>, <<"9B4B712F1F0606665A7FF8861EA873C26D19CD5AEB74EBDDDE2EC2F1976F8537">>},
  {<<"cowlib">>, <<"08B5F7B5F3D71D338F049765349012FDD32CE3D00C37C9830E2FEB0FE1C58897">>},
+ {<<"madoguchi">>, <<"C8C5CF2FD96EDCBD2865D0E55310510C411FE78CDE59C58D47C23B4A6CD72F90">>},
  {<<"ranch">>, <<"5B9F52F3200503D71E214799BBE0E53E3BE60C03ED95FB5593C8B930F87C3F35">>}]}
 ].
