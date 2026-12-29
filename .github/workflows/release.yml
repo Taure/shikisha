@@ -1,0 +1,71 @@
+name: Release
+
+# A push to main runs the full checks, then tags a release, publishes it to
+# Hex and attaches the console. Hex's workload identity for shikisha names
+# this file, so publishing lives here and nowhere else. No paths-ignore: a
+# push this did not run for would not be released.
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: Taure/erlang-ci/.github/workflows/ci.yml@v2.17.0
+    permissions:
+      contents: write
+      pull-requests: write
+    with:
+      version-file: '.tool-versions'
+      enable-ct: true
+      enable-coverage: true
+      enable-elp-lint: true
+      enable-elp-eqwalize: true
+      elp-eqwalize-scope: 'all'
+      enable-summary: true
+
+  console:
+    uses: ./.github/workflows/console.yml
+
+  release:
+    needs: [ci, console]
+    uses: Taure/erlang-ci/.github/workflows/release.yml@v2.17.0
+    permissions:
+      contents: write
+
+  hex-publish:
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    uses: Taure/erlang-ci/.github/workflows/hex-publish.yml@v2.17.0
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+
+  hex-provenance:
+    needs: [release, hex-publish]
+    if: needs.release.outputs.released == 'true'
+    uses: Taure/erlang-ci/.github/workflows/hex-provenance.yml@v2.17.0
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+
+  # Attaches the built console to the release, when this push made one.
+  escript:
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    uses: ./.github/workflows/escript.yml
+    permissions:
+      contents: write
+    with:
+      tag: ${{ needs.release.outputs.tag }}
