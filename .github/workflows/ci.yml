@@ -31,7 +31,6 @@ jobs:
       pull-requests: write
     with:
       version-file: '.tool-versions'
-      otp-matrix: '["28", "29.2.1"]'
       enable-ct: true
       enable-coverage: true
       enable-elp-lint: true

@@ -15,7 +15,7 @@ the CLI's `stream-json`, which can change between CLI versions.
 
 ## Install
 
-shikisha is one file. It needs Erlang/OTP 28 or later and the `claude` CLI on
+shikisha is one file. It needs Erlang/OTP 29 or later and the `claude` CLI on
 the PATH. It runs on Linux and macOS: the test suites and a run of the console
 in a terminal pass on both for every change. On macOS that is all the use it
 has had so far.
