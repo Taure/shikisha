@@ -1226,6 +1226,18 @@ shell_flow(Config) ->
         {1, <<>>, ~"shikisha: that flow is gone\n"},
         shell(Socket, Config, ["flow", "approve", "99"])
     ),
+    ?assertEqual(
+        {0, ~"a plan\n", <<>>},
+        shell(Socket, Config, ["flow", "show", Arg, "plan-1.md"])
+    ),
+    ?assertEqual(
+        {1, <<>>, ~"shikisha: that file is not one the flow has read\n"},
+        shell(Socket, Config, ["flow", "show", Arg, "no_such_file.md"])
+    ),
+    ?assertEqual(
+        {1, <<>>, ~"shikisha: that flow is gone\n"},
+        shell(Socket, Config, ["flow", "show", "9999", "plan-1.md"])
+    ),
     %% Approving closes the flow's sessions, and a daemon with no session
     %% and no console stops, as it does for sessions closed by hand.
     ?assertEqual({0, <<>>, <<>>}, shell(Socket, Config, ["flow", "approve", Arg])).

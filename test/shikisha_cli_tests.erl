@@ -81,6 +81,8 @@ command_test_() ->
             {["flow", "reject", "2", "not", "now"], {flow_reject, 2, ~"not now"}},
             {["flow", "back", "2", "more", "tests"], {flow_back, 2, ~"more tests"}},
             {["flow", "size", "2", "small"], {flow_size, 2, small}},
+            {["flow", "show", "2", "plan-1.md"], {flow_show, 2, ~"plan-1.md"}},
+            {["flow", "show", "2", "-x"], {flow_show, 2, ~"-x"}},
             {["conduct", "/w"], {conduct, #{cwd => ~"/w"}}},
             {["conduct", "/w", " "], {conduct, #{cwd => ~"/w"}}},
             {
@@ -156,6 +158,10 @@ usage_test_() ->
             ["flow", "size", "2"],
             ["flow", "size", "2", "huge"],
             ["flow", "size", "2", "small", "now"],
+            ["flow", "show", "2"],
+            ["flow", "show", "2", ""],
+            ["flow", "show", "2", "plan-1.md", "now"],
+            ["flow", "show", "x", "plan-1.md"],
             ["flow", "build", "--size", "huge", "/w", "go"],
             ["flow", "build", "--size", "small", "--size", "large", "/w", "go"],
             ["flow", "plan", "--size", "small", "/w", "go"],
@@ -255,6 +261,7 @@ request_test_() ->
             {{flow_build, #{plan => 3}}, {flow, #{plan => 3, kind => build}}},
             {{flow_task, #{cwd => ~"/w"}}, {flow, #{cwd => ~"/w", kind => task}}},
             {{flow_size, 3, small}, {decide, 3, {size, small}}},
+            {{flow_show, 3, ~"plan-1.md"}, {flow_file, 3, ~"plan-1.md"}},
             {{flow_merge, 3}, {decide, 3, merge}},
             {{conduct, #{cwd => ~"/w"}}, {flow, #{cwd => ~"/w", kind => conduct}}}
         ]
@@ -456,6 +463,27 @@ new_reply_test_() ->
             shikisha_cli:reply(New, ok)
         )
     ].
+
+flow_show_test() ->
+    Command = {flow_show, 7, ~"plan-1.md"},
+    ?assertEqual({ok, [~"a plan\n"]}, shikisha_cli:reply(Command, {ok, ~"a plan\n"})),
+    ?assertEqual(
+        {ok, [~"a plan\n", ~"second\n"]},
+        shikisha_cli:reply(Command, {ok, ~"a plan\nsecond"})
+    ),
+    ?assertEqual(
+        {ok, [~"a plan [2J x\n"]},
+        shikisha_cli:reply(Command, {ok, <<"a plan\e[2J\tx\n">>})
+    ),
+    ?assertEqual({error, ~"that flow is gone"}, shikisha_cli:reply(Command, {error, no_flow})),
+    ?assertEqual(
+        {error, ~"that file is not one the flow has read"},
+        shikisha_cli:reply(Command, {error, no_file})
+    ),
+    {error, ~"the daemon gave an answer this build does not know"} =
+        shikisha_cli:reply(Command, ok),
+    {error, ~"the daemon gave an answer this build does not know"} =
+        shikisha_cli:reply(Command, {ok, "not a binary"}).
 
 approve_build_test() ->
     ?assertEqual({build, 3}, shikisha_cli:request({flow_approve_build, 3})),
