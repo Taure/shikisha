@@ -1493,7 +1493,7 @@ flow_land(Config) ->
     ok = shikisha:decide(Flow, {back, ~"fix ct"}),
     until(fun() -> authoring(shikisha:flow(Flow)) end),
     #{sessions := #{author := Fixer}} = shikisha:flow(Flow),
-    until(fun() -> said(Fixer, ~"push the branch to origin: the pull request follows it") end),
+    until(fun() -> said(Fixer, ~"and pushes the branch, and the pull request follows it") end),
     #{round := 2, reason := green} = flow(Flow, at_gate),
     Write("merge_fails", ~""),
     ok = shikisha:decide(Flow, merge),

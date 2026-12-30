@@ -229,3 +229,22 @@ shown_test() ->
     after
         rm(Repo)
     end.
+
+%% What an author leaves, tracked or new, is committed by the flow with the
+%% title, without the repository's hooks; nothing left commits nothing.
+commit_test() ->
+    Repo = repo(),
+    try
+        ?assertEqual(unchanged, shikisha_flow_git:commit(Repo, ~"feat: nothing")),
+        ok = file:write_file(filename:join(Repo, "README"), ~"changed\n"),
+        ok = file:write_file(filename:join(Repo, "new"), ~"x\n"),
+        Hook = filename:join([Repo, ".git", "hooks", "pre-commit"]),
+        ok = file:write_file(Hook, ~"#!/bin/sh\nexit 1\n"),
+        ok = file:change_mode(Hook, 8#755),
+        ?assertEqual(committed, shikisha_flow_git:commit(Repo, ~"feat: the work")),
+        ?assertEqual(~"feat: the work", git(Repo, "log -1 --format=%s")),
+        ?assertEqual(<<>>, git(Repo, "status --porcelain")),
+        ?assertEqual(unchanged, shikisha_flow_git:commit(Repo, ~"feat: again"))
+    after
+        rm(Repo)
+    end.

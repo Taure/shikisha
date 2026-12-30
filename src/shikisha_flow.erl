@@ -6,7 +6,7 @@
 -export([start_link/2, info/1, info/2, decide/2, fetch/2]).
 -export([roles/1, verdict/1, sized/1, proposal/1, plain/1, mode/1, prompt/1]).
 -export([init/1, callback_mode/0, handle_event/4, code_change/4]).
--export([saved/2, look/1, push/5]).
+-export([saved/2, look/1, push/5, repush/3]).
 
 -type id() :: pos_integer().
 -type state() ::
@@ -461,7 +461,7 @@ prompt({fix, Review, Report}) ->
     iolist_to_binary([
         ~"The reviewer answered in ",
         Review,
-        ~". Fix every finding or say why not, commit, run the checks again, and write a new ",
+        ~". Fix every finding or say why not, run the checks again, and write a new ",
         ~"report of what changed since the last one, its first line PR: and the title.\n\n",
         written(Report)
     ]);
@@ -469,7 +469,7 @@ prompt({back_build, Note, Report}) ->
     iolist_to_binary([
         ~"The operator sent the work back with this note:\n\n",
         Note,
-        ~"\n\nAnswer it, commit, run the checks again, and write a new report, its first line ",
+        ~"\n\nAnswer it, run the checks again, and write a new report, its first line ",
         ~"PR: and the title.\n\n",
         written(Report)
     ]);
@@ -486,9 +486,9 @@ prompt({land_fix, Pr, Branch, Note, Checks, Report}) ->
             none -> [];
             _ -> [~"Its checks, failed ones marked fail, are listed in ", Checks, ~". "]
         end,
-        ~"Fix it in this worktree, commit, run the checks again, and push the branch to ",
-        ~"origin: the pull request follows it, so open no new one. Then write a short report ",
-        ~"of what changed.\n\n",
+        ~"Fix it in this worktree and run the checks again. shikisha commits what you leave ",
+        ~"and pushes the branch, and the pull request follows it, so do not commit, push or ",
+        ~"open a new one. Then write a short report of what changed.\n\n",
         written(Report)
     ]);
 prompt({missing, File}) ->
@@ -588,12 +588,13 @@ implement(Kind, Review, Branch, Task, Report) ->
         ~"\n\nTask:\n\n",
         Task,
         ~"\n\nRead the repository's AGENTS.md or CLAUDE.md first. Implement the task with its ",
-        ~"tests, commit with conventional commit messages, and run the repository's checks. ",
-        ~"Do not push and do not open a pull request. Write only inside this worktree: make ",
+        ~"tests, and run the repository's checks. Do not commit, push or open a pull request: ",
+        ~"when you are done, shikisha commits what you leave in the worktree, with the title ",
+        ~"of your report. Write only inside this worktree: make ",
         ~"no other worktree, branch or clone, and change no other repository. Where the task ",
         ~"needs a change in another repository, leave it and say in the report what that ",
         ~"repository needs. Then write a short report, its first line PR: and a title for ",
-        ~"the pull request as a conventional commit, then what you changed, the commits, the ",
+        ~"the pull request as a conventional commit, then what you changed, the ",
         ~"checks you ran and how each ended, and what is left open.\n\n",
         written(Report)
     ]).
@@ -686,8 +687,9 @@ reason_text(red) -> ~"a check of its pull request failed";
 reason_text(conflict) -> ~"its pull request does not merge cleanly";
 reason_text(merge_failed) -> ~"gh could not merge its pull request";
 reason_text(unwatched) -> ~"gh gave no answer about its pull request";
-reason_text(no_changes) -> ~"its author committed nothing";
+reason_text(no_changes) -> ~"its author changed nothing";
 reason_text(push_failed) -> ~"its branch could not be pushed or its pull request opened";
+reason_text(commit_failed) -> ~"the author's changes could not be committed";
 reason_text(Reason) when is_atom(Reason) -> atom_to_binary(Reason);
 reason_text(Reason) -> text(Reason).
 
@@ -1177,6 +1179,9 @@ handle(Type, land, landing, #{pr := Pr}) when Type =:= internal; Type =:= {timeo
     keep_state_and_data;
 handle(info, {landed, Looked}, landing, Data) ->
     looked(Looked, Data);
+handle(internal, push, pushing, #{cwd := Cwd, branch := Branch, pr := Pr}) when is_binary(Pr) ->
+    _ = spawn_monitor(shikisha_flow, repush, [self(), Cwd, Branch]),
+    keep_state_and_data;
 handle(internal, push, pushing, #{cwd := Cwd, branch := Branch} = Data) ->
     {Title, Body} = pull_request(Data),
     case write_pr(Body, Data) of
@@ -1324,31 +1329,14 @@ finished(briefing, #{step := #{file := Spec}} = Data) ->
         {error, Reason} ->
             again(briefing, Reason, Spec, Data)
     end;
-finished(authoring, #{pr := Pr, step := #{file := Authored}} = Data) when is_binary(Pr) ->
-    case read(Authored, Data) of
-        {ok, _Bin, Read} -> land(Read);
-        {error, Reason} -> again(authoring, Reason, Authored, Data)
-    end;
-finished(authoring, #{kind := task, step := #{file := Authored}} = Data) ->
+finished(authoring, #{kind := Kind, step := #{file := Authored}} = Data) when
+    Kind =:= build; Kind =:= task
+->
     case read(Authored, Data) of
         {ok, _Bin, Read} ->
-            case changed(Read) of
-                true -> gate(ready, diffed(Read));
-                false -> gate(no_changes, Read)
-            end;
-        {error, Reason} ->
-            again(authoring, Reason, Authored, Data)
-    end;
-finished(authoring, #{kind := build, step := #{file := Authored}} = Data) ->
-    case read(Authored, Data) of
-        {ok, _Bin, Read} ->
-            case changed(Read) of
-                true ->
-                    Ready = diffed(Read),
-                    Review = file(Ready, review),
-                    to(reviewing, reviewer, review_prompt(Authored, Review, Ready), Review, Ready);
-                false ->
-                    gate(no_changes, Read)
+            case commit(Read) of
+                ok -> authored(Authored, Read);
+                {error, Out} -> gate(commit_failed, kept(commit, Out, Read))
             end;
         {error, Reason} ->
             again(authoring, Reason, Authored, Data)
@@ -1397,6 +1385,37 @@ finished(shipping, #{step := #{file := Pr}} = Data) ->
         {error, Reason} ->
             again(shipping, Reason, Pr, Data)
     end.
+
+%% A send-back of an open pull request is pushed by the flow; a first
+%% round goes to the reviewer, or to the gate for a task.
+authored(_Authored, #{pr := Pr} = Data) when is_binary(Pr) ->
+    ship(Data);
+authored(_Authored, #{kind := task} = Data) ->
+    case changed(Data) of
+        true -> gate(ready, diffed(Data));
+        false -> gate(no_changes, Data)
+    end;
+authored(Authored, Data) ->
+    case changed(Data) of
+        true ->
+            Ready = diffed(Data),
+            Review = file(Ready, review),
+            to(reviewing, reviewer, review_prompt(Authored, Review, Ready), Review, Ready);
+        false ->
+            gate(no_changes, Data)
+    end.
+
+%% What the author left in the worktree, committed by the flow with the
+%% pull request's title: an author whose commands run in a box cannot write
+%% the repository.
+commit(#{cwd := Cwd} = Data) when is_binary(Cwd) ->
+    {Title, _Body} = pull_request(Data),
+    case shikisha_flow_git:commit(Cwd, Title) of
+        {error, Out} -> {error, Out};
+        _ -> ok
+    end;
+commit(_Data) ->
+    ok.
 
 %% A proposal the conductor wrote goes to the gate; one that cannot be read
 %% is sent back once, and the same text is not read twice.
@@ -1571,20 +1590,32 @@ push(Flow, Cwd, Branch, Title, File) ->
     Flow ! {pushed, Pushed},
     ok.
 
+%% A branch whose pull request is open, pushed again after a send-back.
+-spec repush(pid(), binary(), binary()) -> ok.
+repush(Flow, Cwd, Branch) ->
+    Flow ! {pushed, {again, shikisha_flow_git:push(Cwd, Branch)}},
+    ok.
+
+pushed({again, ok}, Data) ->
+    land(Data);
+pushed({again, {error, Out}}, Data) ->
+    pushed({error, Out}, Data);
 pushed({ok, Url}, Data) ->
     _ = event(Data, #{event => shipped, pr => Url}),
     land(Data#{reason := shipped, pr := Url});
-pushed({error, Out}, #{files := Files} = Data) ->
-    File = file(Data, push),
-    Kept =
-        case file:write_file(File, Out) of
-            ok ->
-                Name = filename:basename(File),
-                Data#{files := (Files -- [Name]) ++ [Name]};
-            {error, _} ->
-                Data
-        end,
-    gate(push_failed, Kept).
+pushed({error, Out}, Data) ->
+    gate(push_failed, kept(push, Out, Data)).
+
+%% What git said, kept in a file of the flow for the gate.
+kept(Kind, Out, #{files := Files} = Data) ->
+    File = file(Data, Kind),
+    case file:write_file(File, Out) of
+        ok ->
+            Name = filename:basename(File),
+            Data#{files := (Files -- [Name]) ++ [Name]};
+        {error, _} ->
+            Data
+    end.
 
 %% The pull request's title and body: the PR line of the newest report that
 %% has one, else the newest commit's subject, else the task; the body is

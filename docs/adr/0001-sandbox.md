@@ -42,12 +42,12 @@ directory, so a box around the CLI has to let all of that in.
      repository with no other repository under it (outside `_build`,
      `deps` and `node_modules`), but for the files in it that load by
      themselves (point 4), read only where they exist;
-   - of a worktree's git, read and write: its own git directory, the objects
-     and the refs and logs under `refs/heads/flow/`. The rest of the
-     repository is read only: its config, hooks, other branches, replace
-     refs, and the files that say where the git directories are (`.git`,
-     `gitdir`, `commondir`, `config.worktree`, made empty where missing). A
-     checkout's `.git` is read only whole, so an agent there cannot commit;
+   - the repository read only whole, a checkout's `.git` and a worktree's
+     repository alike: no object, ref, setting or hook is written from the
+     box. git trusts a loose object whose content does not match its name,
+     so a box that wrote the shared objects could change what the next flow
+     checks out, and `rebar3 get-deps` would run it outside the box. The
+     flow commits instead (point 8);
    - its own namespaces of every kind (`--unshare-all`): no network, so no
      model, no server on 127.0.0.1, no exfiltration; a private `/tmp`; a new
      session; and it dies with the command;
@@ -110,24 +110,25 @@ directory, so a box around the CLI has to let all of that in.
 7. The gate reads a path as pi does: a `file:` URL is the path it names,
    so the gate does not count one as inside the directory and it asks.
 
-## Consequences
+8. The flow commits, not the author. When an author's step of a build or a
+   task ends, the daemon commits everything git does not ignore in the
+   worktree, with the title of the author's report, hooks off
+   (`shikisha_flow_git:commit/2`); after a send-back of an open pull
+   request it pushes the branch as well. Authors are told not to commit or
+   push. A commit that fails stops the flow at a `commit_failed` gate.
 
-- Not yet to be turned on. A box writes the repository's shared objects,
-  and git trusts a loose object whose content does not match its name: an
-  agent can change what the next flow checks out, and `rebar3 get-deps`
-  then runs it outside the box. Until each flow has objects of its own (a
-  clone, or objects imported with `transfer.fsckObjects`), the config
-  gives no agent a box.
+## Consequences
 
 - The questions that remain are the ones worth reading: what leaves the
   box. The rest is reviewed where it already is, in the diff at the gate.
 - A command that needs the network fails in the box; the agent has to say
   so, and the operator runs it or allows it outside.
-- An agent in a box writes branches under `flow/`, its own and other
-  flows'. The daemon pushes only the flow's own branch.
-- Untracked and ignored files are not in the diff. The gate of a build
-  should show them; until it does, the box keeps the known ones read only.
-- A build whose author leaves tracked changes uncommitted is not pushed.
+- An author makes one commit a step, written by the daemon; it cannot
+  split its work into commits, branch or stash in the box. The pull
+  request is squashed, so little is lost.
+- New files are committed with the rest and so are in the diff. Ignored
+  files are not; the box keeps the known files that load by themselves
+  read only, and the gate of a build should list the ignored ones.
 - The rules "a driver never grants a request" and "only the operator
   answers" now read: only the operator answers, by hand or by a standing
   order in their config, and only for calls that stay in a box the daemon

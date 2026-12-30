@@ -549,8 +549,9 @@ gate(#{id := Id} = Info) ->
             conflict -> ~"it does not merge cleanly";
             merge_failed -> ~"gh could not merge it";
             unwatched -> ~"gh gave no answer";
-            no_changes -> ~"the author committed nothing";
+            no_changes -> ~"the author changed nothing";
             push_failed -> ~"the push or the pull request failed";
+            commit_failed -> ~"the author's changes could not be committed";
             round_limit -> ~"out of rounds";
             Other when is_atom(Other) -> atom_to_binary(Other);
             _ -> ~"-"

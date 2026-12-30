@@ -1,7 +1,7 @@
 -module(shikisha_flow_git).
 
 -export([worktree/2, snapshot/2, moved/3, standing/1, repository/2, place/2, diff/2, name/2]).
--export([push/2, subject/1, deps/1]).
+-export([push/2, subject/1, deps/1, commit/2]).
 
 -define(GIT, ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"]).
 -define(OUT_MAX, 65536).
@@ -17,7 +17,9 @@
     "-c",
     "core.hooksPath=/dev/null",
     "-c",
-    "core.fsmonitor=false"
+    "core.fsmonitor=false",
+    "-c",
+    "diff.ignoreSubmodules=all"
 ]).
 -define(SYMREF, ~B"^ref: refs/heads/([A-Za-z0-9][A-Za-z0-9._/-]{0,200})\tHEAD$").
 
@@ -95,6 +97,40 @@ shown(Git, Cwd, Branch) ->
         {_, _, Out} when is_binary(Out), Out =/= <<>> -> {error, ~"changes are not committed"};
         _ -> {error, ~"the flow's branch was not found"}
     end.
+
+%% Commits what an author left in `Cwd`, everything git does not ignore,
+%% with `Message`: authors whose commands run in a box cannot write the
+%% repository (`docs/adr/0001-sandbox.md`). Hooks do not run.
+-spec commit(binary(), binary()) -> committed | unchanged | {error, binary()}.
+commit(Cwd, Message) ->
+    case git() of
+        {ok, Git} ->
+            Steps = [
+                ["-C", Cwd, "add", "--all"],
+                ["-C", Cwd, "diff", "--cached", "--quiet"]
+            ],
+            case [exited(Git, Args) || Args <- Steps] of
+                [{ok, 0, _}, {ok, 0, _}] ->
+                    unchanged;
+                [{ok, 0, _}, {ok, 1, _}] ->
+                    case
+                        exited(Git, ["-C", Cwd, "commit", "--quiet", "--no-verify", "-m", Message])
+                    of
+                        {ok, 0, _} -> committed;
+                        {ok, _, Out} -> {error, Out};
+                        undefined -> {error, ~"git commit did not finish"}
+                    end;
+                [{ok, Status, Out} | _] when Status =/= 0 ->
+                    {error, Out};
+                _ ->
+                    {error, ~"git add did not finish"}
+            end;
+        {error, _} ->
+            {error, ~"git was not found"}
+    end.
+
+exited(Git, Args) ->
+    shikisha_admission:exited(Git, ?HARDENED ++ [chars(Arg) || Arg <- Args], ?PUSH_MAX, ?GIT_MS).
 
 %% The subject of the newest commit in `Cwd`.
 -spec subject(binary()) -> {ok, binary()} | {error, term()}.

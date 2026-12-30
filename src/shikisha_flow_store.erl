@@ -84,6 +84,7 @@
     unwatched,
     no_changes,
     push_failed,
+    commit_failed,
     no_verdict,
     missing,
     too_big,
