@@ -1068,6 +1068,13 @@ commands(Config) ->
         ~"req-1\tBash\ncommand:\n  echo hi\n  rm -rf x\ndescription: Say hi\n",
         iolist_to_binary(Shown)
     ),
+    {ok, Json} = command(Client, ["show", Arg, "--json"]),
+    JsonLine = iolist_to_binary(Json),
+    #{
+        ~"request" := ~"req-1",
+        ~"tool" := ~"Bash",
+        ~"input" := #{~"command" := ~"echo hi\nrm -rf x", ~"description" := ~"Say hi"}
+    } = json:decode(binary:part(JsonLine, 0, byte_size(JsonLine) - 1)),
     Refused = {error, ~"that is not the request that is waiting now, read it again"},
     ?assertEqual(Refused, command(Client, ["allow", Arg, "req-9"])),
     ?assertEqual(Refused, command(Client, ["deny", Arg, "req-9", "no"])),

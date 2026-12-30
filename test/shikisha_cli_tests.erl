@@ -33,6 +33,7 @@ command_test_() ->
                 {new, #{agent => opencode, model => ~"berget/flash", cwd => ~"/w"}}
             },
             {["show", "3"], {show, 3}},
+            {["show", "3", "--json"], {show, 3, json}},
             {["send", "3", "hello", "there"], {send, 3, ~"hello there"}},
             {["send", "3", "a  b"], {send, 3, ~"a  b"}},
             {["send", "3", "", "x"], {send, 3, ~" x"}},
@@ -165,6 +166,8 @@ usage_test_() ->
             ["flow", "nope", "2"],
             ["show"],
             ["show", "3", "req-1"],
+            ["show", "3", "--json", "x"],
+            ["show", "--json", "3"],
             ["send"],
             ["send", "3"],
             ["send", "3", ""],
@@ -243,6 +246,7 @@ request_test_() ->
             {ls, sessions},
             {{new, #{cwd => ~"/w", mode => ~"auto"}}, {start, #{cwd => ~"/w", mode => ~"auto"}}},
             {{show, 3}, sessions},
+            {{show, 3, json}, sessions},
             {{send, 3, ~"hi"}, {send, 3, ~"hi"}},
             {{allow, 3, ~"r"}, {allow, 3, ~"r"}},
             {{deny, 3, ~"r"}, {deny, 3, ~"r"}},
@@ -348,6 +352,26 @@ show_unsafe_test() ->
     ?assertEqual(
         ~"r \tBa sh\ncommand: ls [2J x rm -rf /\n",
         printed(shikisha_cli:reply({show, 7}, [Asking]))
+    ).
+
+show_json_test() ->
+    Input = #{
+        ~"command" => <<"ls\e[2J\tx", 16#2028/utf8, "é 日本 "/utf8, 16#1F600/utf8, 127>>, ~"n" => 3
+    },
+    Asking = (session())#{pending := [request(~"r\n", ~"Bash", Input, ~"ls")]},
+    Line = printed(shikisha_cli:reply({show, 7, json}, [Asking])),
+    ?assertEqual([], [C || <<C>> <= Line, C > 16#7e orelse (C < 16#20 andalso C =/= $\n)]),
+    ?assertEqual($\n, binary:last(Line)),
+    ?assertEqual(
+        #{~"request" => ~"r\n", ~"tool" => ~"Bash", ~"input" => Input},
+        json:decode(binary:part(Line, 0, byte_size(Line) - 1))
+    ),
+    ?assertEqual(
+        {error, ~"no permission request is waiting"},
+        shikisha_cli:reply({show, 7, json}, [(session())#{pending := []}])
+    ),
+    ?assertEqual(
+        {error, ~"that session is gone"}, shikisha_cli:reply({show, 8, json}, [session()])
     ).
 
 reply_test_() ->
