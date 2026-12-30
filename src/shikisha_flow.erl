@@ -6,7 +6,7 @@
 -export([start_link/2, info/1, info/2, decide/2, fetch/2]).
 -export([roles/1, verdict/1, sized/1, proposal/1, plain/1, mode/1, prompt/1]).
 -export([init/1, callback_mode/0, handle_event/4, code_change/4]).
--export([saved/2, look/1, push/5, repush/3]).
+-export([saved/2, look/1, push/6, repush/4]).
 
 -type id() :: pos_integer().
 -type state() ::
@@ -749,6 +749,7 @@ init({Id, Opts}) ->
             base => none,
             branch => none,
             pr => none,
+            shown => none,
             files => [],
             started => erlang:system_time(second),
             ended => none,
@@ -1179,14 +1180,17 @@ handle(Type, land, landing, #{pr := Pr}) when Type =:= internal; Type =:= {timeo
     keep_state_and_data;
 handle(info, {landed, Looked}, landing, Data) ->
     looked(Looked, Data);
-handle(internal, push, pushing, #{cwd := Cwd, branch := Branch, pr := Pr}) when is_binary(Pr) ->
-    _ = spawn_monitor(shikisha_flow, repush, [self(), Cwd, Branch]),
+handle(internal, push, pushing, #{cwd := Cwd, branch := Branch, pr := Pr, shown := Shown}) when
+    is_binary(Pr)
+->
+    _ = spawn_monitor(shikisha_flow, repush, [self(), Cwd, Branch, Shown]),
     keep_state_and_data;
-handle(internal, push, pushing, #{cwd := Cwd, branch := Branch} = Data) ->
+handle(internal, push, pushing, #{cwd := Cwd, branch := Branch, shown := Shown} = Data) ->
     {Title, Body} = pull_request(Data),
     case write_pr(Body, Data) of
         {ok, File, Written} ->
-            _ = spawn_monitor(shikisha_flow, push, [self(), Cwd, Branch, Title, File]),
+            Args = [self(), Cwd, Branch, Shown, Title, File],
+            _ = spawn_monitor(shikisha_flow, push, Args),
             {keep_state, Written};
         {error, Reason} ->
             pushed({error, unicode:characters_to_binary(io_lib:format("~p", [Reason]))}, Data)
@@ -1228,6 +1232,7 @@ code_change(_Old, State, Data, _Extra) ->
         base => none,
         branch => none,
         pr => none,
+        shown => none,
         files => [],
         started => erlang:system_time(second),
         ended => none,
@@ -1581,20 +1586,32 @@ ship(Data) ->
     {next_state, pushing, Data#{step := none}, [{next_event, internal, push}]}.
 
 %% Run in a process of its own: both reach the network.
--spec push(pid(), binary(), binary(), binary(), binary()) -> ok.
-push(Flow, Cwd, Branch, Title, File) ->
+%% gh runs outside the worktree, told the repository by name, so that no
+%% git of its own reads what an author left there.
+-spec push(pid(), binary(), binary(), binary(), binary(), binary()) -> ok.
+push(Flow, Cwd, Branch, Shown, Title, File) ->
     Pushed =
-        case shikisha_flow_git:push(Cwd, Branch) of
-            ok -> shikisha_flow_gh:open(Cwd, Branch, Title, File);
-            {error, Out} -> {error, Out}
+        maybe
+            ok ?= shikisha_flow_git:push(Cwd, Branch, Shown),
+            {ok, Repo} ?= github(Cwd),
+            shikisha_flow_gh:open(Repo, Branch, Title, File)
         end,
     Flow ! {pushed, Pushed},
     ok.
 
+github(Cwd) ->
+    maybe
+        {ok, Url} ?= shikisha_flow_git:origin(Cwd),
+        {ok, Repo} ?= shikisha_flow_gh:repo(Url),
+        {ok, Repo}
+    else
+        _ -> {error, ~"origin is not a repository of github.com"}
+    end.
+
 %% A branch whose pull request is open, pushed again after a send-back.
--spec repush(pid(), binary(), binary()) -> ok.
-repush(Flow, Cwd, Branch) ->
-    Flow ! {pushed, {again, shikisha_flow_git:push(Cwd, Branch)}},
+-spec repush(pid(), binary(), binary(), binary()) -> ok.
+repush(Flow, Cwd, Branch, Shown) ->
+    Flow ! {pushed, {again, shikisha_flow_git:push(Cwd, Branch, Shown)}},
     ok.
 
 pushed({again, ok}, Data) ->
@@ -1857,23 +1874,30 @@ back_prompt(Note, Report, #{kind := _}) -> prompt({back_build, Note, Report}).
 diffed(#{kind := plan} = Data) ->
     Data;
 diffed(#{round := Round, files := Files} = Data) ->
-    Diff = diff(Data),
-    Name = filename:basename(Diff),
-    _ = event(Data, #{event => diff, round => Round, file => Name}),
-    Data#{files := (Files -- [Name]) ++ [Name]}.
-
-diff(#{cwd := Cwd, base := Base} = Data) ->
     Diff = file(Data, diff),
-    Patch =
-        case shikisha_flow_git:diff(Cwd, Base) of
-            {ok, Bin} ->
-                Bin;
-            {error, _} ->
-                <<"The diff could not be written. Read it with: git diff ", Base/binary,
-                    "...HEAD\n">>
-        end,
-    _ = file:write_file(Diff, Patch),
-    Diff.
+    Name = filename:basename(Diff),
+    Shown = diff(Diff, Data),
+    _ = event(Data, #{event => diff, round => Round, file => Name}),
+    Data#{files := (Files -- [Name]) ++ [Name], shown := Shown}.
+
+%% The commit whose diff was written, which is the only one the flow will
+%% push; none where the diff could not be made or written, and then
+%% nothing is pushed.
+diff(Diff, #{cwd := Cwd, base := Base}) when is_binary(Base) ->
+    maybe
+        {ok, Head} ?= shikisha_flow_git:head(Cwd),
+        {ok, Patch} ?= shikisha_flow_git:diff(Cwd, Base, Head),
+        ok ?= file:write_file(Diff, Patch),
+        Head
+    else
+        _ -> unshown(Diff)
+    end;
+diff(Diff, _Data) ->
+    unshown(Diff).
+
+unshown(Diff) ->
+    _ = file:write_file(Diff, ~"The diff could not be made, so this flow cannot push.\n"),
+    none.
 
 %% A step that did not leave what it was asked for is asked once more, and
 %% then goes to the gate as it is.
@@ -1938,7 +1962,9 @@ decided(merge, From, #{pr := Pr, reason := Reason} = Data) when
     replied(From, merge(Data));
 decided(merge, From, _Data) ->
     {keep_state_and_data, [{reply, From, {error, not_green}}]};
-decided(approve, From, #{pr := Pr, reason := ready} = Data) when is_binary(Pr) ->
+decided(approve, From, #{pr := Pr, reason := ready, shown := Shown} = Data) when
+    is_binary(Pr), is_binary(Shown)
+->
     _ = event(Data, #{event => decision, decision => approved}),
     replied(From, ship(Data));
 decided(approve, From, #{pr := Pr}) when is_binary(Pr) ->
@@ -1963,9 +1989,17 @@ decided(approve, From, #{kind := Kind, reason := no_changes} = Data) when
     Kind =:= build; Kind =:= task
 ->
     ended(done, no_changes, #{}, From, Data);
-decided(approve, From, #{kind := Kind} = Data) when Kind =:= build; Kind =:= task ->
+decided(approve, From, #{kind := Kind, reason := commit_failed}) when
+    Kind =:= build; Kind =:= task
+->
+    {keep_state_and_data, [{reply, From, {error, not_committed}}]};
+decided(approve, From, #{kind := Kind, shown := Shown} = Data) when
+    (Kind =:= build orelse Kind =:= task), is_binary(Shown)
+->
     _ = event(Data, #{event => decision, decision => approved}),
     replied(From, ship(Data));
+decided(approve, From, #{kind := Kind}) when Kind =:= build; Kind =:= task ->
+    {keep_state_and_data, [{reply, From, {error, no_diff}}]};
 decided({size, Name}, From, #{kind := plan} = Data) ->
     case shikisha_config:sized(Name) of
         {ok, Size} ->

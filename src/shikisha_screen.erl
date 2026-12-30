@@ -2531,6 +2531,10 @@ reason(use_merge) ->
     ~"its pull request is open: M merges it, x leaves it open";
 reason(not_green) ->
     ~"its pull request's checks have not passed";
+reason(not_committed) ->
+    ~"the author's changes were not committed: send it back or reject it";
+reason(no_diff) ->
+    ~"its diff could not be made, so it cannot be pushed: send it back or reject it";
 reason(not_a_plan) ->
     ~"only a plan flow is built from its gate";
 reason(not_approved) ->

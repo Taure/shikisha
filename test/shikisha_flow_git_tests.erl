@@ -9,8 +9,7 @@ name_test() ->
     ?assertEqual(<<"flow/", Stamp/binary>>, Branch).
 
 %% Without a remote the worktree starts from `main`, never from the branch
-%% the checkout is on, and the diff covers what is committed and what is
-%% not.
+%% the checkout is on, and the diff is of the commits, not the worktree.
 worktree_test_() ->
     {setup, fun repo/0, fun rm/1, fun(Repo) ->
         Main = git(Repo, "rev-parse main"),
@@ -18,7 +17,10 @@ worktree_test_() ->
         {ok, #{root := Root, path := Path, branch := Branch, base := Base}} =
             shikisha_flow_git:worktree(Repo, 3),
         ok = file:write_file(filename:join(Path, "README"), ~"y\n"),
-        {ok, Diff} = shikisha_flow_git:diff(Path, Base),
+        committed = shikisha_flow_git:commit(Path, ~"feat: y"),
+        ok = file:write_file(filename:join(Path, "README"), ~"z\n"),
+        {ok, Head} = shikisha_flow_git:head(Path),
+        {ok, Diff} = shikisha_flow_git:diff(Path, Base, Head),
         None = bin(filename:join(filename:dirname(Repo), "none")),
         ok = file:make_dir(None),
         [
@@ -27,6 +29,7 @@ worktree_test_() ->
             ?_assertNotEqual(Main, git(Repo, "rev-parse HEAD")),
             ?_assertEqual(Branch, git(Path, "rev-parse --abbrev-ref HEAD")),
             ?_assertMatch({_, _}, binary:match(Diff, ~"+y")),
+            ?_assertEqual(nomatch, binary:match(Diff, ~"+z")),
             ?_assertEqual(
                 {error, not_a_repo}, shikisha_flow_git:worktree(None, 4)
             )
@@ -202,28 +205,32 @@ deps_skipped_test() ->
         file:del_dir_r(Dir)
     end.
 
-%% A flow's branch is pushed only as the reviewer's diff showed it: checked
-%% out, nothing tracked uncommitted. Without a remote the push itself fails
-%% after those checks.
+%% A flow's branch is pushed only as the gate's diff showed it: at the
+%% commit shown, checked out, nothing tracked uncommitted, no gitlink
+%% staged. Without a remote the push itself fails after those checks.
 shown_test() ->
     Repo = repo(),
     try
         _ = commit(Repo, "flow/1", ~"work\n"),
+        {ok, Shown} = shikisha_flow_git:head(Repo),
+        Push = fun(Branch) -> shikisha_flow_git:push(Repo, Branch, Shown) end,
         ok = file:write_file(filename:join(Repo, "README"), ~"changed\n"),
-        ?assertEqual(
-            {error, ~"changes are not committed"}, shikisha_flow_git:push(Repo, ~"flow/1")
-        ),
+        ?assertEqual({error, ~"changes are not committed"}, Push(~"flow/1")),
         _ = sh(["git -C ", Repo, " checkout -q -- README"]),
         _ = sh(["git -C ", Repo, " checkout -q main"]),
-        ?assertEqual(
-            {error, ~"HEAD is not the flow's branch"}, shikisha_flow_git:push(Repo, ~"flow/1")
-        ),
-        ?assertEqual(
-            {error, ~"the flow's branch was not found"}, shikisha_flow_git:push(Repo, ~"flow/2")
-        ),
+        ?assertEqual({error, ~"HEAD is not the flow's branch"}, Push(~"flow/1")),
+        ?assertEqual({error, ~"the flow's branch was not found"}, Push(~"flow/2")),
         _ = sh(["git -C ", Repo, " checkout -q flow/1"]),
+        Main = git(Repo, "rev-parse main"),
+        ?assertEqual(
+            {error, ~"the branch moved after its diff was shown"},
+            shikisha_flow_git:push(Repo, ~"flow/1", Main)
+        ),
+        _ = sh(["git -C ", Repo, " update-index --add --cacheinfo 160000,", Main, ",sub"]),
+        ?assertEqual({error, ~"the index differs from the commit shown"}, Push(~"flow/1")),
+        _ = sh(["git -C ", Repo, " read-tree HEAD"]),
         ok = file:write_file(filename:join(Repo, "untracked"), ~"x\n"),
-        {error, Pushed} = shikisha_flow_git:push(Repo, ~"flow/1"),
+        {error, Pushed} = Push(~"flow/1"),
         ?assertEqual(nomatch, binary:match(Pushed, ~"committed")),
         ?assertNotEqual(nomatch, binary:match(Pushed, ~"origin"))
     after
@@ -274,8 +281,39 @@ nested_test() ->
         ?assertMatch({error, _}, shikisha_flow_git:commit(Repo, ~"feat: nested")),
         ?assertNot(filelib:is_file(Marker)),
         ?assertEqual(nomatch, binary:match(git(Repo, "ls-files --stage"), ~"160000")),
-        ?assertMatch({ok, _}, shikisha_flow_git:diff(Repo, git(Repo, "rev-parse HEAD"))),
+        ?assertMatch({ok, _}, shikisha_flow_git:diff(Repo, git(Repo, "rev-parse HEAD"), ~"HEAD")),
         ?assertNot(filelib:is_file(Marker))
+    after
+        rm(Repo)
+    end.
+
+%% A `git add` whose output runs past what the daemon reads is taken as
+%% failed, and the gitlinks it staged are taken out of the index again.
+flood_test() ->
+    Repo = repo(),
+    try
+        Sub = filename:join(Repo, "sub"),
+        ok = file:make_dir(Sub),
+        _ = sh(["git -C ", Sub, " init -q"]),
+        _ = sh([
+            "git -C ",
+            Sub,
+            " -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m s"
+        ]),
+        Long = binary:copy(~"d", 200),
+        [
+            begin
+                Dir = filename:join(Repo, <<Long/binary, (integer_to_binary(N))/binary>>),
+                ok = file:make_dir(Dir),
+                ok = file:write_file(filename:join(Dir, ".git"), ["gitdir: ", Sub, "/.git\n"])
+            end
+         || N <- lists:seq(1, 80)
+        ],
+        ?assertEqual(
+            {error, ~"git add did not finish"}, shikisha_flow_git:commit(Repo, ~"feat: flood")
+        ),
+        ?assertEqual(nomatch, binary:match(git(Repo, "ls-files --stage"), ~"160000")),
+        ?assertNot(filelib:is_file(filename:join([Repo, ".git", "index.lock"])))
     after
         rm(Repo)
     end.

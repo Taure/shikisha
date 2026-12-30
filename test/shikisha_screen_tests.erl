@@ -1771,6 +1771,11 @@ reason_test() ->
     ),
     ?assertEqual(~"no permission request is waiting", shikisha_screen:reason(nothing_pending)),
     ?assertEqual(~"nothing to interrupt", shikisha_screen:reason(idle)),
+    ?assertMatch(
+        <<"the author's changes were not committed", _/binary>>,
+        shikisha_screen:reason(not_committed)
+    ),
+    ?assertMatch(<<"its diff could not be made", _/binary>>, shikisha_screen:reason(no_diff)),
     ?assertEqual(~"that session has exited", shikisha_screen:reason(exited)),
     ?assertEqual(~"that session is gone", shikisha_screen:reason(not_found)),
     ?assertEqual(

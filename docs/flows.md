@@ -302,7 +302,7 @@ The flow's files are in `.shikisha/flows/` of the worktree:
 
     plan.md          the approved plan, copied from the plan flow
     report-1.md      what the author did and its checks
-    diff-1.md        `git diff <base>`, written by the flow
+    diff-1.md        `git diff <base> <head>`, written by the flow
     review-1.md
     pr.md            the pull request's body, written by the flow
     push-1.md        what a failed push or `gh pr create` said
@@ -322,12 +322,16 @@ request. `REVISE` asks the author to fix and report again. Sent back after
 its pull request is open, the author fixes the worktree, the flow commits
 it and comes to the gate as `ready` with the new diff, and approving pushes
 the branch again. A worktree that holds another git repository is not
-committed.
+committed. A failed commit cannot be approved, and neither can a gate whose
+diff could not be made: send it back or reject it.
 
 Approving at the gate moves the flow to `pushing`, where the daemon itself,
 not an agent, runs `git push --set-upstream origin flow/<stamp>` from the
-worktree and then `gh pr create --head=flow/<stamp> --title=... --body-file=pr.md`
-there. Only a branch named `flow/` is pushed, and never with force. The
+worktree and then `gh pr create --repo=<owner>/<name> --head=flow/<stamp>
+--title=... --body-file=pr.md` from `/`, the repository read from origin's
+URL, which has to be one of github.com. Only a branch named `flow/` is
+pushed, never with force, and only at the commit whose diff the gate
+showed. The
 title is the last `PR:` line of the reports (one that starts with `-` is
 not taken), else the last commit's subject, else the first line of the
 task; the body is the reports. The URL `gh` prints is taken only through

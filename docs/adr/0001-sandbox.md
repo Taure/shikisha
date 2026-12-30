@@ -102,10 +102,14 @@ directory, so a box around the CLI has to let all of that in.
 
 6. The daemon's own git ignores replace refs, hooks and an fsmonitor
    (`--no-replace-objects`, `core.hooksPath=/dev/null`,
-   `core.fsmonitor=false`) whatever a repository says, and pushes a flow's
-   branch only when `HEAD` is that branch and no tracked file differs from
-   it: what is pushed is what the reviewer's diff showed. The diff is text
-   whatever a `.gitattributes` says (`--text --no-textconv`).
+   `core.fsmonitor=false`) whatever a repository says. The diff at the gate
+   is of two commits, the base and the `HEAD` it was made at, never of the
+   worktree, and is text whatever a `.gitattributes` says (`--text
+   --no-textconv`). The flow keeps that commit and pushes a flow's branch
+   only when `HEAD` and the branch are still it, no tracked file differs
+   and the index matches it, a gitlink included: what is pushed is what the
+   gate showed. Where no diff could be made or written, approve is refused.
+   `gh` runs from `/` with `--repo`, so it runs no git in the worktree.
 
 7. The gate reads a path as pi does: a `file:` URL is the path it names,
    so the gate does not count one as inside the directory and it asks.
@@ -114,11 +118,12 @@ directory, so a box around the CLI has to let all of that in.
    task ends, the daemon commits everything git does not ignore in the
    worktree, with the title of the author's report, hooks off
    (`shikisha_flow_git:commit/2`). Authors are told not to commit or push.
-   A commit that fails stops the flow at a `commit_failed` gate. A worktree
-   that holds another repository is never committed: to see whether a
-   gitlink is dirty, git runs in it with that repository's own settings, a
-   filter among them, so the daemon keeps every gitlink out of the index
-   and its `diff` and `status` ignore submodules. A send-back of an open
+   A commit that fails stops the flow at a `commit_failed` gate, where
+   approve is refused, and takes the index back to `HEAD`, its lock
+   removed. A worktree that holds another repository is never committed:
+   to see whether a gitlink is dirty, git runs in it with that repository's
+   own settings, a filter among them, so the daemon keeps every gitlink out
+   of the index and its `diff` and `status` ignore submodules. A send-back of an open
    pull request comes to the gate with its diff, and the daemon pushes it
    only on approve.
 
@@ -139,3 +144,8 @@ directory, so a box around the CLI has to let all of that in.
   order in their config, and only for calls that stay in a box the daemon
   set up and checked.
 - macOS and agents other than pi have no box; they ask as before.
+- Not to be turned on yet. The daemon writes the gate's diff, `pr.md` and
+  the other files of a flow into `.shikisha/flows/` of the worktree, which
+  the box can write: an author can plant a link or a read-only file there
+  and so forge the diff the gate shows or have the daemon write through
+  the link. The daemon's files move out of the worktree first.

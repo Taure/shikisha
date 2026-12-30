@@ -293,11 +293,16 @@ console is a client that attaches over a unix socket and can detach.
   in `pr.md`. The flow, not the author, commits what an author leaves
   when its step ends (`shikisha_flow_git:commit/2`, hooks off), never
   with a gitlink in the index: git runs a nested repository's own settings
-  to see whether it is dirty. A send-back of an open pull request comes to
-  the gate with its diff and is pushed only on approve. An author that
+  to see whether it is dirty; a failed commit takes the index back to
+  `HEAD`. A send-back of an open pull request comes to the gate with its
+  diff and is pushed only on approve. The gate's diff is of commits, and
+  the push only of the commit it showed (`push/3`); no diff, or a
+  `commit_failed` gate, cannot be approved. `gh pr create` runs from `/`
+  with `--repo`. An author that
   changed nothing gets a `no_changes` gate and no pull request. Keep
   `branch_test_`, `opened_test_`, `commit_test`, `nested_test`,
-  `gitlink_test`, `flow_ship` and `flow_land` passing.
+  `gitlink_test`, `flood_test`, `shown_test`, `flow_ship` and `flow_land`
+  passing.
 - A box is an allow list, never `--ro-bind / /`: no `/mnt` (`cmd.exe` on
   WSL), `/run` or `/var` (docker and session-bus sockets), home only for the
   toolchains, git's settings and the rebar3 cache, read only,
