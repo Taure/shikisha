@@ -1,6 +1,7 @@
 -module(shikisha_flow).
 -behaviour(gen_statem).
 
+-include_lib("kernel/include/file.hrl").
 -include_lib("kernel/include/logger.hrl").
 
 -export([start_link/2, info/1, info/2, decide/2, fetch/2]).
@@ -28,6 +29,7 @@
 
 %% Every token of a review is read again by the author, and the reviewer's
 %% own context grows with it each round.
+-define(VETO_MS, 900000).
 -define(FINDINGS,
     ~"Findings only: no summary of what you read, no praise, nothing about what is fine; at most ten, a few lines each. "
 ).
@@ -51,7 +53,12 @@
     repo => binary()
 }.
 -type decision() ::
-    approve | merge | {reject, binary()} | {back, binary()} | {size, shikisha_config:size()}.
+    approve
+    | merge
+    | hold
+    | {reject, binary()}
+    | {back, binary()}
+    | {size, shikisha_config:size()}.
 -type opts() :: #{
     resume => shikisha_flow_store:entry(),
     kind => term(),
@@ -88,8 +95,12 @@
     branch := binary() | none,
     base := binary() | none,
     pr := binary() | none,
-    files := [binary()]
+    files := [binary()],
+    order := order()
 }.
+%% What a standing order does with the flow: nothing yet, held by the
+%% operator, shipped by an order, or merging under it at a time.
+-type order() :: none | held | {by, binary()} | {merging, binary(), integer()}.
 -type prompt() ::
     {brief, binary()}
     | {author, binary(), binary()}
@@ -98,7 +109,7 @@
     | {back, binary(), binary()}
     | {build, binary(), binary(), binary()}
     | {task, binary(), binary(), binary()}
-    | {build_reviewer, binary(), binary(), binary(), binary()}
+    | {build_reviewer, binary(), binary(), binary(), binary(), binary()}
     | {fix, binary(), binary()}
     | {back_build, binary(), binary()}
     | {land_fix, binary(), binary(), binary(), binary() | none, binary()}
@@ -443,7 +454,7 @@ prompt({build, Branch, Task, Report}) ->
     implement(~"build", ~"A different model reviews your work.", Branch, Task, Report);
 prompt({task, Branch, Task, Report}) ->
     implement(~"task", ~"The operator reads the diff; there is no reviewer.", Branch, Task, Report);
-prompt({build_reviewer, Task, Report, Diff, Review}) ->
+prompt({build_reviewer, Task, Report, Diff, Review, Nonce}) ->
     iolist_to_binary([
         ~"You are the reviewer in a shikisha build flow. A different model implemented this task:\n\n",
         Task,
@@ -454,7 +465,11 @@ prompt({build_reviewer, Task, Report, Diff, Review}) ->
         ~". Read both and the code they touch. Challenge the work: bugs, missing tests, rules ",
         ~"of the repository it breaks, ranked by severity, each with what would break and a fix. ",
         ?FINDINGS,
+        ~"Start each finding with its severity: [CRITICAL], [HIGH], [MEDIUM] or [LOW]. ",
         ~"Change no file other than the review. ",
+        ~"The line before the last must be exactly HIGHEST ",
+        Nonce,
+        ~": and the severity of the worst finding in lower case, or none. ",
         ~"The last line of the review must be exactly VERDICT: ACCEPT or VERDICT: REVISE.\n\n",
         written(Review)
     ]);
@@ -711,7 +726,18 @@ callback_mode() ->
 init({Id, #{resume := #{id := Id, state := State} = Entry}}) ->
     ok = pg:join(shikisha, watchers, self()),
     Given = maps:merge(
-        #{spec => none, ended => none, held => none, kept => Entry, quiet => 0, shown => none},
+        #{
+            spec => none,
+            ended => none,
+            held => none,
+            kept => Entry,
+            quiet => 0,
+            shown => none,
+            order => held,
+            nonce => none,
+            root => none,
+            promoted => false
+        },
         maps:without([state], Entry)
     ),
     resume(Id, State, homed(Given));
@@ -752,7 +778,11 @@ init({Id, Opts}) ->
             seen => none,
             proposal => none,
             children => #{},
-            quiet => 0
+            quiet => 0,
+            order => none,
+            nonce => none,
+            root => root(Kind, Cwd),
+            promoted => maps:get(promoted, Opts, false) =:= true
         },
         initial(started(Kind, Data))
     else
@@ -1127,8 +1157,14 @@ handle({call, From}, {file, Name}, _State, #{files := Files, home := Home}) ->
             false -> {error, no_file}
         end,
     {keep_state_and_data, [{reply, From, Reply}]};
+handle({call, From}, {decide, hold}, State, Data) when
+    State =/= done, State =/= rejected, State =/= failed
+->
+    _ = event(Data, #{event => decision, decision => held}),
+    notify(Data),
+    {keep_state, Data#{order => held}, [{reply, From, ok}, {{timeout, order}, cancel}]};
 handle({call, From}, {decide, Decision}, at_gate, Data) ->
-    decided(Decision, From, Data);
+    took(decided(Decision, From, Data#{order => held}));
 handle({call, From}, {decide, {reject, _} = Decision}, waiting, Data) ->
     decided(Decision, From, Data);
 handle({call, From}, {decide, _}, State, _Data) when
@@ -1215,6 +1251,23 @@ handle(info, {'DOWN', _Ref, process, _Pid, Reason}, landing, _Data) when Reason 
 handle(info, {'DOWN', _Ref, process, _Pid, Reason}, merging, Data) when Reason =/= normal ->
     merged({error, ~"the merge stopped before gh answered"}, Data);
 handle(info, _Other, _State, _Data) ->
+    keep_state_and_data;
+handle(internal, {order, approve, Name}, at_gate, #{reason := accepted} = Data) ->
+    _ = event(Data, #{event => decision, decision => approved, order => Name}),
+    ship(Data#{order => {by, Name}});
+handle(internal, {order, _, _}, _State, _Data) ->
+    keep_state_and_data;
+handle({timeout, order}, {merge, Name}, at_gate, #{reason := green, pr := Pr} = Data) when
+    is_binary(Pr)
+->
+    case {maps:get(order, Data, none), covering(Data)} of
+        {{merging, Name, _}, {ok, #{name := Name}}} ->
+            _ = event(Data, #{event => decision, decision => merge, order => Name}),
+            merge(Data#{order => {by, Name}});
+        _ ->
+            keep_state_and_data
+    end;
+handle({timeout, order}, _, _State, _Data) ->
     keep_state_and_data;
 handle({timeout, poll}, poll, State, Data) when ?WORKING(State) ->
     case checked(State, Data) of
@@ -1385,9 +1438,7 @@ finished(authoring, #{kind := Kind, step := #{file := Authored}} = Data) when
 finished(authoring, #{step := #{file := Authored}} = Data) ->
     case read(Authored, Data) of
         {ok, Bin, Read} ->
-            Ready = diffed(planned(Bin, Read)),
-            Review = file(Ready, review),
-            to(reviewing, reviewer, review_prompt(Authored, Review, Ready), Review, Ready);
+            reviewer(Authored, diffed(planned(Bin, Read)));
         {error, Reason} ->
             again(authoring, Reason, Authored, Data)
     end;
@@ -1440,9 +1491,7 @@ authored(_Authored, #{kind := task} = Data) ->
 authored(Authored, Data) ->
     case changed(Data) of
         true ->
-            Ready = diffed(Data),
-            Review = file(Ready, review),
-            to(reviewing, reviewer, review_prompt(Authored, Review, Ready), Review, Ready);
+            reviewer(Authored, diffed(Data));
         false ->
             gate(no_changes, Data)
     end.
@@ -1547,7 +1596,7 @@ begin_proposed(#{dir := Dir, cwd := Cwd, size := Size, seen := Seen}) ->
     maybe
         {ok, Bin} ?= shikisha_flow_file:written(File),
         true ?= shikisha_flow_file:sha256(Bin) =:= Seen orelse {error, proposal_changed},
-        {ok, #{kind := Kind, title := Title, repo := Named, spec := Spec}} ?=
+        {ok, #{kind := Proposed, title := Title, repo := Named, spec := Spec}} ?=
             case proposal(Bin) of
                 {ok, Given} -> {ok, Given};
                 {error, _} -> {error, invalid_proposal}
@@ -1560,17 +1609,43 @@ begin_proposed(#{dir := Dir, cwd := Cwd, size := Size, seen := Seen}) ->
                 none -> medium;
                 _ -> Size
             end,
+        Kind = reviewed_kind(Proposed, Repo, Sized),
         {ok, Child} ?=
             case Kind of
                 plan ->
                     shikisha_flows:start(#{kind => plan, cwd => Repo, task => Task});
                 _ ->
                     shikisha_flows:start_spec(#{
-                        kind => Kind, cwd => Repo, spec => Spec, size => Sized, task => Title
+                        kind => Kind,
+                        cwd => Repo,
+                        spec => Spec,
+                        size => Sized,
+                        task => Title,
+                        promoted => Kind =/= Proposed
                     })
             end,
         {ok, Child, Kind, Repo}
     end.
+
+%% A task a standing order covers starts as a build: an order acts only on
+%% reviewed work.
+reviewed_kind(task, Repo, Size) ->
+    Orders = shikisha_orders:current(),
+    Covered =
+        case shikisha_flow_git:main(Repo) of
+            {ok, Main} ->
+                shikisha_orders:covers(
+                    Orders, #{kind => task, size => Size, repo => Main}, erlang:system_time(second)
+                );
+            {error, _} ->
+                none
+        end,
+    case Covered of
+        {ok, _} -> build;
+        none -> task
+    end;
+reviewed_kind(Kind, _Repo, _Size) ->
+    Kind.
 
 %% A flow a conductor proposed tells the conductor when it waits on the
 %% operator or ends. When one fails while the conductor talks, the proposal
@@ -1874,7 +1949,12 @@ checks_file(#{files := Files} = Data) ->
 
 merge(#{pr := Pr} = Data) ->
     Self = self(),
-    _ = spawn_monitor(fun() -> Self ! {merged, shikisha_flow_gh:merge(Pr)} end),
+    Head =
+        case Data of
+            #{order := {by, _}, shown := Shown} when is_binary(Shown) -> Shown;
+            _ -> none
+        end,
+    _ = spawn_monitor(fun() -> Self ! {merged, shikisha_flow_gh:merge(Pr, Head)} end),
     notify(Data),
     {next_state, merging, Data#{step := none}, []}.
 
@@ -1903,10 +1983,23 @@ first_line(Bin) ->
 authored(#{kind := plan} = Data) -> file(Data, plan);
 authored(#{kind := _} = Data) -> file(Data, report).
 
+%% The reviewer's step. A review left from before is deleted, and the
+%% prompt carries a nonce the review's severity line must repeat: a review
+%% another agent wrote never clears a standing order.
+reviewer(Authored, Data) ->
+    Review = file(Data, review),
+    _ =
+        case file:read_link_info(Review) of
+            {ok, #file_info{type = regular}} -> file:delete(Review);
+            _ -> ok
+        end,
+    Next = Data#{nonce => binary:encode_hex(crypto:strong_rand_bytes(8), lowercase)},
+    to(reviewing, reviewer, review_prompt(Authored, Review, Next), Review, Next).
+
 review_prompt(Plan, Review, #{kind := plan, task := Task}) ->
     prompt({reviewer, Task, Plan, Review});
 review_prompt(Report, Review, #{kind := build, task := Task} = Data) ->
-    prompt({build_reviewer, Task, Report, own(Data, diff), Review}).
+    prompt({build_reviewer, Task, Report, own(Data, diff), Review, maps:get(nonce, Data, <<>>)}).
 
 revise_prompt(Review, Plan, #{kind := plan}) -> prompt({revise, Review, Plan});
 revise_prompt(Review, Report, #{kind := build}) -> prompt({fix, Review, Report}).
@@ -2082,7 +2175,7 @@ reread(From, #{dir := Dir} = Data) ->
     case shikisha_flow_file:written(File) of
         {ok, Bin} ->
             case proposed(Bin, shikisha_flow_file:sha256(Bin), File, Data) of
-                {next_state, State, Next} -> {next_state, State, Next, [Reply]};
+                {next_state, State, Next, Actions} -> {next_state, State, Next, [Reply | Actions]};
                 {keep_state, Next} -> {keep_state, Next, [Reply]}
             end;
         {error, _} ->
@@ -2108,8 +2201,125 @@ ended(State, Decision, Extra, From, Data) ->
 
 gate(Reason, Data) ->
     _ = event(Data, #{event => gate, reason => Reason}),
-    notify(Data),
-    {next_state, at_gate, Data#{reason := Reason, step := none}}.
+    Gated = Data#{reason := Reason, step := none},
+    {Next, Actions} = standing(Gated),
+    notify(Next),
+    {next_state, at_gate, Next, Actions}.
+
+%% What a standing order does at this gate (`shikisha_orders`): approve an
+%% accepted build at once, or merge a green pull request it shipped after the
+%% veto window. Nothing for a flow the operator held, or no order covers.
+standing(#{reason := accepted, kind := build, shown := Shown, pr := none} = Data) when
+    is_binary(Shown)
+->
+    case maps:get(order, Data, none) of
+        held ->
+            {Data, []};
+        _ ->
+            case ordered(Data) of
+                {ok, Name} -> {Data, [{next_event, internal, {order, approve, Name}}]};
+                {no, Why} -> {unordered(Why, Data), []}
+            end
+    end;
+standing(#{reason := green} = Data) ->
+    case {maps:get(order, Data, none), covering(Data)} of
+        {{by, Name}, {ok, #{name := Name}}} ->
+            At = erlang:system_time(second) + veto() div 1000,
+            _ = event(Data, #{event => ordered, act => merge, order => Name, at => At}),
+            {Data#{order => {merging, Name, At}}, [{{timeout, order}, veto(), {merge, Name}}]};
+        _ ->
+            {Data, []}
+    end;
+standing(Data) ->
+    {Data, []}.
+
+%% A decision of the operator's at a gate takes the flow over: no order acts
+%% on it after that, and a merge an order had timed is called off.
+took({next_state, State, Data, Actions}) ->
+    {next_state, State, Data, [{{timeout, order}, cancel} | Actions]};
+took({keep_state, Data, Actions}) ->
+    {keep_state, Data, [{{timeout, order}, cancel} | Actions]};
+took(Other) ->
+    Other.
+
+unordered(none, Data) ->
+    Data;
+unordered(Why, Data) ->
+    _ = event(Data, #{event => unordered, reason => Why}),
+    Data.
+
+%% An order covers the build, its review clears it and its diff touches no
+%% protected path.
+ordered(#{cwd := Cwd, base := Base, shown := Shown, nonce := Nonce} = Data) when
+    is_binary(Base), is_binary(Nonce)
+->
+    maybe
+        {ok, #{name := Name} = Order} ?= covering(Data),
+        {ok, Review} ?= reviewed(Data),
+        true ?=
+            shikisha_orders:cleared(shikisha_orders:highest(Review, Nonce)) orelse {no, severity},
+        {ok, Paths} ?=
+            case shikisha_flow_git:names(Cwd, Base, Shown) of
+                {ok, P} -> {ok, P};
+                {error, _} -> {no, no_paths}
+            end,
+        true ?=
+            shikisha_orders:small(Paths, filelib:file_size(own(Data, diff))) orelse
+            {no, too_large},
+        none ?=
+            case shikisha_orders:protected(Paths, Order) of
+                none -> none;
+                {ok, _} -> {no, protected}
+            end,
+        {ok, Name}
+    end;
+ordered(_Data) ->
+    {no, no_base}.
+
+%% The order that covers this build now, if any: of its repository, kind
+%% and size, not run out.
+covering(#{root := Repo, size := Size} = Data) when is_binary(Repo) ->
+    Kind =
+        case maps:get(promoted, Data, false) of
+            true -> task;
+            false -> build
+        end,
+    case
+        shikisha_orders:covers(
+            shikisha_orders:current(),
+            #{kind => Kind, size => Size, repo => Repo},
+            erlang:system_time(second)
+        )
+    of
+        {ok, Order} -> {ok, Order};
+        none -> {no, none}
+    end;
+covering(_Data) ->
+    {no, none}.
+
+%% The main checkout of the repository a build or task starts in, read
+%% once, before any agent has written in it.
+root(Kind, Cwd) when (Kind =:= build orelse Kind =:= task), is_binary(Cwd) ->
+    case shikisha_flow_git:main(Cwd) of
+        {ok, Main} -> Main;
+        {error, _} -> none
+    end;
+root(_Kind, _Cwd) ->
+    none.
+
+%% The review as the flow kept it when it read the verdict, not the file in
+%% the worktree, which an agent can write since.
+reviewed(Data) ->
+    case shikisha_flow_file:written(own(Data, review)) of
+        {ok, Bin} -> {ok, Bin};
+        {error, _} -> {no, no_review}
+    end.
+
+veto() ->
+    case application:get_env(shikisha, order_veto_ms) of
+        {ok, Ms} when is_integer(Ms), Ms >= 0 -> Ms;
+        _ -> ?VETO_MS
+    end.
 
 failed(Reason, Data) ->
     ?LOG_WARNING(#{msg => flow_failed, flow => maps:get(id, Data), reason => Reason}),
@@ -2313,8 +2523,14 @@ described(State, #{id := Id, round := Round, reason := Reason, cwd := Cwd, dir :
         builds => builds(Kind, Size, maps:get(proposal, Data)),
         proposal => maps:get(proposal, Data),
         sessions => Sessions,
-        from => From
+        from => From,
+        order => shown_order(maps:get(order, Data, none))
     }.
+
+shown_order(held) -> held;
+shown_order({by, Name}) -> {by, Name};
+shown_order({merging, Name, At}) -> {merging, Name, At};
+shown_order(_) -> none.
 
 %% The agents and models a build of the plan would run, or the flow a
 %% conductor's proposal would start.

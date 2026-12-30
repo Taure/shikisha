@@ -1209,7 +1209,8 @@ shell_flow(Config) ->
             ~"-",
             ~"-",
             ~"-",
-            ~"200"
+            ~"200",
+            ~"-"
         ],
         fields(string:trim(Listed))
     ),

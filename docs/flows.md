@@ -236,7 +236,11 @@ A review ends with one line:
     VERDICT: ACCEPT
 
 or `VERDICT: REVISE`, after findings ranked by severity, each with
-`file:line`, what breaks and a fix. shikisha reads only that line. `REVISE`
+`file:line`, what breaks and a fix. shikisha reads only that line for the
+verdict. A build's reviewer also tags each finding `[CRITICAL]`, `[HIGH]`,
+`[MEDIUM]` or `[LOW]` and writes `HIGHEST <nonce>: <severity>` (or `none`)
+on the line before it, with the nonce of its prompt; a standing order reads
+those (see below). `REVISE`
 sends the review to the author as the next round. A review without a verdict
 line is asked again once, then goes to the gate as it is.
 
@@ -390,6 +394,31 @@ Nothing merges without `M`, a shifted key so that `m`, which switches a
 session's mode in the list, is never a merge. `gh pr create` that prints
 no pull request of github.com is a `push_failed` gate with what it printed.
 
+## Standing orders
+
+An order in the config's `orders` (`docs/adr/0002-standing-orders.md`,
+`shikisha_orders`) lets a small build of a repository it names go on
+without the operator:
+
+    "orders": [
+      {"name": "own-tools", "repos": ["/home/me/src/shikisha"],
+       "kinds": ["build", "task"], "sizes": ["small"], "until": "2027-01-06",
+       "protect": ["src/shikisha_conn.erl", "src/shikisha_sandbox.erl",
+                   "src/shikisha_orders.erl", "src/shikisha_flow.erl",
+                   "src/shikisha_flow_git.erl", "src/shikisha_flow_gh.erl",
+                   "src/shikisha_config.erl", "src/shikisha_pi.erl"]}
+    ]
+
+An `accepted` build whose review ends with `HIGHEST <nonce>: none`, `low`
+or `medium` (the nonce is the one in the reviewer's prompt) and tags no
+finding `[HIGH]` or `[CRITICAL]`, and whose commit changes at most 25
+paths, none protected, in a diff of at most 128 KB, is approved at once.
+Once its pull request is `green`, it is merged after 15 minutes, only at
+the commit that was shown. `shikisha flow hold ID` holds a flow: no order
+acts on it again. Any other decision at a gate does the same, and so does
+a daemon restart. An order ends with its `until` day, at most 30 days out;
+a config file that is gone or broken revokes every order.
+
 ## Plans read the default branch
 
 A plan is written against the code its build will start from. In
@@ -456,6 +485,7 @@ so no path from a console reaches the disk.
 | `shikisha flow build DIR TEXT`, `shikisha flow build --plan ID` | start a build flow, from a text or an approved plan |
 | `shikisha flow task DIR TEXT` | start a task flow: a build without a reviewer |
 | `shikisha flow merge ID` | squash-merge the pull request of a flow whose checks passed |
+| `shikisha flow hold ID` | no standing order acts on the flow again |
 | `shikisha flow review DIR [PR]` | start a review flow |
 | `shikisha flows` | list the flows, one per line |
 | `shikisha flow approve ID` | approve at the gate |

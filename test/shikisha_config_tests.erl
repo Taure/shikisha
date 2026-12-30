@@ -109,6 +109,33 @@ notified(Json) ->
         {ok, _, Skipped} -> {skipped, Skipped}
     end.
 
+%% Standing orders are read with the rest of the file; one that is wrong is
+%% left out and named, and what is taken reaches the flows.
+orders_test() ->
+    _ = application:load(shikisha),
+    {{Y, M, D}, _} = calendar:system_time_to_universal_time(
+        erlang:system_time(second) + 3 * 86400, second
+    ),
+    Until = iolist_to_binary(io_lib:format("~4..0B-~2..0B-~2..0B", [Y, M, D])),
+    Json = json:encode(#{
+        orders => [
+            #{name => ~"own", repos => [~"/w/shikisha"], kinds => [~"build"], until => Until},
+            #{name => ~"old", repos => [~"/w/kanpan"], kinds => [~"build"], until => ~"2020-01-01"}
+        ]
+    }),
+    {ok, Config, [~"orders: old"]} = shikisha_config:decode(iolist_to_binary(Json)),
+    ?assertMatch(#{orders := [#{name := ~"own", sizes := [small], protect := []}]}, Config),
+    ?assertMatch({ok, #{orders := []}, []}, shikisha_config:decode(~"{}")),
+    try
+        ok = shikisha_config:take(Config),
+        ?assertMatch([#{name := ~"own"}], shikisha_orders:current()),
+        %% A config file that is gone revokes every order.
+        ok = shikisha_config:load(~"/nonexistent/shikisha/config.json"),
+        ?assertEqual([], shikisha_orders:current())
+    after
+        application:unset_env(shikisha, orders)
+    end.
+
 %% What the file sets takes effect, and a model it names in a pair may be
 %% given to that agent as well as those it lists.
 take_test() ->

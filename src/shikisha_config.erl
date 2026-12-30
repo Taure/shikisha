@@ -16,7 +16,8 @@
     flows := #{key() => pair()},
     conductor := role() | none,
     sandbox := sandbox(),
-    notify := [string()] | none
+    notify := [string()] | none,
+    orders := [shikisha_orders:order()]
 }.
 %% The agents whose commands run in a box, and the calls a standing order
 %% lets through there (`docs/adr/0001-sandbox.md`).
@@ -76,7 +77,7 @@ path() ->
 -spec load() -> ok.
 load() ->
     case path() of
-        none -> ok;
+        none -> revoked();
         Path -> load(Path)
     end.
 
@@ -92,14 +93,19 @@ load(Path) ->
                     ignored(Reason)
             end;
         none ->
-            ok;
+            revoked();
         {error, Reason} ->
             ignored(Reason)
     end.
 
+%% A file that is gone, or cannot be read, leaves no standing order in
+%% force: an operator revokes one by breaking the file as by editing it.
 ignored(Reason) ->
     ?LOG_WARNING(#{msg => config_ignored, reason => Reason}),
-    ok.
+    revoked().
+
+revoked() ->
+    application:set_env(shikisha, orders, []).
 
 read(Path) ->
     case file:read_link_info(Path) of
@@ -128,8 +134,11 @@ read(Path) ->
 decode(Bytes) ->
     try json:decode(Bytes) of
         #{} = Json ->
-            {ok, Config, Skipped} = decoded(Json),
-            {ok, Config, Skipped};
+            try
+                decoded(Json)
+            catch
+                error:_ -> {error, not_an_object}
+            end;
         _ ->
             {error, not_an_object}
     catch
@@ -154,7 +163,11 @@ decoded(Json) ->
             {ok, Command} -> {Command, []};
             error -> {none, [~"notify"]}
         end,
+    {Orders, Unordered} = shikisha_orders:decode(
+        maps:get(~"orders", Json, null), erlang:system_time(second)
+    ),
     Config = #{
+        orders => Orders,
         models => models(maps:get(~"models", Json, #{})),
         families => Families,
         flows => Flows,
@@ -162,7 +175,7 @@ decoded(Json) ->
         sandbox => sandbox(maps:get(~"sandbox", Json, #{})),
         notify => Notify
     },
-    {ok, Config, Skipped ++ Unled ++ Unheard}.
+    {ok, Config, Skipped ++ Unled ++ Unheard ++ Unordered}.
 
 %% The command that tells the operator what waits: a program by its full
 %% path and its fixed arguments, text all of it.
@@ -256,9 +269,11 @@ take(#{
     flows := Flows,
     conductor := Conductor,
     sandbox := Sandbox,
-    notify := Notify
+    notify := Notify,
+    orders := Orders
 }) ->
     ok = application:set_env(shikisha, sandbox, Sandbox),
+    ok = application:set_env(shikisha, orders, Orders),
     case Notify of
         none -> application:unset_env(shikisha, notify);
         _ -> application:set_env(shikisha, notify, Notify)

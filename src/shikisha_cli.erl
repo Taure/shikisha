@@ -28,6 +28,7 @@
     | {flow_approve, shikisha_flow:id()}
     | {flow_approve_build, shikisha_flow:id()}
     | {flow_merge, shikisha_flow:id()}
+    | {flow_hold, shikisha_flow:id()}
     | {flow_reject, shikisha_flow:id(), binary()}
     | {flow_back, shikisha_flow:id(), binary()}
     | {flow_size, shikisha_flow:id(), shikisha_config:size()}
@@ -79,6 +80,7 @@ usage() ->
     "       shikisha flow approve ID             approve a flow at its gate\n"
     "       shikisha flow approve ID --build     approve a plan flow and build it; prints the build's id\n"
     "       shikisha flow merge ID               squash-merge the pull request of a flow whose checks passed\n"
+    "       shikisha flow hold ID                no standing order acts on the flow; it waits for you\n"
     "       shikisha flow reject ID [REASON]     end a flow at its gate\n"
     "       shikisha flow back ID TEXT           send a flow at its gate back for another round\n"
     "       shikisha flow size ID SIZE           set the size a plan flow at its gate is built at\n"
@@ -298,6 +300,8 @@ flow(~"approve", Id, [~"--build"]) ->
     {ok, {flow_approve_build, Id}};
 flow(~"merge", Id, []) ->
     {ok, {flow_merge, Id}};
+flow(~"hold", Id, []) ->
+    {ok, {flow_hold, Id}};
 flow(~"reject", Id, Words) ->
     case spaced(Words) of
         blank -> {ok, {flow_reject, Id, <<>>}};
@@ -365,6 +369,7 @@ request({flow_wait, Id, _Seconds}) -> {flow_wait, Id};
 request({flow_approve, Id}) -> {decide, Id, approve};
 request({flow_approve_build, Id}) -> {build, Id};
 request({flow_merge, Id}) -> {decide, Id, merge};
+request({flow_hold, Id}) -> {decide, Id, hold};
 request({flow_reject, Id, Reason}) -> {decide, Id, {reject, Reason}};
 request({flow_back, Id, Text}) -> {decide, Id, {back, Text}};
 request({flow_size, Id, Size}) -> {decide, Id, {size, Size}};
@@ -467,7 +472,7 @@ listed(#{id := Id, state := State, turns := Turns, cost := Cost} = Info) when
 %% and its session, the flow's directory, its kind, the branch and the pull
 %% request of a build, the turns, cost and seconds the flow has taken, then
 %% its size, the models of the author and the reviewer, and the tokens it
-%% has taken.
+%% has taken, and what a standing order does with it.
 flowed(#{id := Id, state := State, round := Round, sessions := Sessions} = Info) when
     is_integer(Id), is_atom(State), is_integer(Round), is_map(Sessions)
 ->
@@ -489,9 +494,20 @@ flowed(#{id := Id, state := State, round := Round, sessions := Sessions} = Info)
         sized(maps:get(size, Info, none)),
         field(model(author, Info)),
         field(model(reviewer, Info)),
-        count(maps:get(tokens, Info, 0))
+        count(maps:get(tokens, Info, 0)),
+        order(maps:get(order, Info, none))
     ],
     [tabbed(Fields), $\n].
+
+%% What a standing order does with the flow: `-`, `held`, `by:NAME` once it
+%% shipped it, `merge:NAME@UNIX` while it waits out the veto window.
+order(held) ->
+    ~"held";
+order({by, Name}) when is_binary(Name) -> field(<<"by:", Name/binary>>);
+order({merging, Name, At}) when is_binary(Name), is_integer(At) ->
+    field(<<"merge:", Name/binary, "@", (integer_to_binary(At))/binary>>);
+order(_) ->
+    ~"-".
 
 %% What the console's inbox would hold, from a daemon's `status`.
 inbox(Status) ->

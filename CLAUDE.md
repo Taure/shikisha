@@ -104,10 +104,14 @@ console is a client that attaches over a unix socket and can detach.
   starts.
 - `shikisha_flow_store`: the saved flows file beside the socket
   (`<socket>.flows`). Encodes, decodes and validates entries.
+- `shikisha_orders`: pure. Standing orders (`docs/adr/0002-standing-orders.md`)
+  read from the config: which builds they cover, the paths they protect,
+  and the severity a review owns to.
 - `shikisha_config`: the config file, read when the daemon starts and on
   reload: the models each agent may be given, the agent and model of each
   flow role for a plan and for a build of each size, model families, the
-  sandbox's standing order and the `notify` command.
+  sandbox's standing order, the standing orders of flows and the `notify`
+  command.
 - `shikisha_notify`: daemon only. Watches sessions and flows, and runs the
   `notify` command when a request or a gate comes to wait on the operator
   that was not waiting at the last look (`shikisha_screen:entries/1`).
@@ -288,14 +292,15 @@ console is a client that attaches over a unix socket and can detach.
 - A flow merges a pull request only on the operator's `merge` (`M`, never
   `m`, which switches a session's mode in the list), only
   from a gate whose checks passed or reported none, and only by running
-  `gh pr merge` itself; `approve` never merges. A URL reaches `gh` only
+  `gh pr merge` itself; `approve` never merges. The one other merge is a
+  standing order's, below. A URL reaches `gh` only
   when `shikisha_flow_gh:pr/1` takes it, on every call, so a flows file
   cannot hand `gh` a flag. `gh` is found as an agent's CLI is (`gh_cmd`)
   and run with `shikisha_admission:exited/4`, from `/`. Keep `pr_test_`,
   `landing_gate_test` and `flow_land` passing.
 - The daemon, not an agent, pushes and opens a flow's pull request, and
-  only after the operator's `approve`: `git push` of a branch named
-  `flow/` and nothing else, never with force, then `gh pr create` with the
+  only after the operator's `approve` or a standing order's: `git push`
+  of a branch named `flow/` and nothing else, never with force, then `gh pr create` with the
   title read from the reports (never one that starts with `-`) and the body
   in `pr.md`. The flow, not the author, commits what an author leaves
   when its step ends (`shikisha_flow_git:commit/2`, hooks off), never
@@ -309,6 +314,24 @@ console is a client that attaches over a unix socket and can detach.
   changed nothing gets a `no_changes` gate and no pull request. Keep
   `branch_test_`, `opened_test_`, `commit_test`, `nested_test`,
   `gitlink_test`, `flood_test`, `shown_test`, `flow_ship` and `flow_land`
+  passing.
+- A standing order (`docs/adr/0002-standing-orders.md`) is read only from
+  the config file's `orders`, never from a peer, a flow or an agent, and
+  runs out within 30 days; a config that is gone or cannot be read revokes
+  them all. It approves only an `accepted` build with no pull request yet,
+  whose kept review ends with `HIGHEST <nonce>:` (the nonce of the
+  reviewer's prompt) saying nothing above medium and tags nothing worse,
+  and whose shown commit changes at most 25 paths in a diff of at most
+  128 KB, no gitlink or link, and no protected path; it merges only a pull
+  request it opened, only from `green`, only after the veto window, only
+  at the commit shown (`--match-head-commit`), and only if it still covers
+  the flow then. Paths with a part starting with `.`, files a tool loads by
+  itself (`shikisha_sandbox:loaded/0` among them), `docs/adr/`,
+  `_checkouts/`, `_build/` and `deps/` are protected whatever the order
+  says, compared without case. A hold, any decision of the operator's at a
+  gate, or a daemon restart takes the flow out of every order for good.
+  The repository is read when the flow starts, never from the worktree.
+  Keep the `shikisha_orders_tests`, `names_test` and `flow_ordered`
   passing.
 - A box is an allow list, never `--ro-bind / /`: no `/mnt` (`cmd.exe` on
   WSL), `/run` or `/var` (docker and session-bus sockets), home only for the

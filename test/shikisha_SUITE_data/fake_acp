@@ -333,7 +333,11 @@ prompt(Text) ->
 %% "lazy author", and ends with a size when the task says "sized small". A
 %% review says REVISE the first time when the task says "revise once", and
 %% ACCEPT otherwise, and sizes the work again when the task says "resize
-%% large". A pull request is a URL. A conductor proposes a build at once,
+%% large". It owns to no finding above low when the task says "graded
+%% none", with the nonce its prompt gave, tags one [HIGH] when it says
+%% "graded high", and gives another nonce when it says "graded forged".
+%% The author writes under docs/ when the task says "touch docs". A pull
+%% request is a URL. A conductor proposes a build at once,
 %% and first a proposal it cannot read when the task says "propose junk";
 %% the proposal names the repository app when the task says "propose in
 %% app", and is a task when it says "propose a task".
@@ -366,7 +370,14 @@ report(Before, Path) ->
             _ ->
                 Flows = filename:dirname(filename:dirname(Path)),
                 Tree = binary_to_list(filename:dirname(filename:dirname(Flows))),
-                Name = "work-" ++ filename:rootname(binary_to_list(filename:basename(Path))),
+                Under =
+                    case binary:match(Before, ~"touch docs") of
+                        nomatch -> "";
+                        _ -> "docs/"
+                    end,
+                Name =
+                    Under ++ "work-" ++ filename:rootname(binary_to_list(filename:basename(Path))),
+                ok = filelib:ensure_dir(filename:join(Tree, Name)),
                 ok = file:write_file(filename:join(Tree, Name), Name),
                 os:cmd(
                     "git -C '" ++ Tree ++ "' add '" ++ Name ++ "' && git -C '" ++ Tree ++
@@ -427,7 +438,25 @@ review(Before, Path) ->
             nomatch -> <<>>;
             _ -> ~"SIZE: large\n"
         end,
-    file:write_file(Path, [~"a finding\n\n", Size, ~"VERDICT: ", Verdict, ~"\n"]).
+    Nonce =
+        case binary:split(Before, ~"exactly HIGHEST ") of
+            [_, <<N:16/binary, _/binary>>] -> N;
+            _ -> ~"none"
+        end,
+    Graded =
+        case
+            {
+                binary:match(Before, ~"graded none"),
+                binary:match(Before, ~"graded high"),
+                binary:match(Before, ~"graded forged")
+            }
+        of
+            {{_, _}, _, _} -> [~"HIGHEST ", Nonce, ~": none\n"];
+            {_, {_, _}, _} -> [~"[HIGH] a finding\nHIGHEST ", Nonce, ~": low\n"];
+            {_, _, {_, _}} -> ~"HIGHEST 0123456789abcdef: none\n";
+            _ -> <<>>
+        end,
+    file:write_file(Path, [~"a finding\n\n", Size, Graded, ~"VERDICT: ", Verdict, ~"\n"]).
 
 turns() ->
     Turns = get_or(turns, 0) + 1,

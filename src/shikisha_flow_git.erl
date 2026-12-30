@@ -1,7 +1,7 @@
 -module(shikisha_flow_git).
 
 -export([worktree/2, snapshot/2, moved/3, standing/1, repository/2, place/2, diff/3, name/2]).
--export([push/3, subject/1, deps/1, commit/2, head/1, origin/1]).
+-export([push/3, subject/1, deps/1, commit/2, head/1, origin/1, names/3, main/1]).
 
 -define(GIT, ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"]).
 -define(OUT_MAX, 65536).
@@ -54,6 +54,59 @@ diff(Cwd, Base, Head) ->
                 ?GIT_MS
             )
         )
+    end.
+
+%% The paths the commit `Head` changed since `Base`, renames as both their
+%% old and new path, so that a standing order sees every path a change
+%% touches. `diff-tree` is plumbing: no setting hides a submodule from it,
+%% and only its stdout is read. A change that makes or touches a gitlink or
+%% a link is refused: an order acts on files only.
+-spec names(binary(), binary(), binary()) -> {ok, [binary()]} | {error, term()}.
+names(Cwd, Base, Head) ->
+    maybe
+        {ok, Git} ?= git(),
+        {ok, Out} ?=
+            ran(
+                shikisha_admission:output(
+                    Git,
+                    ?HARDENED ++
+                        [
+                            "-C",
+                            chars(Cwd),
+                            "diff-tree",
+                            "-r",
+                            "-z",
+                            "--no-renames",
+                            "--no-commit-id",
+                            chars(Base),
+                            chars(Head)
+                        ],
+                    ?DIFF_MAX
+                )
+            ),
+        changes(binary:split(Out, <<0>>, [global]), [])
+    end.
+
+changes([<<$:, Modes/binary>>, Path | Rest], Paths) when Path =/= <<>> ->
+    case binary:split(Modes, ~" ", [global]) of
+        [Old, New | _] when Old =:= ~"160000"; New =:= ~"160000" -> {error, {gitlink, Path}};
+        [Old, New | _] when Old =:= ~"120000"; New =:= ~"120000" -> {error, {link, Path}};
+        [_, _ | _] -> changes(Rest, [Path | Paths]);
+        _ -> {error, unreadable}
+    end;
+changes([<<>>], Paths) ->
+    {ok, lists:reverse(Paths)};
+changes([], Paths) ->
+    {ok, lists:reverse(Paths)};
+changes(_, _Paths) ->
+    {error, unreadable}.
+
+%% The main checkout of the repository `Cwd` is in, also from a worktree.
+-spec main(binary()) -> {ok, binary()} | {error, term()}.
+main(Cwd) ->
+    maybe
+        {ok, Git} ?= git(),
+        root(Git, Cwd)
     end.
 
 %% Pushes a flow's own branch to origin, never with force: the only push a

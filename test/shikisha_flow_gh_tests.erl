@@ -112,5 +112,18 @@ no_gh_test_() ->
             ?_assertEqual({error, not_a_pr}, shikisha_flow_gh:checks(~"--help")),
             ?_assertEqual({error, not_a_pr}, shikisha_flow_gh:state(~"--help")),
             ?_assertMatch({error, _}, shikisha_flow_gh:merge(~"--help")),
-            ?_assertMatch({error, _}, shikisha_flow_gh:merge(~"https://github.com/o/r/pull/1"))
+            ?_assertMatch({error, _}, shikisha_flow_gh:merge(~"https://github.com/o/r/pull/1")),
+            %% A head that is no full commit id never reaches gh, nor merges unmatched.
+            [
+                ?_assertEqual(
+                    {error, ~"not a commit to match"},
+                    shikisha_flow_gh:merge(~"https://github.com/o/r/pull/1", Head)
+                )
+             || Head <- [
+                    ~"abc",
+                    ~"--match-head-commit-xxxxxxxxxxxxxxxxxxxxxxxx",
+                    ~"0123456789ABCDEF0123456789abcdef01234567",
+                    <<>>
+                ]
+            ]
         ]}.

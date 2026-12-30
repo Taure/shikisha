@@ -19,12 +19,12 @@ start(#{kind := build, plan := Plan} = Opts) ->
         {ok, Cwd, Spec, Base} ->
             Given = Opts#{cwd => Cwd, spec => Spec},
             Since = maps:from_list([{since, Base} || is_binary(Base)]),
-            started(maps:merge(maps:without([plan, task, since], Given), Since));
+            started(maps:merge(maps:without([plan, task, since, promoted], Given), Since));
         {error, Reason} ->
             {error, Reason}
     end;
 start(Opts) ->
-    started(maps:without([spec, since], Opts)).
+    started(maps:without([spec, since, promoted], Opts)).
 
 %% A build or task from the spec of a conductor's proposal, which the
 %% conductor's flow read itself. Never reached from a peer: `start/1` drops
@@ -33,7 +33,7 @@ start(Opts) ->
 start_spec(#{kind := Kind, spec := Spec, cwd := Cwd} = Opts) when
     (Kind =:= build orelse Kind =:= task), is_binary(Spec), is_binary(Cwd)
 ->
-    started(maps:with([kind, spec, cwd, size, task], Opts)).
+    started(maps:with([kind, spec, cwd, size, task, promoted], Opts)).
 
 started(Opts) ->
     case gen_server:call(?MODULE, {start, Opts}, infinity) of

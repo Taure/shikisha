@@ -10,7 +10,7 @@ no `/mnt`, no `/run` and no home beyond that.
 which calls the operator's standing order lets through. `args/1` is pure.
 """.
 
--export([box/4, args/1, check/1, git/1, real/1, safe/1, allowed/1, inputs/2]).
+-export([box/4, args/1, check/1, git/1, real/1, safe/1, allowed/1, inputs/2, loaded/0]).
 
 -export_type([box/0, spec/0, git/0]).
 
@@ -226,6 +226,12 @@ tools() ->
 
 %% Files in the session's directory that a tool loads and runs by itself
 %% later, outside the box. Read only where they exist.
+-doc """
+The files and directories of a repository that a tool loads, and may run,
+by itself. A box keeps them read only; a standing order never merges a
+change to one (`shikisha_orders`).
+""".
+-spec loaded() -> [string()].
 loaded() ->
     [
         ".pi",
@@ -235,9 +241,12 @@ loaded() ->
         ".envrc",
         ".mise.toml",
         "mise.toml",
+        "mise.local.toml",
+        "mise",
         ".tool-versions",
         ".mcp.json",
         "opencode.json",
+        "opencode.jsonc",
         "rebar.config.script"
     ].
 

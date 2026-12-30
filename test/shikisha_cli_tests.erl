@@ -77,6 +77,7 @@ command_test_() ->
             {["flow", "wait", "2", "60"], {flow_wait, 2, 60}},
             {["flow", "approve", "2"], {flow_approve, 2}},
             {["flow", "merge", "2"], {flow_merge, 2}},
+            {["flow", "hold", "2"], {flow_hold, 2}},
             {["flow", "reject", "2"], {flow_reject, 2, <<>>}},
             {["flow", "reject", "2", "not", "now"], {flow_reject, 2, ~"not now"}},
             {["flow", "back", "2", "more", "tests"], {flow_back, 2, ~"more tests"}},
@@ -263,6 +264,7 @@ request_test_() ->
             {{flow_size, 3, small}, {decide, 3, {size, small}}},
             {{flow_show, 3, ~"plan-1.md"}, {flow_file, 3, ~"plan-1.md"}},
             {{flow_merge, 3}, {decide, 3, merge}},
+            {{flow_hold, 3}, {decide, 3, hold}},
             {{conduct, #{cwd => ~"/w"}}, {flow, #{cwd => ~"/w", kind => conduct}}}
         ]
     ].
@@ -503,7 +505,8 @@ wait_test() ->
     ?assertMatch({error, _}, shikisha_cli:reply({wait, 3, none}, ok)),
     ?assertMatch({error, _}, shikisha_cli:reply({wait, 3, none}, {ok, "idle"})).
 
-%% A line of `flows` ends with the size and the models of the two roles.
+%% A line of `flows` ends with the size, the models of the two roles, the
+%% tokens and what a standing order does with the flow.
 flows_test() ->
     Flow = #{
         id => 4,
@@ -527,9 +530,19 @@ flows_test() ->
     },
     ?assertEqual(
         {ok, [
-            ~"4\tat_gate\t2\taccepted\t/w\topencode:9\tvibe\t/w/.shikisha/flows/x\tbuild\tflow/x\t-\t3\t0.50\t60\tsmall\tberget/glm\t-\t48210\n"
+            ~"4\tat_gate\t2\taccepted\t/w\topencode:9\tvibe\t/w/.shikisha/flows/x\tbuild\tflow/x\t-\t3\t0.50\t60\tsmall\tberget/glm\t-\t48210\t-\n"
         ]},
         printed_flows(shikisha_cli:reply(flows, [Flow]))
+    ),
+    ?assertEqual(
+        [~"held", ~"by:own", ~"merge:own@1767225600"],
+        [
+            begin
+                {ok, [Line]} = printed_flows(shikisha_cli:reply(flows, [Flow#{order => Order}])),
+                lists:last(binary:split(Line, [~"\t", ~"\n"], [global, trim_all]))
+            end
+         || Order <- [held, {by, ~"own"}, {merging, ~"own", 1767225600}]
+        ]
     ),
     ?assertMatch(
         {ok, [<<_/binary>>]},
