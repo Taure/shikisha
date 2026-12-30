@@ -11,6 +11,7 @@
 -define(PUSH_MAX, 16384).
 -define(DIFF_MAX, 4194304).
 -define(DEPS_MS, 300000).
+-define(ADD_MS, 120000).
 -define(DEPS_MAX, 65536).
 -define(HARDENED, [
     "--no-replace-objects",
@@ -45,6 +46,7 @@ diff(Cwd, Base) ->
                         "--no-ext-diff",
                         "--text",
                         "--no-textconv",
+                        "--ignore-submodules=all",
                         chars(Base)
                     ],
                 ?DIFF_MAX,
@@ -90,7 +92,11 @@ shown(Git, Cwd, Branch) ->
             ?GIT_MS
         )
     ),
-    Status = run(Git, ["-C", Cwd, "status", "--porcelain", "--untracked-files=no"], ?GIT_MS),
+    Status = run(
+        Git,
+        ["-C", Cwd, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"],
+        ?GIT_MS
+    ),
     case {Head, Tip, Status} of
         {{ok, Commit}, {ok, Commit}, <<>>} -> ok;
         {{ok, _}, {ok, _}, <<>>} -> {error, ~"HEAD is not the flow's branch"};
@@ -100,37 +106,72 @@ shown(Git, Cwd, Branch) ->
 
 %% Commits what an author left in `Cwd`, everything git does not ignore,
 %% with `Message`: authors whose commands run in a box cannot write the
-%% repository (`docs/adr/0001-sandbox.md`). Hooks do not run.
+%% repository (`docs/adr/0001-sandbox.md`). Hooks do not run. A worktree
+%% that holds another repository is not committed: to see whether a
+%% gitlink is dirty, git runs in it with that repository's own settings.
 -spec commit(binary(), binary()) -> committed | unchanged | {error, binary()}.
 commit(Cwd, Message) ->
     case git() of
-        {ok, Git} ->
-            Steps = [
-                ["-C", Cwd, "add", "--all"],
-                ["-C", Cwd, "diff", "--cached", "--quiet"]
-            ],
-            case [exited(Git, Args) || Args <- Steps] of
-                [{ok, 0, _}, {ok, 0, _}] ->
-                    unchanged;
-                [{ok, 0, _}, {ok, 1, _}] ->
-                    case
-                        exited(Git, ["-C", Cwd, "commit", "--quiet", "--no-verify", "-m", Message])
-                    of
-                        {ok, 0, _} -> committed;
-                        {ok, _, Out} -> {error, Out};
-                        undefined -> {error, ~"git commit did not finish"}
-                    end;
-                [{ok, Status, Out} | _] when Status =/= 0 ->
-                    {error, Out};
-                _ ->
-                    {error, ~"git add did not finish"}
-            end;
-        {error, _} ->
-            {error, ~"git was not found"}
+        {ok, Git} -> staged(Git, Cwd, Message);
+        {error, _} -> {error, ~"git was not found"}
     end.
 
-exited(Git, Args) ->
-    shikisha_admission:exited(Git, ?HARDENED ++ [chars(Arg) || Arg <- Args], ?PUSH_MAX, ?GIT_MS).
+staged(Git, Cwd, Message) ->
+    maybe
+        ok ?= unlinked(Git, Cwd),
+        ok ?= added(Git, Cwd),
+        ok ?= unlinked(Git, Cwd),
+        Cached = ["-C", Cwd, "diff", "--cached", "--quiet", "--ignore-submodules=all"],
+        {ok, 1, _} ?= exited(Git, Cached, ?GIT_MS),
+        Commit = ["-C", Cwd, "commit", "--quiet", "--no-verify", "-m", Message],
+        {ok, 0, _} ?= exited(Git, Commit, ?GIT_MS),
+        committed
+    else
+        {ok, 0, _} -> unchanged;
+        {ok, _, Out} -> {error, Out};
+        {error, Reason} -> {error, Reason};
+        undefined -> {error, ~"git did not finish"}
+    end.
+
+%% `git add` is given time for a large tree. One that is stopped leaves its
+%% lock, which only the daemon can have taken and the box cannot remove.
+added(Git, Cwd) ->
+    case exited(Git, ["-C", Cwd, "add", "--all"], ?ADD_MS) of
+        {ok, 0, _} ->
+            ok;
+        {ok, _, Out} ->
+            {error, Out};
+        undefined ->
+            unlock(Git, Cwd),
+            {error, ~"git add did not finish"}
+    end.
+
+unlock(Git, Cwd) ->
+    case line(run(Git, ["-C", Cwd, "rev-parse", "--absolute-git-dir"], ?GIT_MS)) of
+        {ok, Dir} ->
+            _ = file:delete(filename:join(Dir, ~"index.lock")),
+            ok;
+        {error, _} ->
+            ok
+    end.
+
+%% No gitlink in the index. One that got there is taken out again.
+unlinked(Git, Cwd) ->
+    case run(Git, ["-C", Cwd, "ls-files", "--stage", "-z"], ?GIT_MS, ?DIFF_MAX) of
+        Out when is_binary(Out) ->
+            case [Entry || <<"160000 ", _/binary>> = Entry <- binary:split(Out, <<0>>, [global])] of
+                [] ->
+                    ok;
+                [_ | _] ->
+                    _ = run(Git, ["-C", Cwd, "read-tree", "HEAD"], ?GIT_MS),
+                    {error, ~"the worktree holds another git repository"}
+            end;
+        undefined ->
+            {error, ~"git ls-files did not finish"}
+    end.
+
+exited(Git, Args, Ms) ->
+    shikisha_admission:exited(Git, ?HARDENED ++ [chars(Arg) || Arg <- Args], ?PUSH_MAX, Ms).
 
 %% The subject of the newest commit in `Cwd`.
 -spec subject(binary()) -> {ok, binary()} | {error, term()}.
@@ -288,7 +329,7 @@ standing(Cwd) ->
     maybe
         {ok, Git} ?= git(),
         {ok, Branch} ?= line(run(Git, ["-C", Cwd, "rev-parse", "--abbrev-ref", "HEAD"], ?GIT_MS)),
-        Status = run(Git, ["-C", Cwd, "status", "--porcelain"], ?GIT_MS),
+        Status = run(Git, ["-C", Cwd, "status", "--porcelain", "--ignore-submodules=all"], ?GIT_MS),
         true ?= is_binary(Status),
         Dirty =
             case string:trim(Status) of
@@ -422,7 +463,10 @@ git() ->
 %% Every git the daemon runs ignores replace refs, hooks and an fsmonitor,
 %% whatever a repository's settings say.
 run(Git, Args, Ms) ->
-    shikisha_admission:output(Git, ?HARDENED ++ [chars(Arg) || Arg <- Args], ?OUT_MAX, Ms).
+    run(Git, Args, Ms, ?OUT_MAX).
+
+run(Git, Args, Ms, Max) ->
+    shikisha_admission:output(Git, ?HARDENED ++ [chars(Arg) || Arg <- Args], Max, Ms).
 
 chars(Arg) when is_list(Arg) -> Arg;
 chars(Arg) when is_binary(Arg) -> unicode:characters_to_list(Arg).

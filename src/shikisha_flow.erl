@@ -1386,10 +1386,11 @@ finished(shipping, #{step := #{file := Pr}} = Data) ->
             again(shipping, Reason, Pr, Data)
     end.
 
-%% A send-back of an open pull request is pushed by the flow; a first
-%% round goes to the reviewer, or to the gate for a task.
+%% A send-back of an open pull request comes to the gate with its diff,
+%% and is pushed only on approve; a first round goes to the reviewer, or to
+%% the gate for a task.
 authored(_Authored, #{pr := Pr} = Data) when is_binary(Pr) ->
-    ship(Data);
+    gate(ready, diffed(Data));
 authored(_Authored, #{kind := task} = Data) ->
     case changed(Data) of
         true -> gate(ready, diffed(Data));
@@ -1937,6 +1938,9 @@ decided(merge, From, #{pr := Pr, reason := Reason} = Data) when
     replied(From, merge(Data));
 decided(merge, From, _Data) ->
     {keep_state_and_data, [{reply, From, {error, not_green}}]};
+decided(approve, From, #{pr := Pr, reason := ready} = Data) when is_binary(Pr) ->
+    _ = event(Data, #{event => decision, decision => approved}),
+    replied(From, ship(Data));
 decided(approve, From, #{pr := Pr}) when is_binary(Pr) ->
     {keep_state_and_data, [{reply, From, {error, use_merge}}]};
 decided({back, Note}, From, #{pr := Pr, round := Round, branch := Branch} = Data) when

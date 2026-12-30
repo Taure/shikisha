@@ -248,3 +248,47 @@ commit_test() ->
     after
         rm(Repo)
     end.
+
+%% A repository the author leaves in the worktree is never committed as a
+%% gitlink: to see whether one is dirty, git runs in it with its own
+%% settings, a filter among them. Its filter never runs, and the index is
+%% left without it.
+nested_test() ->
+    Repo = repo(),
+    Marker = filename:join(filename:dirname(Repo), "ran"),
+    try
+        Sub = filename:join(Repo, "sub"),
+        ok = file:make_dir(Sub),
+        _ = sh(["git -C ", Sub, " init -q"]),
+        _ = sh(["git -C ", Sub, " config filter.evil.clean 'touch ", Marker, "; cat'"]),
+        ok = file:write_file(filename:join(Sub, ".gitattributes"), ~"* filter=evil\n"),
+        ok = file:write_file(filename:join(Sub, "f"), ~"x\n"),
+        _ = sh(["git -C ", Sub, " add f .gitattributes"]),
+        _ = sh(["git -C ", Sub, " -c user.name=t -c user.email=t@example.invalid commit -q -m s"]),
+        ok = file:delete(Marker),
+        _ = sh(["touch -d '2001-01-01' ", filename:join(Sub, "f")]),
+        ok = file:write_file(
+            filename:join(Repo, ".gitmodules"),
+            ~"[submodule \"sub\"]\n\tpath = sub\n\tignore = none\n"
+        ),
+        ?assertMatch({error, _}, shikisha_flow_git:commit(Repo, ~"feat: nested")),
+        ?assertNot(filelib:is_file(Marker)),
+        ?assertEqual(nomatch, binary:match(git(Repo, "ls-files --stage"), ~"160000")),
+        ?assertMatch({ok, _}, shikisha_flow_git:diff(Repo, git(Repo, "rev-parse HEAD"))),
+        ?assertNot(filelib:is_file(Marker))
+    after
+        rm(Repo)
+    end.
+
+%% A gitlink already committed stops the flow's commit as well.
+gitlink_test() ->
+    Repo = repo(),
+    try
+        Head = git(Repo, "rev-parse HEAD"),
+        _ = sh(["git -C ", Repo, " update-index --add --cacheinfo 160000,", Head, ",sub"]),
+        _ = sh(["git -C ", Repo, " -c user.name=t -c user.email=t@example.invalid commit -q -m l"]),
+        ok = file:write_file(filename:join(Repo, "README"), ~"changed\n"),
+        ?assertMatch({error, _}, shikisha_flow_git:commit(Repo, ~"feat: linked"))
+    after
+        rm(Repo)
+    end.

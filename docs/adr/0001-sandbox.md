@@ -113,9 +113,14 @@ directory, so a box around the CLI has to let all of that in.
 8. The flow commits, not the author. When an author's step of a build or a
    task ends, the daemon commits everything git does not ignore in the
    worktree, with the title of the author's report, hooks off
-   (`shikisha_flow_git:commit/2`); after a send-back of an open pull
-   request it pushes the branch as well. Authors are told not to commit or
-   push. A commit that fails stops the flow at a `commit_failed` gate.
+   (`shikisha_flow_git:commit/2`). Authors are told not to commit or push.
+   A commit that fails stops the flow at a `commit_failed` gate. A worktree
+   that holds another repository is never committed: to see whether a
+   gitlink is dirty, git runs in it with that repository's own settings, a
+   filter among them, so the daemon keeps every gitlink out of the index
+   and its `diff` and `status` ignore submodules. A send-back of an open
+   pull request comes to the gate with its diff, and the daemon pushes it
+   only on approve.
 
 ## Consequences
 

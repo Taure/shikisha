@@ -319,8 +319,10 @@ review: approving ends the flow `done` with no pull request, as a question
 that reading answered should. The reviewer reads the report and the diff
 and runs nothing, so a reviewer in a mode that asks is never stopped by a
 request. `REVISE` asks the author to fix and report again. Sent back after
-its pull request is open, the author fixes the worktree and the flow
-commits and pushes the branch again.
+its pull request is open, the author fixes the worktree, the flow commits
+it and comes to the gate as `ready` with the new diff, and approving pushes
+the branch again. A worktree that holds another git repository is not
+committed.
 
 Approving at the gate moves the flow to `pushing`, where the daemon itself,
 not an agent, runs `git push --set-upstream origin flow/<stamp>` from the
