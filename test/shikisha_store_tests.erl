@@ -245,6 +245,18 @@ decode(Entries) ->
 nulled(#{session_id := undefined} = Entry) -> Entry#{session_id := null};
 nulled(Entry) -> Entry.
 
+%% The directory a flow gave its session to read is kept where it is an
+%% absolute path of text, and left out otherwise.
+inputs_test() ->
+    Given = (entry())#{inputs => ~"/s/flows/x"},
+    ?assertEqual(
+        [Given], shikisha_store:decode(iolist_to_binary(shikisha_store:encode([Given])))
+    ),
+    [
+        ?assertEqual([entry()], decode([(entry())#{inputs => Bad}]))
+     || Bad <- [~"flows/x", <<>>, 4, null, [~"/s"], binary:copy(~"/x", 2049)]
+    ].
+
 %% The flow that owns a session and the one it conducts are kept where they
 %% are flow ids, and left out otherwise.
 flows_test() ->

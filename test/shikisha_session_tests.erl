@@ -19,6 +19,7 @@ code_change_test() ->
         ended => none,
         owner => none,
         conductor => none,
+        inputs => none,
         tokens => 0
     },
     ?assertEqual(

@@ -198,18 +198,32 @@ size ID SIZE`), and `b` builds with it.
 
 ## Hand-offs are files
 
-Each flow has a directory `.shikisha/flows/<id>/` in the working directory:
+Each flow has two directories. The agents write in `.shikisha/flows/<id>/`
+of the working directory:
 
-    events.jsonl     one line per event, append only
-    plan.md          the author's first plan
+    plan-1.md        the author's first plan
     review-1.md      the first review
     plan-2.md        the revised plan
     review-2.md
 
-The directory is inside the working directory because agents ask, or refuse,
-when a path is outside it. shikisha adds `.shikisha/` to `.git/info/exclude`
-the first time, so nothing in it is committed by accident and no repo has to
+It is inside the working directory because agents ask, or refuse, when a
+path is outside it. shikisha adds `.shikisha/` to `.git/info/exclude` the
+first time, so nothing in it is committed by accident and no repo has to
 change its `.gitignore`.
+
+The flow's own directory, `~/.local/share/shikisha/flows/<id>/` (mode
+0700), holds what the daemon writes and what it kept:
+
+    events.jsonl     one line per event, append only
+    spec.md          the spec a plan is written from
+    plan-1.md        the plan as the flow read it, kept when read
+    review-1.md      likewise
+
+An agent's file is read once, trusting nothing, when its step ends, and
+the copy is what the gate shows, what a pull request is made from and what
+a build is given: an agent that writes its file again later changes none
+of it. No agent writes the flow's own directory, and an agent in a box
+reads it only: the box mounts it read only (`docs/adr/0001-sandbox.md`).
 
 A step's prompt is short: the role's instructions, the task, and the paths
 of the files to read and the file to write. Nothing is pasted from one
@@ -298,10 +312,11 @@ it adds the worktree. Nobody waits on the flow
 meanwhile. `git` is run by its full path, without a shell, its stderr read
 with its output.
 
-The flow's files are in `.shikisha/flows/` of the worktree:
+The author writes in `.shikisha/flows/` of the worktree, and the flow
+keeps in its own directory:
 
     plan.md          the approved plan, copied from the plan flow
-    report-1.md      what the author did and its checks
+    report-1.md      what the author did and its checks, as read
     diff-1.md        `git diff <base> <head>`, written by the flow
     review-1.md
     pr.md            the pull request's body, written by the flow
@@ -380,11 +395,11 @@ no pull request of github.com is a `push_failed` gate with what it printed.
 A plan is written against the code its build will start from. In
 `preparing` a plan flow makes a worktree beside the repository,
 `<repo>-plan-<stamp>`, on no branch, at the latest default branch, found
-as a build finds it, and its author and reviewer work there; the flow's
-files are in its `.shikisha/flows/`. The base commit is in the `started`
-event and in the flow's info. A plan from a session (`h`, `--from`) has
-that session write `spec.md` in its own checkout first; the spec and the
-log so far are copied into the worktree, with a `snapshot` event. A
+as a build finds it, and its author and reviewer work there and write in
+its `.shikisha/flows/`. The base commit is in the `started` event and in
+the flow's info. A plan from a session (`h`, `--from`) has that session
+write `spec.md` in its own checkout first; the spec is kept in the flow's
+own directory, which stays the same, with a `snapshot` event. A
 directory in no repository is read as it is. The worktree stays when the
 flow ends, as a build's does.
 

@@ -120,9 +120,14 @@ all() ->
     ].
 
 init_per_suite(Config) ->
+    _ = application:load(shikisha),
+    ok = application:set_env(
+        shikisha,
+        data_dir,
+        unicode:characters_to_binary(filename:join(config(priv_dir, Config), "state"))
+    ),
     Tests = filename:dirname(filename:dirname(config(data_dir, Config))),
     Fake = filename:join([Tests, "shikisha_SUITE_data", "fake_claude"]),
-    _ = application:load(shikisha),
     ok = application:set_env(shikisha, claude_cmd, ["escript", Fake]),
     Acp = filename:join([Tests, "shikisha_SUITE_data", "fake_acp"]),
     ok = application:set_env(shikisha, opencode_cmd, ["escript", Acp, "--resume"]),

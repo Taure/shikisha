@@ -1,6 +1,7 @@
 -module(shikisha_flow_tests).
 
 -include_lib("eunit/include/eunit.hrl").
+-include_lib("kernel/include/file.hrl").
 
 verdict_test_() ->
     [
@@ -203,7 +204,13 @@ read_test_() ->
         ok = file:write_file(Big, binary:copy(~"x", 1048577)),
         Bad = filename:join(Dir, "bad.md"),
         ok = file:write_file(Bad, <<255, 254>>),
+        Empty = filename:join(Dir, "empty.md"),
+        ok = file:write_file(Empty, <<>>),
+        Exact = filename:join(Dir, "exact.md"),
+        ok = file:write_file(Exact, binary:copy(~"x", 1048576)),
         [
+            ?_assertEqual({ok, <<>>}, shikisha_flow_file:read(bin(Empty))),
+            ?_assertMatch({ok, <<_:1048576/binary>>}, shikisha_flow_file:read(bin(Exact))),
             ?_assertEqual({ok, ~"text"}, shikisha_flow_file:read(bin(File))),
             ?_assertEqual({error, not_regular}, shikisha_flow_file:read(bin(Link))),
             ?_assertEqual({error, not_regular}, shikisha_flow_file:read(bin(Dir))),
@@ -214,6 +221,42 @@ read_test_() ->
             )
         ]
     end}.
+
+%% A flow's own directory is under the data directory, private, named as
+%% its directory in the worktree is, and reached by a path with no link.
+home_test_() ->
+    {setup,
+        fun() ->
+            Dir = tmp(),
+            Real = filename:join(Dir, "real"),
+            ok = file:make_dir(Real),
+            ok = file:make_symlink(Real, filename:join(Dir, "state")),
+            ok = application:set_env(shikisha, data_dir, bin(filename:join(Dir, "state"))),
+            Dir
+        end,
+        fun(Dir) ->
+            application:unset_env(shikisha, data_dir),
+            rm(Dir)
+        end,
+        fun(Dir) ->
+            {ok, Home} = shikisha_flow_file:home(~"/w/.shikisha/flows/20261230-120000-7"),
+            {ok, #file_info{mode = Mode}} = file:read_file_info(Home),
+            true = is_integer(Mode),
+            Kept = shikisha_flow_file:keep(Home, ~"plan-1.md", ~"a plan"),
+            {ok, Real} = shikisha_sandbox:real(Dir),
+            [
+                ?_assertEqual(
+                    bin(filename:join([Real, "real", "flows", "20261230-120000-7"])), Home
+                ),
+                ?_assertEqual(8#700, Mode band 8#777),
+                ?_assertEqual(ok, Kept),
+                ?_assertEqual(
+                    {ok, ~"a plan"},
+                    shikisha_flow_file:read(shikisha_flow_file:path(Home, ~"plan-1.md"))
+                ),
+                ?_assertEqual({ok, Home}, shikisha_flow_file:home(~"/v/20261230-120000-7"))
+            ]
+        end}.
 
 %% A worktree's `.git` is a file naming its git directory, whose `commondir`
 %% names the repository's own; the exclude file is there.
@@ -278,12 +321,11 @@ child_test() ->
         turns => 6,
         cost => 0.13,
         dir => ~"/w/app-plan-1/.shikisha/flows/x",
+        home => ~"/s/flows/x",
         files => [~"plan-1.md", ~"review-1.md", ~"plan-2.md", ~"review-2.md"]
     },
     Told = shikisha_flow:prompt({child, Plan, false}),
-    ?assertNotEqual(
-        nomatch, binary:match(Told, ~"Its plan is /w/app-plan-1/.shikisha/flows/x/plan-2.md.")
-    ),
+    ?assertNotEqual(nomatch, binary:match(Told, ~"Its plan is /s/flows/x/plan-2.md.")),
     ?assertNotEqual(nomatch, binary:match(Told, ~"Propose the builds")),
     Failed = #{id => 10, kind => build, state => failed, reason => not_a_repo},
     Talking = shikisha_flow:prompt({child, Failed, true}),

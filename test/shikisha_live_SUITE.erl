@@ -9,6 +9,12 @@ all() ->
     [permission, questions, deny, mode, interrupt, stop, resume, restart].
 
 init_per_suite(Config) ->
+    _ = application:load(shikisha),
+    ok = application:set_env(
+        shikisha,
+        data_dir,
+        unicode:characters_to_binary(filename:join(config(priv_dir, Config), "state"))
+    ),
     case os:getenv("SHIKISHA_LIVE") of
         false ->
             {skip, "set SHIKISHA_LIVE=1 to run against the real claude CLI"};

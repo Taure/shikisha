@@ -144,8 +144,11 @@ directory, so a box around the CLI has to let all of that in.
   order in their config, and only for calls that stay in a box the daemon
   set up and checked.
 - macOS and agents other than pi have no box; they ask as before.
-- Not to be turned on yet. The daemon writes the gate's diff, `pr.md` and
-  the other files of a flow into `.shikisha/flows/` of the worktree, which
-  the box can write: an author can plant a link or a read-only file there
-  and so forge the diff the gate shows or have the daemon write through
-  the link. The daemon's files move out of the worktree first.
+- The daemon writes nothing where a box writes. The gate's diff, `pr.md`,
+  the checks, the event log and the spec and plan an author is given are
+  in the flow's own directory under shikisha's data directory, which the
+  box mounts read only, after checking that its path has no link, lies
+  under that data directory and neither holds nor is held by the box's
+  own directory. What an author writes is read without following a link
+  and kept there as read, so a file changed or replaced afterwards forges
+  nothing. The data directory is guarded: no box writes it.

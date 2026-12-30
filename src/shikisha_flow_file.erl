@@ -2,7 +2,7 @@
 
 -include_lib("kernel/include/file.hrl").
 
--export([dir/2, path/2, read/1, event/2, sha256/1, exclude/1]).
+-export([dir/2, home/1, root/0, keep/3, path/2, read/1, event/2, sha256/1, exclude/1]).
 
 -define(FILE_MAX, 1048576).
 -define(SMALL_MAX, 4096).
@@ -27,6 +27,52 @@ dir(Cwd, Id) ->
         {error, Reason} -> {error, Reason}
     end.
 
+%% The flow's own directory, beside no worktree: what the daemon writes and
+%% what it kept of an agent's files go there, where no box writes, named as
+%% the flow's directory `Dir` in the worktree is. Its path has no link in
+%% it, so that a box mounts it where the flow's prompts name it.
+-spec home(binary()) -> {ok, binary()} | {error, term()}.
+home(Dir) ->
+    Flows = joined([root(), ~"flows"]),
+    Home = joined([Flows, filename:basename(Dir)]),
+    maybe
+        ok ?= filelib:ensure_path(Home),
+        ok ?= private([root(), Flows, Home]),
+        [_ | _] = Chars ?= unicode:characters_to_list(Home),
+        {ok, Real} ?= shikisha_sandbox:real(Chars),
+        <<_/binary>> = Path ?= unicode:characters_to_binary(Real),
+        {ok, Path}
+    else
+        _ -> {error, no_home}
+    end.
+
+private([Dir | Dirs]) ->
+    case file:change_mode(Dir, 8#700) of
+        ok -> private(Dirs);
+        {error, Reason} -> {error, Reason}
+    end;
+private([]) ->
+    ok.
+
+%% Where shikisha keeps the flows' own directories: `data_dir` where it
+%% is set, as tests set it, else the user's data directory.
+-spec root() -> binary().
+root() ->
+    case application:get_env(shikisha, data_dir) of
+        {ok, Dir} when is_binary(Dir) ->
+            Dir;
+        _ ->
+            case unicode:characters_to_binary(filename:basedir(user_data, "shikisha")) of
+                Root when is_binary(Root) -> Root
+            end
+    end.
+
+%% A copy of what an agent wrote, as it was read, in the flow's own
+%% directory: what the gate shows and what is sent on is that copy.
+-spec keep(binary(), binary(), binary()) -> ok | {error, term()}.
+keep(Home, Name, Bin) ->
+    file:write_file(path(Home, Name), Bin).
+
 -spec path(binary(), binary()) -> binary().
 path(Dir, Name) ->
     joined([Dir, Name]).
@@ -42,12 +88,14 @@ trimmed(Bin) ->
     end.
 
 %% What an agent wrote, trusting nothing: a regular file, not a link, of at
-%% most ?FILE_MAX bytes of UTF-8.
+%% most ?FILE_MAX bytes of UTF-8. The file is opened first and then matched
+%% with what is at the path, so that one swapped for a link in between is
+%% refused rather than followed.
 -spec read(binary()) -> {ok, binary()} | {error, refusal()}.
 read(Path) ->
     case file:read_link_info(Path) of
         {ok, #file_info{type = regular, size = Size}} when Size =< ?FILE_MAX ->
-            text(file:read_file(Path));
+            opened(Path, file:open(Path, [read, raw, binary]));
         {ok, #file_info{type = regular}} ->
             {error, too_big};
         {ok, #file_info{}} ->
@@ -56,6 +104,28 @@ read(Path) ->
             {error, missing}
     end.
 
+opened(Path, {ok, Fd}) ->
+    try
+        same(file:read_file_info(Fd), file:read_link_info(Path), Fd)
+    after
+        file:close(Fd)
+    end;
+opened(_Path, {error, _}) ->
+    {error, missing}.
+
+same(
+    {ok, #file_info{type = regular, inode = Inode, major_device = Device}},
+    {ok, #file_info{type = regular, inode = Inode, major_device = Device}},
+    Fd
+) ->
+    text(file:read(Fd, ?FILE_MAX + 1));
+same({ok, #file_info{}}, {ok, #file_info{}}, _Fd) ->
+    {error, not_regular};
+same(_, _, _Fd) ->
+    {error, missing}.
+
+text(eof) ->
+    {ok, <<>>};
 text({ok, Bin}) when byte_size(Bin) =< ?FILE_MAX ->
     case shikisha_proto:valid(Bin) of
         true -> {ok, Bin};
