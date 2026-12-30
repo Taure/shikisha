@@ -1,6 +1,7 @@
 -module(shikisha_flow).
 -behaviour(gen_statem).
 
+-include_lib("kernel/include/file.hrl").
 -include_lib("kernel/include/logger.hrl").
 
 -export([start_link/2, info/1, info/2, decide/2, fetch/2]).
@@ -1987,7 +1988,11 @@ authored(#{kind := _} = Data) -> file(Data, report).
 %% another agent wrote never clears a standing order.
 reviewer(Authored, Data) ->
     Review = file(Data, review),
-    _ = file:delete(Review),
+    _ =
+        case file:read_link_info(Review) of
+            {ok, #file_info{type = regular}} -> file:delete(Review);
+            _ -> ok
+        end,
     Next = Data#{nonce => binary:encode_hex(crypto:strong_rand_bytes(8), lowercase)},
     to(reviewing, reviewer, review_prompt(Authored, Review, Next), Review, Next).
 

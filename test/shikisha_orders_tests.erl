@@ -174,6 +174,32 @@ protected_test_() ->
             ]
         ].
 
+%% Every file or directory a tool loads by itself, as the box knows them,
+%% is protected wherever it is, and so are mise's other configs.
+loaded_test_() ->
+    {[Order], []} = shikisha_orders:decode([order()], ?NOW),
+    Names = [
+        N
+     || L <- shikisha_sandbox:loaded(), N <- [unicode:characters_to_binary(L)], is_binary(N)
+    ],
+    ?assertEqual(length(shikisha_sandbox:loaded()), length(Names)),
+    [
+        ?_assertEqual({ok, Path}, shikisha_orders:protected([Path], Order))
+     || Name <- Names,
+        Path <- [Name, <<"apps/a/", Name/binary>>, <<Name/binary, "/x">>]
+    ] ++
+        [
+            ?_assertEqual({ok, Path}, shikisha_orders:protected([Path], Order))
+         || Path <- [
+                ~"opencode.jsonc",
+                ~"mise.local.toml",
+                ~"mise.ci.toml",
+                ~"mise/config.toml",
+                ~"_build/default/plugins/p/ebin/p.beam",
+                ~"deps/x/rebar.config"
+            ]
+        ].
+
 %% A rule without a trailing `/` names a file or a directory.
 rule_test() ->
     {[Order], []} = shikisha_orders:decode(
@@ -208,6 +234,7 @@ highest_test_() ->
             shikisha_orders:highest(<<(Mark(~"LOW"))/binary, " \r\nVERDICT: ACCEPT">>, ?NONCE)
         ),
         ?_assertEqual(high, Highest([~"1. [High] x", Mark(~"low"), ~"VERDICT: ACCEPT"])),
+        ?_assertEqual(high, Highest([~"1. [ High ] x", Mark(~"low"), ~"VERDICT: ACCEPT"])),
         ?_assertEqual(
             high,
             Highest([<<16#FF3B/utf8, "HIGH", 16#FF3D/utf8, " x">>, Mark(~"low"), ~"VERDICT: ACCEPT"])

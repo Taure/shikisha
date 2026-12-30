@@ -326,7 +326,8 @@ console is a client that attaches over a unix socket and can detach.
   request it opened, only from `green`, only after the veto window, only
   at the commit shown (`--match-head-commit`), and only if it still covers
   the flow then. Paths with a part starting with `.`, files a tool loads by
-  itself, `docs/adr/` and `_checkouts/` are protected whatever the order
+  itself (`shikisha_sandbox:loaded/0` among them), `docs/adr/`,
+  `_checkouts/`, `_build/` and `deps/` are protected whatever the order
   says, compared without case. A hold, any decision of the operator's at a
   gate, or a daemon restart takes the flow out of every order for good.
   The repository is read when the flow starts, never from the worktree.

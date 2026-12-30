@@ -19,7 +19,7 @@ start(#{kind := build, plan := Plan} = Opts) ->
         {ok, Cwd, Spec, Base} ->
             Given = Opts#{cwd => Cwd, spec => Spec},
             Since = maps:from_list([{since, Base} || is_binary(Base)]),
-            started(maps:merge(maps:without([plan, task, since], Given), Since));
+            started(maps:merge(maps:without([plan, task, since, promoted], Given), Since));
         {error, Reason} ->
             {error, Reason}
     end;

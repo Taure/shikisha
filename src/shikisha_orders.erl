@@ -25,9 +25,9 @@ covered; `build` covers the builds the operator starts. Under an order:
 Protected whatever the order says, compared without case: every path with
 a part that starts with `.` (`.github/`, `.claude/`, `.envrc`, ...), every
 file a tool loads by itself (`rebar.config`, `rebar.config.script`,
-`rebar.lock`, `mise.toml`, `opencode.json`, `*.app.src`, `CLAUDE.md`,
-`CLAUDE.local.md`, `AGENTS.md`) wherever it is, and `docs/adr/` and
-`_checkouts/`. `protect` adds paths: a file, or a directory and all under
+`rebar.lock`, `mise*.toml`, `opencode.json(c)`, `*.app.src`, `CLAUDE.md`,
+`CLAUDE.local.md`, `AGENTS.md` and all of `shikisha_sandbox:loaded/0`)
+wherever it is, and `docs/adr/`, `_checkouts/`, `_build/` and `deps/`. `protect` adds paths: a file, or a directory and all under
 it. Pure: the config, the clock, the review and the paths come in as
 arguments.
 """.
@@ -42,7 +42,7 @@ arguments.
 -define(PROTECT_MAX, 64).
 -define(MAX_PATHS, 25).
 -define(MAX_DIFF, 131072).
--define(ALWAYS, [~"docs/adr/", ~"_checkouts/"]).
+-define(ALWAYS, [~"docs/adr/", ~"_checkouts/", ~"_build/", ~"deps/"]).
 -define(ANYWHERE, [
     ~"claude.md",
     ~"claude.local.md",
@@ -51,7 +51,8 @@ arguments.
     ~"rebar.config.script",
     ~"rebar.lock",
     ~"mise.toml",
-    ~"opencode.json"
+    ~"opencode.json",
+    ~"opencode.jsonc"
 ]).
 
 -type order() :: #{
@@ -273,12 +274,18 @@ folded(Path) ->
 guarded(Path, Rules) ->
     Parts = binary:split(Path, ~"/", [global]),
     Base = lists:last(Parts),
+    Loaded = [folded(unicode:characters_to_binary(L)) || L <- shikisha_sandbox:loaded()],
     lists:any(fun dotted/1, Parts) orelse
+        lists:any(fun(Part) -> lists:member(Part, Loaded) end, Parts) orelse
         lists:member(Base, ?ANYWHERE) orelse suffix(Base, ~".app.src") orelse
+        (prefix(Base, ~"mise") andalso suffix(Base, ~".toml")) orelse
         lists:any(fun(Rule) -> under(Path, Rule) end, Rules).
 
 dotted(<<$., _/binary>>) -> true;
 dotted(_) -> false.
+
+prefix(Bin, Prefix) ->
+    binary:longest_common_prefix([Bin, Prefix]) =:= byte_size(Prefix).
 
 suffix(Bin, Suffix) ->
     byte_size(Bin) >= byte_size(Suffix) andalso
@@ -359,7 +366,7 @@ severity(_) -> unknown.
 tag(Line) ->
     Upper =
         case string:uppercase(Line) of
-            U when is_binary(U) -> U;
+            U when is_binary(U) -> binary:replace(U, [~" ", ~"\t"], <<>>, [global]);
             _ -> <<>>
         end,
     case {binary:match(Upper, ~"[CRITICAL]"), binary:match(Upper, ~"[HIGH]")} of

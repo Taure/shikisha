@@ -154,30 +154,31 @@ merge(Url) ->
 %% a standing order merges is the commit that was reviewed and shown.
 -spec merge(binary(), binary() | none) -> ok | {error, binary()}.
 merge(Url, Head) ->
-    Match =
-        case Head of
-            <<_:40/binary>> ->
-                case
-                    lists:all(
-                        fun(C) -> (C >= $0 andalso C =< $9) orelse (C >= $a andalso C =< $f) end,
-                        binary_to_list(Head)
-                    )
-                of
-                    true -> ["--match-head-commit", binary_to_list(Head)];
-                    false -> ["--match-head-commit", "0"]
-                end;
-            _ ->
-                []
-        end,
-    case
-        pr(Url) =:= {ok, Url} andalso
-            gh(["pr", "merge", Url, "--squash", "--delete-branch" | Match], ?MERGE_MS)
-    of
-        false -> {error, ~"not a pull request of github.com"};
-        {ok, 0, _Out} -> ok;
-        {ok, _Status, Out} -> {error, Out};
-        {error, _Reason} -> {error, ~"gh could not be run"}
+    case {pr(Url), matched(Head)} of
+        {{ok, Url}, {ok, Match}} ->
+            case gh(["pr", "merge", Url, "--squash", "--delete-branch" | Match], ?MERGE_MS) of
+                {ok, 0, _Out} -> ok;
+                {ok, _Status, Out} -> {error, Out};
+                {error, _Reason} -> {error, ~"gh could not be run"}
+            end;
+        {{ok, Url}, error} ->
+            {error, ~"not a commit to match"};
+        _ ->
+            {error, ~"not a pull request of github.com"}
     end.
+
+%% The head a merge must find: a full commit id, or none to match.
+matched(none) ->
+    {ok, []};
+matched(<<_:40/binary>> = Head) ->
+    case lists:all(fun hex/1, binary_to_list(Head)) of
+        true -> {ok, ["--match-head-commit", binary_to_list(Head)]};
+        false -> error
+    end;
+matched(_) ->
+    error.
+
+hex(C) -> (C >= $0 andalso C =< $9) orelse (C >= $a andalso C =< $f).
 
 %% Opens the pull request of a flow's branch in the repository `Repo`
 %% (`owner/name`), from `/` so that gh runs no git in a worktree, and

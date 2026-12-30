@@ -50,9 +50,11 @@ operator can still stop it.
      says, compared without case after NFKC: any path with a part that
      starts with `.` (`.github/`, `.claude/`, `.pi/`, `.envrc`,
      `.gitmodules`, ...); a file a tool loads by itself wherever it is
-     (`rebar.config`, `rebar.config.script`, `rebar.lock`, `mise.toml`,
-     `opencode.json`, `*.app.src`, `CLAUDE.md`, `CLAUDE.local.md`,
-     `AGENTS.md`); `docs/adr/` and `_checkouts/`. `protect` adds a file or
+     (`rebar.config`, `rebar.config.script`, `rebar.lock`, `mise*.toml`,
+     `mise/`, `opencode.json`, `opencode.jsonc`, `*.app.src`, `CLAUDE.md`,
+     `CLAUDE.local.md`, `AGENTS.md`, and every name of
+     `shikisha_sandbox:loaded/0`, the one list the box keeps read only);
+     `docs/adr/`, `_checkouts/`, `_build/` and `deps/`. `protect` adds a file or
      a directory with all under it; a rule with a glob, `.` or `..` is
      refused. Renames count as both paths.
 
