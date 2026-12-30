@@ -22,6 +22,8 @@
     | {flow_build, map()}
     | {flow_task, map()}
     | flows
+    | waiting
+    | {waiting, count}
     | {flow_wait, shikisha_flow:id(), pos_integer() | none}
     | {flow_approve, shikisha_flow:id()}
     | {flow_approve_build, shikisha_flow:id()}
@@ -71,6 +73,7 @@ usage() ->
     "                                            as a build, without a reviewer: the gate shows the diff\n"
     "                                            ROLE is AGENT or AGENT:MODEL, SIZE small, medium or large\n"
     "       shikisha flows                       list the flows, one per line\n"
+    "       shikisha waiting [--count]           what waits on you, one per line, or how many\n"
     "       shikisha flow wait ID [SECONDS]      wait until a flow is at its gate or ended; prints its state\n"
     "       shikisha flow approve ID             approve a flow at its gate\n"
     "       shikisha flow approve ID --build     approve a plan flow and build it; prints the build's id\n"
@@ -129,6 +132,10 @@ words([~"conduct", <<C, _/binary>> = Dir | Words]) when C =/= $- ->
     end;
 words([~"flows"]) ->
     {ok, flows};
+words([~"waiting"]) ->
+    {ok, waiting};
+words([~"waiting", ~"--count"]) ->
+    {ok, {waiting, count}};
 words([~"flow", ~"plan" | Rest]) ->
     planned(flow_plan, Rest, #{});
 words([~"flow", ~"build" | Rest]) ->
@@ -348,6 +355,8 @@ request({flow_plan, Opts}) -> {flow, Opts};
 request({flow_build, Opts}) -> {flow, Opts#{kind => build}};
 request({flow_task, Opts}) -> {flow, Opts#{kind => task}};
 request(flows) -> flows;
+request(waiting) -> status;
+request({waiting, count}) -> status;
 request({flow_wait, Id, _Seconds}) -> {flow_wait, Id};
 request({flow_approve, Id}) -> {decide, Id, approve};
 request({flow_approve_build, Id}) -> {build, Id};
@@ -385,6 +394,13 @@ replied({Flow, _Opts}, {ok, Id}) when
     {ok, [integer_to_binary(Id), $\n]};
 replied(flows, Flows) when is_list(Flows) ->
     {ok, [flowed(Info) || Info <- Flows]};
+replied(waiting, #{sessions := Sessions} = Status) when is_list(Sessions) ->
+    {ok, [
+        [tabbed([field(Text), field(Where)]), $\n]
+     || #{text := Text, where := Where} <- inbox(Status)
+    ]};
+replied({waiting, count}, #{sessions := Sessions} = Status) when is_list(Sessions) ->
+    {ok, [integer_to_binary(length(inbox(Status))), $\n]};
 replied({flow_approve_build, _Id}, {ok, Id}) when is_integer(Id) ->
     {ok, [integer_to_binary(Id), $\n]};
 replied({flow_wait, _Id, _Seconds}, {ok, State}) when is_atom(State) ->
@@ -459,6 +475,10 @@ flowed(#{id := Id, state := State, round := Round, sessions := Sessions} = Info)
         count(maps:get(tokens, Info, 0))
     ],
     [tabbed(Fields), $\n].
+
+%% What the console's inbox would hold, from a daemon's `status`.
+inbox(Status) ->
+    shikisha_screen:entries(Status).
 
 sized(Size) when Size =:= small; Size =:= medium; Size =:= large -> atom_to_binary(Size);
 sized(_Size) -> ~"-".

@@ -84,6 +84,31 @@ sandbox_test() ->
         shikisha_config:decode(~"{\"sandbox\": {\"agents\": \"pi\", \"allow\": true}}")
     ).
 
+%% The command that tells the operator what waits is a program by its full
+%% path and text arguments; anything else is left out and named.
+notify_test() ->
+    ?assertMatch({ok, #{notify := none}, []}, shikisha_config:decode(~"{}")),
+    ?assertEqual(
+        {ok, ["/usr/bin/notify-send", "-a", "shikisha"]},
+        notified(~"{\"notify\": [\"/usr/bin/notify-send\", \"-a\", \"shikisha\"]}")
+    ),
+    [
+        ?assertEqual({skipped, [~"notify"]}, notified(Json))
+     || Json <- [
+            ~"{\"notify\": [\"notify-send\"]}",
+            ~"{\"notify\": []}",
+            ~"{\"notify\": \"/usr/bin/notify-send\"}",
+            ~"{\"notify\": [\"/usr/bin/x\", 3]}",
+            ~"{\"notify\": [\"/usr/bin/x\", \"\"]}"
+        ]
+    ].
+
+notified(Json) ->
+    case shikisha_config:decode(Json) of
+        {ok, #{notify := Notify}, []} -> {ok, Notify};
+        {ok, _, Skipped} -> {skipped, Skipped}
+    end.
+
 %% What the file sets takes effect, and a model it names in a pair may be
 %% given to that agent as well as those it lists.
 take_test() ->

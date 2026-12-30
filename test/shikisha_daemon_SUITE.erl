@@ -771,7 +771,7 @@ old_stop(Config) ->
 batched(Config) ->
     {ok, Console} = shikisha_client:attach(path(Config)),
     ok = shikisha_client:watch(Console),
-    [Conn] = pg:get_members(shikisha, watchers),
+    [Conn] = pg:get_members(shikisha, watchers) -- [whereis(shikisha_notify)],
     true = erlang:suspend_process(Conn),
     _ = [Conn ! {shikisha, 7, changed} || _ <- lists:seq(1, 500)],
     Conn ! {shikisha, 8, gone},

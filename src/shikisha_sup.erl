@@ -26,7 +26,8 @@ init([]) ->
                     start => {shikisha_flow_sup, start_link, []},
                     type => supervisor
                 },
-                #{id => shikisha_flows, start => {shikisha_flows, start_link, []}}
+                #{id => shikisha_flows, start => {shikisha_flows, start_link, []}},
+                #{id => shikisha_notify, start => {shikisha_notify, start_link, []}}
             ],
     {ok, {Flags, Children}}.
 

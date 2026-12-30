@@ -1,0 +1,13 @@
+#!/bin/sh
+# A Windows toast from WSL, for the `notify` setting of shikisha: the title
+# and body are the last two arguments. They reach PowerShell as environment
+# variables and become text nodes, never code or markup.
+case $# in 2) ;; *) echo "usage: notify-wsl TITLE BODY" >&2; exit 2 ;; esac
+PS=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
+SCRIPT='[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
+$t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+$x = $t.GetElementsByTagName("text")
+$x.Item(0).AppendChild($t.CreateTextNode($env:SHIKISHA_TITLE)) > $null
+$x.Item(1).AppendChild($t.CreateTextNode($env:SHIKISHA_BODY)) > $null
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe").Show([Windows.UI.Notifications.ToastNotification]::new($t))'
+SHIKISHA_TITLE=$1 SHIKISHA_BODY=$2 WSLENV=SHIKISHA_TITLE:SHIKISHA_BODY exec "$PS" -NoProfile -NonInteractive -Command "$SCRIPT"

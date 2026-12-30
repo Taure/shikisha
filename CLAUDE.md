@@ -103,7 +103,11 @@ console is a client that attaches over a unix socket and can detach.
   (`<socket>.flows`). Encodes, decodes and validates entries.
 - `shikisha_config`: the config file, read when the daemon starts and on
   reload: the models each agent may be given, the agent and model of each
-  flow role for a plan and for a build of each size, and model families.
+  flow role for a plan and for a build of each size, model families, the
+  sandbox's standing order and the `notify` command.
+- `shikisha_notify`: daemon only. Watches sessions and flows, and runs the
+  `notify` command when a request or a gate comes to wait on the operator
+  that was not waiting at the last look (`shikisha_screen:entries/1`).
 - `shikisha_mcp`: `shikisha mcp FLOW`, the MCP server (madoguchi, stdio) a
   conductor's agent starts, and `servers/1`, the entry the session gives
   its driver. One module per tool, `shikisha_mcp_*`, each a request over the
@@ -472,6 +476,13 @@ console is a client that attaches over a unix socket and can detach.
 - `shikisha_reload:beams/1` unpacks only the entries it will load, at most
   256 of them and 32 MB, from a file no larger than 64 MB that is not
   world-writable. Keep `bounded_test_` and `shared_build_test` passing.
+
+- The `notify` command is the operator's, read only from the config file:
+  a program by its full path and text arguments, never a shell. What a
+  session wrote reaches it only as its last two arguments, through
+  `shikisha_screen:safe/1` and cut, and never reaches the log: a failure is
+  logged by its exit status alone. Keep `notify_test` of
+  `shikisha_config_tests`, `message_test_` and `notify` passing.
 
 - Linux and macOS are both supported. Nothing in `src` reads `/proc` or
   runs a command that only one of them has without a branch on `os:type/0`,

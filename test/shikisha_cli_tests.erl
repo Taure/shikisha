@@ -515,5 +515,37 @@ flows_test() ->
         printed_flows(shikisha_cli:reply(flows, [Flow#{kind := conduct}]))
     ).
 
+%% What waits on the operator, as the console's inbox holds it: a request,
+%% then a flow at its gate. Session text goes through `safe/1`.
+waiting_test() ->
+    Status = #{
+        sessions => [
+            #{
+                id => 7,
+                state => awaiting_permission,
+                since => 1,
+                cwd => ~"/w/app",
+                pending => [#{id => ~"r1", tool => ~"Bash", summary => ~"ls\e[2J"}]
+            },
+            #{id => 8, state => working, since => 2, cwd => ~"/w"}
+        ],
+        flows => [
+            #{id => 4, state => at_gate, cwd => ~"/w", kind => plan, round => 1, reason => accepted}
+        ]
+    },
+    ?assertEqual({ok, waiting}, shikisha_cli:command(["waiting"], none)),
+    ?assertEqual({ok, {waiting, count}}, shikisha_cli:command(["waiting", "--count"], none)),
+    ?assertEqual(status, shikisha_cli:request(waiting)),
+    {ok, Lines} = printed_flows(shikisha_cli:reply(waiting, Status)),
+    [Asked, Gate] = Lines,
+    ?assertMatch(<<"7 asks: Bash ls", _/binary>>, Asked),
+    ?assertEqual(nomatch, binary:match(Asked, ~"\e")),
+    ?assertEqual(~"flow 4 at its gate: plan, the reviewer accepted it, round 1\t/w\n", Gate),
+    ?assertEqual({ok, [~"2", $\n]}, shikisha_cli:reply({waiting, count}, Status)),
+    ?assertEqual(
+        {ok, [~"0", $\n]},
+        shikisha_cli:reply({waiting, count}, Status#{sessions := [], flows := []})
+    ).
+
 printed_flows({ok, Lines}) -> {ok, [iolist_to_binary(Line) || Line <- Lines]};
 printed_flows(Other) -> Other.
