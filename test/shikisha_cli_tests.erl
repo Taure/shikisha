@@ -466,9 +466,13 @@ new_reply_test_() ->
 
 flow_show_test() ->
     Command = {flow_show, 7, ~"plan-1.md"},
-    ?assertEqual({ok, [~"a plan "]}, shikisha_cli:reply(Command, {ok, ~"a plan\n"})),
+    ?assertEqual({ok, [~"a plan\n"]}, shikisha_cli:reply(Command, {ok, ~"a plan\n"})),
     ?assertEqual(
-        {ok, [~"a plan [2J x "]},
+        {ok, [~"a plan\n", ~"second\n"]},
+        shikisha_cli:reply(Command, {ok, ~"a plan\nsecond"})
+    ),
+    ?assertEqual(
+        {ok, [~"a plan [2J x\n"]},
         shikisha_cli:reply(Command, {ok, <<"a plan\e[2J\tx\n">>})
     ),
     ?assertEqual({error, ~"that flow is gone"}, shikisha_cli:reply(Command, {error, no_flow})),

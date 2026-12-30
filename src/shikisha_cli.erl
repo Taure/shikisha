@@ -137,11 +137,6 @@ words([~"flow", ~"build" | Rest]) ->
     planned(flow_build, Rest, #{});
 words([~"flow", ~"task" | Rest]) ->
     planned(flow_task, Rest, #{});
-words([~"flow", ~"show", Arg, Name]) when Name =/= <<>> ->
-    case id(Arg) of
-        {ok, Id} -> {ok, {flow_show, Id, Name}};
-        error -> usage
-    end;
 words([~"flow", Verb, Arg | Rest]) ->
     case id(Arg) of
         {ok, Id} -> flow(Verb, Id, Rest);
@@ -400,7 +395,7 @@ replied({flow_approve_build, _Id}, {ok, Id}) when is_integer(Id) ->
 replied({flow_wait, _Id, _Seconds}, {ok, State}) when is_atom(State) ->
     {ok, [atom_to_binary(State), $\n]};
 replied({flow_show, _Id, _Name}, {ok, Bin}) when is_binary(Bin) ->
-    {ok, [shikisha_screen:safe(Bin)]};
+    {ok, lines(Bin)};
 replied(Command, ok) when
     is_tuple(Command),
     element(1, Command) =/= show,
@@ -419,6 +414,15 @@ replied(_Command, {error, disconnected}) ->
     {error, ~"the daemon went away before it answered"};
 replied(_Command, {error, Reason}) ->
     {error, shikisha_screen:safe(shikisha_screen:reason(Reason))}.
+
+lines(Bin) ->
+    Parts = binary:split(Bin, ~"\n", [global]),
+    Lines =
+        case lists:last(Parts) of
+            <<>> -> lists:droplast(Parts);
+            _ -> Parts
+        end,
+    [<<(shikisha_screen:safe(Line))/binary, $\n>> || Line <- Lines].
 
 %% id, state, mode, turns, cost, directory, the request it waits on, what
 %% that asks, title, agent, model, the flow that owns it. Tabs between them and none inside: `safe/1` turns

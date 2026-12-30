@@ -1227,7 +1227,7 @@ shell_flow(Config) ->
         shell(Socket, Config, ["flow", "approve", "99"])
     ),
     ?assertEqual(
-        {0, ~"a plan ", <<>>},
+        {0, ~"a plan\n", <<>>},
         shell(Socket, Config, ["flow", "show", Arg, "plan-1.md"])
     ),
     ?assertEqual(
