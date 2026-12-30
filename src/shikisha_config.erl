@@ -4,7 +4,7 @@
 -include_lib("kernel/include/logger.hrl").
 
 -export([path/0, load/0, load/1, decode/1, take/1]).
--export([role/1, family/1, pair/1, conductor/0, sizes/0, sized/1, shown/1]).
+-export([role/1, family/1, pair/1, conductor/0, sizes/0, sized/1, shown/1, mcp_entry/1]).
 
 -type size() :: small | medium | large.
 -type key() :: plan | size().
@@ -17,7 +17,8 @@
     conductor := role() | none,
     sandbox := sandbox(),
     notify := [string()] | none,
-    orders := [shikisha_orders:order()]
+    orders := [shikisha_orders:order()],
+    mcp := [shikisha_driver:mcp()]
 }.
 %% The agents whose commands run in a box, and the calls a standing order
 %% lets through there (`docs/adr/0001-sandbox.md`).
@@ -28,6 +29,10 @@
 -define(FILE_MAX, 65536).
 -define(NOTIFY_ARGS, 16).
 -define(NOTIFY_BYTES, 4096).
+-define(MCP_MAX, 8).
+-define(NAME_MAX, 64).
+-define(PATH_MAX, 4096).
+-define(MCP_ARGS, 16).
 -define(ROLES, #{author => opencode, reviewer => vibe}).
 -define(AGENT_FAMILIES, #{
     claude => ~"claude", opencode => ~"kimi", vibe => ~"mistral", pi => ~"pi"
@@ -105,7 +110,8 @@ ignored(Reason) ->
     revoked().
 
 revoked() ->
-    application:set_env(shikisha, orders, []).
+    ok = application:set_env(shikisha, orders, []),
+    application:set_env(shikisha, mcp_servers, []).
 
 read(Path) ->
     case file:read_link_info(Path) of
@@ -166,6 +172,7 @@ decoded(Json) ->
     {Orders, Unordered} = shikisha_orders:decode(
         maps:get(~"orders", Json, null), erlang:system_time(second)
     ),
+    {Mcp, Unserved} = mcp(maps:get(~"mcp", Json, null)),
     Config = #{
         orders => Orders,
         models => models(maps:get(~"models", Json, #{})),
@@ -173,9 +180,109 @@ decoded(Json) ->
         flows => Flows,
         conductor => Conductor,
         sandbox => sandbox(maps:get(~"sandbox", Json, #{})),
-        notify => Notify
+        notify => Notify,
+        mcp => Mcp
     },
-    {ok, Config, Skipped ++ Unled ++ Unheard ++ Unordered}.
+    {ok, Config, Skipped ++ Unled ++ Unheard ++ Unordered ++ Unserved}.
+
+%% The MCP servers the operator lists for a conductor's ACP session: at most
+%% eight entries, each named uniquely and checked by `mcp_entry/1`. One that is
+%% wrong is left out and named, never with its command or arguments.
+mcp(null) ->
+    {[], []};
+mcp(List) when is_list(List), length(List) =< ?MCP_MAX ->
+    servers(List, #{}, [], []);
+mcp(_Json) ->
+    {[], [~"mcp"]}.
+
+servers([], _Seen, Servers, Skipped) ->
+    {lists:reverse(Servers), lists:reverse(Skipped)};
+servers([Json | Rest], Seen, Servers, Skipped) ->
+    case candidate(Json) of
+        {ok, #{name := Name} = Server} ->
+            case maps:is_key(Name, Seen) of
+                true -> servers(Rest, Seen, Servers, [skipped(Json) | Skipped]);
+                false -> servers(Rest, Seen#{Name => true}, [Server | Servers], Skipped)
+            end;
+        error ->
+            servers(Rest, Seen, Servers, [skipped(Json) | Skipped])
+    end.
+
+candidate(#{~"name" := Name, ~"command" := Command, ~"args" := Args} = Json) when
+    map_size(Json) =:= 3
+->
+    mcp_entry(#{name => Name, command => Command, args => Args, env => []});
+candidate(_Json) ->
+    error.
+
+skipped(#{~"name" := Name}) when is_binary(Name) ->
+    case mcp_name(Name) of
+        true -> <<"mcp: ", Name/binary>>;
+        false -> ~"mcp"
+    end;
+skipped(_Json) ->
+    ~"mcp".
+
+%% One MCP server entry, as the config file writes it and as the daemon reads
+%% it back from the environment.
+-spec mcp_entry(term()) -> {ok, shikisha_driver:mcp()} | error.
+mcp_entry(#{name := Name, command := Command, args := Args, env := []}) when
+    is_binary(Name), is_binary(Command), is_list(Args)
+->
+    maybe
+        true ?= mcp_name(Name),
+        true ?= Name =/= ~"shikisha",
+        true ?= command(Command),
+        {ok, Words} ?= words(Args),
+        true ?= length(Words) =< ?MCP_ARGS,
+        {ok, #{name => Name, command => Command, args => Words, env => []}}
+    else
+        _ -> error
+    end;
+mcp_entry(_Candidate) ->
+    error.
+
+mcp_name(Name) ->
+    byte_size(Name) > 0 andalso byte_size(Name) =< ?NAME_MAX andalso
+        binary:first(Name) =/= $- andalso
+        shikisha_proto:valid(Name) andalso
+        lists:all(
+            fun(C) ->
+                (C >= $a andalso C =< $z) orelse (C >= $0 andalso C =< $9) orelse C =:= $- orelse
+                    C =:= $_
+            end,
+            binary_to_list(Name)
+        ).
+
+command(<<$/, _/binary>> = Command) ->
+    byte_size(Command) > 1 andalso byte_size(Command) =< ?PATH_MAX andalso
+        shikisha_proto:valid(Command) andalso
+        binary:last(Command) =/= $/ andalso
+        not control(Command);
+command(_Command) ->
+    false.
+
+control(Bytes) ->
+    lists:any(fun(C) -> C < 32 orelse C =:= 127 end, binary_to_list(Bytes)).
+
+words([]) ->
+    {ok, []};
+words([Arg | Rest]) when is_binary(Arg) ->
+    case arg(Arg) of
+        true ->
+            case words(Rest) of
+                {ok, Args} -> {ok, [Arg | Args]};
+                error -> error
+            end;
+        false ->
+            error
+    end;
+words(_Args) ->
+    error.
+
+arg(Arg) ->
+    byte_size(Arg) =< ?PATH_MAX andalso shikisha_proto:valid(Arg) andalso
+        binary:match(Arg, <<0>>) =:= nomatch.
 
 %% The command that tells the operator what waits: a program by its full
 %% path and its fixed arguments, text all of it.
@@ -270,10 +377,12 @@ take(#{
     conductor := Conductor,
     sandbox := Sandbox,
     notify := Notify,
-    orders := Orders
+    orders := Orders,
+    mcp := Mcp
 }) ->
     ok = application:set_env(shikisha, sandbox, Sandbox),
     ok = application:set_env(shikisha, orders, Orders),
+    ok = application:set_env(shikisha, mcp_servers, Mcp),
     case Notify of
         none -> application:unset_env(shikisha, notify);
         _ -> application:set_env(shikisha, notify, Notify)

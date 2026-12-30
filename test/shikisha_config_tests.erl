@@ -109,6 +109,211 @@ notified(Json) ->
         {ok, _, Skipped} -> {skipped, Skipped}
     end.
 
+%% MCP servers the operator lists for a conductor: decoded in file order, each
+%% with an empty env, and any entry that breaks the rules left out and named.
+mcp_test() ->
+    ?assertMatch({ok, #{mcp := []}, []}, shikisha_config:decode(~"{}")),
+    ?assertMatch({ok, #{mcp := []}, []}, shikisha_config:decode(~"{\"mcp\": null}")),
+    ?assertMatch({ok, #{mcp := []}, []}, shikisha_config:decode(~"{\"mcp\": []}")),
+    ?assertEqual(
+        {servers,
+            [
+                #{name => ~"kanpan", command => ~"/opt/kanpan", args => [~"mcp"], env => []},
+                #{name => ~"other-2", command => ~"/usr/local/bin/other", args => [], env => []}
+            ],
+            []},
+        served(#{
+            ~"mcp" => [
+                entry(~"kanpan", ~"/opt/kanpan", [~"mcp"]),
+                entry(~"other-2", ~"/usr/local/bin/other", [])
+            ]
+        })
+    ),
+    %% Not a list, or more than eight entries: the whole key is refused.
+    ?assertEqual({servers, [], [~"mcp"]}, served(#{~"mcp" => #{~"name" => ~"kanpan"}})),
+    ?assertEqual({servers, [], [~"mcp"]}, served(#{~"mcp" => ~"kanpan"})),
+    Nine = [
+        entry(<<"s", (integer_to_binary(N))/binary>>, ~"/opt/s", [])
+     || N <- lists:seq(1, 9)
+    ],
+    ?assertEqual({servers, [], [~"mcp"]}, served(#{~"mcp" => Nine})),
+    %% Exactly eight entries are accepted, in order, with nothing skipped.
+    Eight = [
+        entry(<<"s", (integer_to_binary(N))/binary>>, ~"/opt/s", [])
+     || N <- lists:seq(1, 8)
+    ],
+    ?assertEqual(
+        {servers,
+            [
+                #{
+                    name => <<"s", (integer_to_binary(N))/binary>>,
+                    command => ~"/opt/s",
+                    args => [],
+                    env => []
+                }
+             || N <- lists:seq(1, 8)
+            ],
+            []},
+        served(#{~"mcp" => Eight})
+    ),
+    %% The exact byte bounds of one entry are accepted.
+    Name64 = binary:copy(~"a", 64),
+    Command4096 = <<"/", (binary:copy(~"a", 4095))/binary>>,
+    Arg4096 = binary:copy(~"a", 4096),
+    Args16 = lists:duplicate(16, ~"a"),
+    Args16With = lists:duplicate(15, ~"a") ++ [Arg4096],
+    ?assertEqual(
+        {servers,
+            [
+                #{name => Name64, command => Command4096, args => Args16With, env => []}
+            ],
+            []},
+        served(#{
+            ~"mcp" => [entry(Name64, Command4096, Args16With)]
+        })
+    ),
+    ?assertEqual(
+        {servers,
+            [
+                #{name => ~"kanpan", command => ~"/opt/kanpan", args => Args16, env => []}
+            ],
+            []},
+        served(#{~"mcp" => [entry(~"kanpan", ~"/opt/kanpan", Args16)]})
+    ),
+    %% An entry with anything wrong is skipped on its own, named by its name
+    %% when that name is valid, else "mcp".
+    Bad = [
+        {
+            #{
+                ~"name" => ~"kanpan",
+                ~"command" => ~"/opt/kanpan",
+                ~"args" => [],
+                ~"env" => []
+            },
+            ~"mcp: kanpan"
+        },
+        {#{~"name" => ~"kanpan", ~"command" => ~"/opt/kanpan"}, ~"mcp: kanpan"},
+        {#{~"name" => ~"kanpan", ~"command" => ~"opt/kanpan", ~"args" => []}, ~"mcp: kanpan"},
+        {#{~"name" => ~"kanpan", ~"command" => ~"/", ~"args" => []}, ~"mcp: kanpan"},
+        {#{~"name" => ~"kanpan", ~"command" => ~"/opt/", ~"args" => []}, ~"mcp: kanpan"},
+        {
+            #{~"name" => ~"kanpan", ~"command" => <<"/opt/kan", 1, "pan">>, ~"args" => []},
+            ~"mcp: kanpan"
+        },
+        {
+            #{~"name" => ~"kanpan", ~"command" => <<"/opt/kan", 127, "pan">>, ~"args" => []},
+            ~"mcp: kanpan"
+        },
+        {
+            #{~"name" => ~"kanpan", ~"command" => ~"/opt/kanpan", ~"args" => [~"mcp", 3]},
+            ~"mcp: kanpan"
+        },
+        {#{~"name" => ~"kanpan", ~"command" => ~"/opt/kanpan", ~"args" => ~"mcp"}, ~"mcp: kanpan"},
+        {#{~"name" => ~"kanpan", ~"command" => ~"/opt/kanpan", ~"args" => [<<0>>]}, ~"mcp: kanpan"},
+        {#{~"name" => ~"shikisha", ~"command" => ~"/opt/kanpan", ~"args" => []}, ~"mcp: shikisha"},
+        {#{~"name" => ~"Kanpan", ~"command" => ~"/opt/kanpan", ~"args" => []}, ~"mcp"},
+        {#{~"name" => ~"-kanpan", ~"command" => ~"/opt/kanpan", ~"args" => []}, ~"mcp"},
+        {#{~"name" => ~"kan pan", ~"command" => ~"/opt/kanpan", ~"args" => []}, ~"mcp"},
+        {#{~"name" => binary:copy(~"a", 65), ~"command" => ~"/opt/kanpan", ~"args" => []}, ~"mcp"},
+        {
+            #{~"name" => ~"kanpan", ~"command" => binary:copy(~"/a", 2049), ~"args" => []},
+            ~"mcp: kanpan"
+        },
+        {
+            #{
+                ~"name" => ~"kanpan",
+                ~"command" => ~"/opt/kanpan",
+                ~"args" => [binary:copy(~"a", 4097)]
+            },
+            ~"mcp: kanpan"
+        },
+        {
+            #{
+                ~"name" => ~"kanpan",
+                ~"command" => ~"/opt/kanpan",
+                ~"args" => lists:duplicate(17, ~"a")
+            },
+            ~"mcp: kanpan"
+        },
+        {~"kanpan", ~"mcp"},
+        {#{~"command" => ~"/opt/kanpan", ~"args" => []}, ~"mcp"}
+    ],
+    [
+        ?assertEqual({servers, [], [Expected]}, served(#{~"mcp" => [Json]}))
+     || {Json, Expected} <- Bad
+    ],
+    %% A later duplicate name is skipped; the first is kept.
+    ?assertEqual(
+        {servers, [#{name => ~"kanpan", command => ~"/opt/kanpan", args => [], env => []}], [
+            ~"mcp: kanpan"
+        ]},
+        served(#{
+            ~"mcp" => [
+                entry(~"kanpan", ~"/opt/kanpan", []),
+                entry(~"kanpan", ~"/usr/bin/other", [])
+            ]
+        })
+    ).
+
+served(Json) ->
+    {ok, #{mcp := Servers}, Skipped} = shikisha_config:decode(iolist_to_binary(json:encode(Json))),
+    {servers, Servers, Skipped}.
+
+entry(Name, Command, Args) ->
+    #{~"name" => Name, ~"command" => Command, ~"args" => Args}.
+
+%% The one validator both the file and the stored env list go through.
+mcp_entry_test_() ->
+    Good = #{name => ~"kanpan", command => ~"/opt/kanpan", args => [~"mcp"], env => []},
+    %% The improper list ["a" | "b"], built from the external term format
+    %% because a list literal with a binary tail is not a well-typed term.
+    Improper = binary_to_term(
+        <<131, 108, 0, 0, 0, 1, 109, 0, 0, 0, 1, $a, 109, 0, 0, 0, 1, $b>>
+    ),
+    [
+        ?_assertEqual({ok, Good}, shikisha_config:mcp_entry(Good)),
+        ?_assertEqual(
+            {ok, #{name => ~"kanpan", command => ~"/opt/kanpan", args => [], env => []}},
+            shikisha_config:mcp_entry(#{
+                name => ~"kanpan", command => ~"/opt/kanpan", args => [], env => []
+            })
+        ),
+        ?_assertEqual(error, shikisha_config:mcp_entry(Good#{name => <<16#ff>>})),
+        ?_assertEqual(error, shikisha_config:mcp_entry(Good#{command => <<"/opt/", 16#ff>>})),
+        ?_assertEqual(error, shikisha_config:mcp_entry(Good#{args => [<<16#ff>>]})),
+        ?_assertEqual(error, shikisha_config:mcp_entry(Good#{env => [{~"A", ~"B"}]})),
+        ?_assertEqual(error, shikisha_config:mcp_entry(Good#{name => ~"shikisha"})),
+        ?_assertEqual(error, shikisha_config:mcp_entry(Good#{command => ~"opt/kanpan"})),
+        ?_assertEqual(error, shikisha_config:mcp_entry(Good#{args => [3]})),
+        ?_assertEqual(error, shikisha_config:mcp_entry(Good#{args => ~"mcp"})),
+        ?_assertEqual(error, shikisha_config:mcp_entry(Good#{args => [<<0>>]})),
+        ?_assertEqual(
+            error, shikisha_config:mcp_entry(Good#{args => lists:duplicate(17, ~"a")})
+        ),
+        ?_assertEqual(error, shikisha_config:mcp_entry(Good#{command => <<"/opt/", 127>>})),
+        ?_assertEqual(error, shikisha_config:mcp_entry(~"/opt/kanpan")),
+        ?_assertEqual(error, shikisha_config:mcp_entry(Good#{name => ~"-kanpan"})),
+        ?_assertEqual(error, shikisha_config:mcp_entry(Good#{name => binary:copy(~"a", 65)})),
+        ?_assertEqual(error, shikisha_config:mcp_entry(Good#{args => Improper})),
+        %% The exact bounds are accepted.
+        ?_assertEqual(
+            {ok, Good#{name => binary:copy(~"a", 64)}},
+            shikisha_config:mcp_entry(Good#{name => binary:copy(~"a", 64)})
+        ),
+        ?_assertEqual(
+            {ok, Good#{command => <<"/", (binary:copy(~"a", 4095))/binary>>}},
+            shikisha_config:mcp_entry(Good#{command => <<"/", (binary:copy(~"a", 4095))/binary>>})
+        ),
+        ?_assertEqual(
+            {ok, Good#{args => [binary:copy(~"a", 4096)]}},
+            shikisha_config:mcp_entry(Good#{args => [binary:copy(~"a", 4096)]})
+        ),
+        ?_assertEqual(
+            {ok, Good#{args => lists:duplicate(16, ~"a")}},
+            shikisha_config:mcp_entry(Good#{args => lists:duplicate(16, ~"a")})
+        )
+    ].
+
 %% Standing orders are read with the rest of the file; one that is wrong is
 %% left out and named, and what is taken reaches the flows.
 orders_test() ->
@@ -133,7 +338,8 @@ orders_test() ->
         ok = shikisha_config:load(~"/nonexistent/shikisha/config.json"),
         ?assertEqual([], shikisha_orders:current())
     after
-        application:unset_env(shikisha, orders)
+        application:unset_env(shikisha, orders),
+        application:unset_env(shikisha, mcp_servers)
     end.
 
 %% What the file sets takes effect, and a model it names in a pair may be
@@ -153,6 +359,7 @@ take_test() ->
     ok = application:set_env(shikisha, models, #{opencode => [?KIMI]}),
     try
         ok = shikisha_config:take(Config),
+        ?assertEqual({ok, []}, application:get_env(shikisha, mcp_servers)),
         ?assertEqual([?KIMI, ?DEEP], shikisha_driver:models(opencode)),
         ?assertEqual(
             [~"mistral-large-4-0", ~"mistral-medium-latest", ~"mistral-small"],
@@ -172,10 +379,45 @@ take_test() ->
     after
         _ = [
             application:unset_env(shikisha, Key)
-         || Key <- [models, model_families, flow_pairs, conductor]
+         || Key <- [models, model_families, flow_pairs, conductor, mcp_servers]
         ]
     end,
     ?assertEqual(#{agent => vibe, model => <<>>}, shikisha_config:conductor()).
+
+%% The decoded list is stored in `mcp_servers` fail-closed: `take/1` always
+%% sets it, even to [], and a config that is gone revokes it.
+mcp_storage_test() ->
+    _ = application:load(shikisha),
+    Server = #{name => ~"kanpan", command => ~"/opt/kanpan", args => [~"mcp"], env => []},
+    {ok, Full, []} = shikisha_config:decode(
+        iolist_to_binary(
+            json:encode(#{~"mcp" => [entry(~"kanpan", ~"/opt/kanpan", [~"mcp"])]})
+        )
+    ),
+    {ok, Empty, []} = shikisha_config:decode(~"{}"),
+    try
+        ok = shikisha_config:take(Full),
+        ?assertEqual({ok, [Server]}, application:get_env(shikisha, mcp_servers)),
+        ok = shikisha_config:take(Empty),
+        ?assertEqual({ok, []}, application:get_env(shikisha, mcp_servers)),
+        ok = shikisha_config:take(Full),
+        ok = shikisha_config:load(~"/nonexistent/shikisha/config.json"),
+        ?assertEqual({ok, []}, application:get_env(shikisha, mcp_servers))
+    after
+        _ = [
+            application:unset_env(shikisha, Key)
+         || Key <- [
+                models,
+                model_families,
+                flow_pairs,
+                conductor,
+                sandbox,
+                orders,
+                notify,
+                mcp_servers
+            ]
+        ]
+    end.
 
 %% A file that is not there is no settings; one that is not a regular file
 %% of at most 64 KB, not JSON, or that others may write changes nothing: it
@@ -191,9 +433,11 @@ load_test() ->
     try
         ok = shikisha_config:load(File),
         ?assertEqual(undefined, application:get_env(shikisha, flow_pairs)),
+        ?assertEqual({ok, []}, application:get_env(shikisha, mcp_servers)),
         ok = file:write_file(File, binary:copy(~" ", 70000)),
         ok = shikisha_config:load(File),
         ?assertEqual(undefined, application:get_env(shikisha, flow_pairs)),
+        ?assertEqual({ok, []}, application:get_env(shikisha, mcp_servers)),
         ok = file:write_file(
             File, ~"{\"flows\": {\"large\": {\"author\": \"claude\", \"reviewer\": \"vibe\"}}}"
         ),
@@ -208,7 +452,7 @@ load_test() ->
     after
         _ = [
             application:unset_env(shikisha, Key)
-         || Key <- [models, model_families, flow_pairs, conductor]
+         || Key <- [models, model_families, flow_pairs, conductor, mcp_servers]
         ],
         file:del_dir_r(Dir)
     end.
