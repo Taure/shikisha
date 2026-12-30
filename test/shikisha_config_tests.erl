@@ -151,7 +151,8 @@ take_test() ->
     ?assertEqual(#{agent => vibe, model => <<>>}, shikisha_config:conductor()).
 
 %% A file that is not there is no settings; one that is not a regular file
-%% of at most 64 KB, or not JSON, changes nothing.
+%% of at most 64 KB, not JSON, or that others may write changes nothing: it
+%% names a command the daemon runs.
 load_test() ->
     _ = application:load(shikisha),
     Dir = filename:join(
@@ -171,6 +172,10 @@ load_test() ->
         ),
         ok = shikisha_config:load(filename:join(Dir, ".")),
         ?assertEqual(undefined, application:get_env(shikisha, flow_pairs)),
+        ok = file:change_mode(File, 8#664),
+        ok = shikisha_config:load(File),
+        ?assertEqual(undefined, application:get_env(shikisha, flow_pairs)),
+        ok = file:change_mode(File, 8#644),
         ok = shikisha_config:load(File),
         ?assertMatch(#{author := #{agent := claude}}, shikisha_config:pair(large))
     after

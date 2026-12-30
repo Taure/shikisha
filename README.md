@@ -370,7 +370,9 @@ The console shows what waits on you only while it is open. With `notify`
 in `~/.config/shikisha/config.json`, the daemon also runs a command each
 time a permission request or a flow's gate comes to wait, with a title and
 a body as its last two arguments: a program by its full path, without a
-shell, at most once a second.
+shell, at most once a second. They say what waits and in which directory,
+never what an agent wrote, since a notification can show on a locked
+screen. The daemon reads the file only when no one else may write it.
 
 ```json
 {"notify": ["/usr/bin/notify-send", "-a", "shikisha"]}

@@ -1218,7 +1218,7 @@ notify(Config) ->
         {ok, Flow} = shikisha:start_flow(#{cwd => Repo, task => ~"add x"}),
         _ = flow(Flow, at_gate),
         Gate = iolist_to_binary(
-            io_lib:format("-x|shikisha: waits on you|flow ~b at its gate", [Flow])
+            io_lib:format("-x|shikisha: flow ~b is at its gate|/", [Flow])
         ),
         until(fun() ->
             case file:read_file(Out) of

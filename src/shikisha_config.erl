@@ -105,8 +105,15 @@ read(Path) ->
     case file:read_link_info(Path) of
         {error, enoent} ->
             none;
+        {ok, #file_info{type = regular, size = Size, mode = Mode, uid = Owner}} when
+            Size =< ?FILE_MAX, is_integer(Mode), Mode band 8#022 =:= 0
+        ->
+            case shikisha_server:me() of
+                Me when Me =:= undefined; Me =:= Owner -> file:read_file(Path);
+                _ -> {error, not_owned}
+            end;
         {ok, #file_info{type = regular, size = Size}} when Size =< ?FILE_MAX ->
-            file:read_file(Path);
+            {error, shared};
         {ok, #file_info{type = regular}} ->
             {error, too_big};
         {ok, _} ->

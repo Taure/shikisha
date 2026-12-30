@@ -477,11 +477,15 @@ console is a client that attaches over a unix socket and can detach.
   256 of them and 32 MB, from a file no larger than 64 MB that is not
   world-writable. Keep `bounded_test_` and `shared_build_test` passing.
 
-- The `notify` command is the operator's, read only from the config file:
-  a program by its full path and text arguments, never a shell. What a
-  session wrote reaches it only as its last two arguments, through
-  `shikisha_screen:safe/1` and cut, and never reaches the log: a failure is
-  logged by its exit status alone. Keep `notify_test` of
+- The `notify` command is the operator's, read only from the config file,
+  which is refused when others may write it or it is not the operator's: a
+  program by its full path and text arguments, never a shell. Its last two
+  arguments say what waits (a session's or a flow's id) and in which
+  directory, never what an agent wrote: a notification may be shown on a
+  locked screen, kept in a history and read as markup. The directory goes
+  through `shikisha_screen:safe/1`, loses `<`, `>` and `&`, and never starts
+  with `-`. Nothing of it reaches the log: a failure is logged by its exit
+  status alone. Keep `notify_test` and `load_test` of
   `shikisha_config_tests`, `message_test_` and `notify` passing.
 
 - Linux and macOS are both supported. Nothing in `src` reads `/proc` or
