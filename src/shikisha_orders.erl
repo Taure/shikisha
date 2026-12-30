@@ -20,7 +20,12 @@ covered; `build` covers the builds the operator starts. Under an order:
   at most 25 paths in a diff of at most 128 KB, none protected, is
   approved at once: the branch is pushed and the pull request opened;
 - once that pull request's checks are green, it is merged after the veto
-  window (15 minutes), unless the operator holds the flow meanwhile.
+  window (`veto_minutes`, 15 by default), unless the operator holds the
+  flow meanwhile, or the order's `acts` is `["ship"]` alone.
+
+`only` keeps an order to changes whose every path is inside its rules.
+Where several orders cover a flow, the first of the config that takes the
+change acts.
 
 Protected whatever the order says, compared without case: every path with
 a part that starts with `.` (`.github/`, `.claude/`, `.envrc`, ...), every
@@ -32,7 +37,7 @@ it. Pure: the config, the clock, the review and the paths come in as
 arguments.
 """.
 
--export([decode/2, current/0, covers/3, protected/2, highest/2, cleared/1, small/2]).
+-export([decode/2, current/0, covers/3, protected/2, inside/2, highest/2, cleared/1, small/2]).
 
 -define(MAX_ORDERS, 16).
 -define(MAX_DAYS, 30).
@@ -41,6 +46,8 @@ arguments.
 -define(PATH_MAX, 4096).
 -define(PROTECT_MAX, 64).
 -define(MAX_PATHS, 25).
+-define(VETO_MINUTES, 15).
+-define(VETO_MAX, 1440).
 -define(MAX_DIFF, 131072).
 -define(ALWAYS, [~"docs/adr/", ~"_checkouts/", ~"_build/", ~"deps/"]).
 -define(ANYWHERE, [
@@ -61,8 +68,14 @@ arguments.
     kinds := [build | task],
     sizes := [shikisha_config:size()],
     until := integer(),
-    protect := [binary()]
+    protect := [binary()],
+    acts := [act()],
+    veto := pos_integer(),
+    only := [binary()]
 }.
+%% `ship` approves an accepted build, so that its branch is pushed and its
+%% pull request opened; `merge` merges a pull request the order shipped.
+-type act() :: ship | merge.
 -type severity() :: none | low | medium | high | critical | unknown.
 
 -export_type([order/0, severity/0]).
@@ -109,8 +122,15 @@ order(
 ->
     Sizes = maps:get(~"sizes", Json, [~"small"]),
     Protect = maps:get(~"protect", Json, []),
+    Only = maps:get(~"only", Json, []),
+    Minutes = maps:get(~"veto_minutes", Json, ?VETO_MINUTES),
     maybe
         true ?= is_list(Sizes),
+        {ok, Acts} ?= all(fun act/1, maps:get(~"acts", Json, [~"ship", ~"merge"])),
+        true ?= lists:member(ship, Acts),
+        true ?= is_integer(Minutes) andalso Minutes >= 1 andalso Minutes =< ?VETO_MAX,
+        true ?= is_list(Only) andalso length(Only) =< ?PROTECT_MAX,
+        true ?= lists:all(fun relative/1, Only),
         true ?= name(Name),
         {ok, Ends} ?= until(Until),
         true ?= Ends > Now andalso Ends =< Now + (?MAX_DAYS + 1) * ?DAY,
@@ -125,7 +145,10 @@ order(
             kinds => lists:usort(Ks),
             sizes => lists:usort(Ss),
             until => Ends,
-            protect => [P || P <- Protect, is_binary(P)]
+            protect => [P || P <- Protect, is_binary(P)],
+            acts => lists:usort(Acts),
+            veto => Minutes * 60000,
+            only => [P || P <- Only, is_binary(P)]
         }}
     else
         _ -> error
@@ -194,6 +217,10 @@ normal(Path) ->
         Trimmed when is_binary(Trimmed) -> Trimmed
     end.
 
+act(~"ship") -> {ok, ship};
+act(~"merge") -> {ok, merge};
+act(_) -> error.
+
 kind(~"build") -> {ok, build};
 kind(~"task") -> {ok, task};
 kind(_) -> error.
@@ -214,8 +241,29 @@ current() ->
         _ -> []
     end.
 
-kept(#{name := N, repos := R, kinds := K, sizes := S, until := U, protect := P}) when
-    is_binary(N), is_list(R), is_list(K), is_list(S), is_integer(U), is_list(P)
+kept(
+    #{
+        name := N,
+        repos := R,
+        kinds := K,
+        sizes := S,
+        until := U,
+        protect := P,
+        acts := A,
+        veto := V,
+        only := O
+    }
+) when
+    is_binary(N),
+    is_list(R),
+    is_list(K),
+    is_list(S),
+    is_integer(U),
+    is_list(P),
+    is_list(A),
+    is_integer(V),
+    V > 0,
+    is_list(O)
 ->
     {true, #{
         name => N,
@@ -223,32 +271,42 @@ kept(#{name := N, repos := R, kinds := K, sizes := S, until := U, protect := P})
         kinds => [X || X <- K, X =:= build orelse X =:= task],
         sizes => [X || X <- S, X =:= small orelse X =:= medium orelse X =:= large],
         until => U,
-        protect => [X || X <- P, is_binary(X)]
+        protect => [X || X <- P, is_binary(X)],
+        acts => [X || X <- A, X =:= ship orelse X =:= merge],
+        veto => V,
+        only => [X || X <- O, is_binary(X)]
     }};
 kept(_) ->
     false.
 
 -doc """
-The first order that covers a flow of `Kind` and `Size` for the repository
-`Repo` (its main checkout, as git names it) at `Now`.
+The orders that cover a flow of `Kind` and `Size` for the repository `Repo`
+(its main checkout, as git names it) at `Now`, in the config's order.
 """.
 -spec covers([order()], #{kind := atom(), size := term(), repo := binary()}, integer()) ->
-    {ok, order()} | none.
+    [order()].
 covers(Orders, #{kind := Kind, size := Size, repo := Repo}, Now) ->
     Given = normal(Repo),
-    case
-        [
-            O
-         || #{repos := Repos, kinds := Kinds, sizes := Sizes, until := Until} = O <- Orders,
-            Now < Until,
-            lists:member(Kind, Kinds),
-            lists:member(Size, Sizes),
-            lists:member(Given, Repos)
-        ]
-    of
-        [First | _] -> {ok, First};
-        [] -> none
-    end.
+    [
+        O
+     || #{repos := Repos, kinds := Kinds, sizes := Sizes, until := Until} = O <- Orders,
+        Now < Until,
+        lists:member(Kind, Kinds),
+        lists:member(Size, Sizes),
+        lists:member(Given, Repos)
+    ].
+
+-doc """
+Whether every one of `Paths` is inside the order's `only` rules, a file or
+a directory each, compared as `protected/2` compares; an order without
+`only` takes any path.
+""".
+-spec inside([binary()], order()) -> boolean().
+inside(_Paths, #{only := []}) ->
+    true;
+inside(Paths, #{only := Only}) ->
+    Rules = [folded(R) || R <- Only],
+    lists:all(fun(P) -> lists:any(fun(R) -> under(folded(P), R) end, Rules) end, Paths).
 
 -doc "The first of `Paths` (as git names them) the order protects, or `none`.".
 -spec protected([binary()], order()) -> {ok, binary()} | none.

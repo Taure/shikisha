@@ -401,20 +401,30 @@ An order in the config's `orders` (`docs/adr/0002-standing-orders.md`,
 without the operator:
 
     "orders": [
+      {"name": "docs", "repos": ["/home/me/src/shikisha"],
+       "kinds": ["build", "task"], "sizes": ["small", "medium"],
+       "until": "2027-01-06", "only": ["docs/", "README.md"],
+       "veto_minutes": 5},
       {"name": "own-tools", "repos": ["/home/me/src/shikisha"],
        "kinds": ["build", "task"], "sizes": ["small"], "until": "2027-01-06",
        "protect": ["src/shikisha_conn.erl", "src/shikisha_sandbox.erl",
                    "src/shikisha_orders.erl", "src/shikisha_flow.erl",
                    "src/shikisha_flow_git.erl", "src/shikisha_flow_gh.erl",
-                   "src/shikisha_config.erl", "src/shikisha_pi.erl"]}
+                   "src/shikisha_config.erl", "src/shikisha_pi.erl"]},
+      {"name": "libs", "repos": ["/home/me/src/kura"],
+       "kinds": ["build", "task"], "sizes": ["small", "medium"],
+       "until": "2027-01-06", "acts": ["ship"]}
     ]
 
 An `accepted` build whose review ends with `HIGHEST <nonce>: none`, `low`
 or `medium` (the nonce is the one in the reviewer's prompt) and tags no
 finding `[HIGH]` or `[CRITICAL]`, and whose commit changes at most 25
 paths, none protected, in a diff of at most 128 KB, is approved at once.
-Once its pull request is `green`, it is merged after 15 minutes, only at
-the commit that was shown. `shikisha flow hold ID` holds a flow: no order
+Once its pull request is `green`, it is merged after the order's
+`veto_minutes` (15 by default), only at the commit that was shown. An order
+with `"acts": ["ship"]` stops at the pull request: the merge is the
+operator's. One with `only` takes a change only when every path is inside
+its rules. The first order of the config that takes a change acts. `shikisha flow hold ID` holds a flow: no order
 acts on it again. Any other decision at a gate does the same, and so does
 a daemon restart. An order ends with its `until` day, at most 30 days out;
 a config file that is gone or broken revokes every order.

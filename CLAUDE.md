@@ -323,9 +323,10 @@ console is a client that attaches over a unix socket and can detach.
   reviewer's prompt) saying nothing above medium and tags nothing worse,
   and whose shown commit changes at most 25 paths in a diff of at most
   128 KB, no gitlink or link, and no protected path; it merges only a pull
-  request it opened, only from `green`, only after the veto window, only
-  at the commit shown (`--match-head-commit`), and only if it still covers
-  the flow then. Paths with a part starting with `.`, files a tool loads by
+  request it opened, and only one whose `acts` has `merge` (an order of
+  `["ship"]` stops at the pull request), only from `green`, only after its
+  veto window, only at the commit shown (`--match-head-commit`), and only
+  if it still covers the flow then. Paths with a part starting with `.`, files a tool loads by
   itself (`shikisha_sandbox:loaded/0` among them), `docs/adr/`,
   `_checkouts/`, `_build/` and `deps/` are protected whatever the order
   says, compared without case. A hold, any decision of the operator's at a

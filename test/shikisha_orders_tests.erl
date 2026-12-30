@@ -26,10 +26,22 @@ decode_test() ->
             kinds => [build],
             sizes => [small],
             until => ?NOW + 7 * ?DAY,
-            protect => [~"src/shikisha_conn.erl", ~"priv/"]
+            protect => [~"src/shikisha_conn.erl", ~"priv/"],
+            acts => [merge, ship],
+            veto => 15 * 60000,
+            only => []
         },
         Order
     ),
+    {[Tiered], []} = shikisha_orders:decode(
+        [
+            (order())#{
+                ~"acts" => [~"ship"], ~"veto_minutes" => 5, ~"only" => [~"docs/", ~"README.md"]
+            }
+        ],
+        ?NOW
+    ),
+    ?assertMatch(#{acts := [ship], veto := 300000, only := [~"docs/", ~"README.md"]}, Tiered),
     {[Sized], []} = shikisha_orders:decode(
         [(order())#{~"sizes" => [~"medium", ~"small"]}], ?NOW
     ),
@@ -41,8 +53,8 @@ task_test() ->
     {[Order], []} = shikisha_orders:decode([(order())#{~"kinds" => [~"task"]}], ?NOW),
     ?assertEqual([task], maps:get(kinds, Order)),
     Flow = #{kind => task, size => small, repo => ~"/w/shikisha"},
-    ?assertEqual({ok, Order}, shikisha_orders:covers([Order], Flow, ?NOW)),
-    ?assertEqual(none, shikisha_orders:covers([Order], Flow#{kind := build}, ?NOW)).
+    ?assertEqual([Order], shikisha_orders:covers([Order], Flow, ?NOW)),
+    ?assertEqual([], shikisha_orders:covers([Order], Flow#{kind := build}, ?NOW)).
 
 %% An order with any field wrong is left out and named; the others stay.
 skipped_test_() ->
@@ -67,6 +79,15 @@ skipped_test_() ->
             #{~"sizes" => [~"huge"]},
             #{~"sizes" => []},
             #{~"sizes" => ~"small"},
+            #{~"acts" => [~"merge"]},
+            #{~"acts" => [~"ship", ~"deploy"]},
+            #{~"acts" => []},
+            #{~"veto_minutes" => 0},
+            #{~"veto_minutes" => 1441},
+            #{~"veto_minutes" => ~"15"},
+            #{~"only" => [~"/docs"]},
+            #{~"only" => [~"docs/*.md"]},
+            #{~"only" => ~"docs/"},
             #{~"protect" => [~"./src/x.erl"]},
             #{~"protect" => [~"src//x.erl"]},
             #{~"protect" => [~"*.sh"]},
@@ -99,13 +120,13 @@ skipped_test_() ->
 covers_test() ->
     {[Order], []} = shikisha_orders:decode([order()], ?NOW),
     Build = #{kind => build, size => small, repo => ~"/w/shikisha"},
-    ?assertEqual({ok, Order}, shikisha_orders:covers([Order], Build, ?NOW)),
+    ?assertEqual([Order], shikisha_orders:covers([Order], Build, ?NOW)),
     ?assertEqual(
-        {ok, Order}, shikisha_orders:covers([Order], Build#{repo := ~"/w/kanpan/"}, ?NOW)
+        [Order], shikisha_orders:covers([Order], Build#{repo := ~"/w/kanpan/"}, ?NOW)
     ),
-    ?assertEqual({ok, Order}, shikisha_orders:covers([Order], Build, ?NOW + 7 * ?DAY - 1)),
+    ?assertEqual([Order], shikisha_orders:covers([Order], Build, ?NOW + 7 * ?DAY - 1)),
     [
-        ?assertEqual(none, shikisha_orders:covers(Orders, Flow, Now))
+        ?assertEqual([], shikisha_orders:covers(Orders, Flow, Now))
      || {Orders, Flow, Now} <- [
             {[], Build, ?NOW},
             {[Order], Build, ?NOW + 7 * ?DAY},
@@ -208,6 +229,18 @@ rule_test() ->
     ?assertEqual({ok, ~"src/sec/a.erl"}, shikisha_orders:protected([~"src/sec/a.erl"], Order)),
     ?assertEqual({ok, ~"src/sec"}, shikisha_orders:protected([~"src/sec"], Order)),
     ?assertEqual(none, shikisha_orders:protected([~"src/second.erl"], Order)).
+
+%% An order with `only` takes a change whose every path is inside it.
+inside_test() ->
+    {[Any], []} = shikisha_orders:decode([order()], ?NOW),
+    {[Docs], []} = shikisha_orders:decode(
+        [(order())#{~"only" => [~"docs/", ~"README.md"]}], ?NOW
+    ),
+    ?assert(shikisha_orders:inside([~"src/a.erl"], Any)),
+    ?assert(shikisha_orders:inside([~"docs/a.md", ~"Docs/b/c.md", ~"README.md"], Docs)),
+    ?assertNot(shikisha_orders:inside([~"docs/a.md", ~"src/a.erl"], Docs)),
+    ?assertNot(shikisha_orders:inside([~"docsx/a.md"], Docs)),
+    ?assertNot(shikisha_orders:inside([~"README.md.erl"], Docs)).
 
 small_test() ->
     Paths = fun(N) -> [integer_to_binary(I) || I <- lists:seq(1, N)] end,

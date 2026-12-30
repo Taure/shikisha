@@ -1617,7 +1617,8 @@ flow_land(Config) ->
 %% out. One the operator holds in the window waits for the operator's
 %% merge. A high finding, a review with another nonce or a protected path
 %% leaves the flow at its gate, and a flow the operator decided on is the
-%% operator's from then.
+%% operator's from then. An order that only ships leaves the merge to the
+%% operator, and the first order of the config that takes a change acts.
 flow_ordered(Config) ->
     Gh = bin(filename:join(config(priv_dir, Config), "ordered-gh")),
     ok = filelib:ensure_path(Gh),
@@ -1637,7 +1638,10 @@ flow_ordered(Config) ->
         kinds => [build],
         sizes => [small],
         until => erlang:system_time(second) + 3600,
-        protect => [~"docs/"]
+        protect => [~"docs/"],
+        acts => [merge, ship],
+        veto => 900000,
+        only => []
     },
     ok = application:set_env(shikisha, orders, [Order]),
     Build = fun(Task) ->
@@ -1719,6 +1723,21 @@ flow_ordered(Config) ->
         [E || #{~"event" := ~"unordered"} = E <- events(GuardedHome)]
     ),
     ok = shikisha:decide(Guarded, {reject, ~"done"}),
+
+    %% Tiers: an order that only ships leaves the merge to the operator; one
+    %% kept to docs/ takes a change inside it before a broader order does.
+    Docs = Order#{name := ~"docs", protect := [], only := [~"docs/"]},
+    Ships = Order#{name := ~"ships", acts := [ship]},
+    ok = application:set_env(shikisha, orders, [Docs, Ships]),
+    Shipped2 = Build(~"add t graded none"),
+    #{order := {by, ~"ships"}} = Green(Shipped2),
+    timer:sleep(600),
+    #{state := at_gate, reason := green, order := {by, ~"ships"}} = shikisha:flow(Shipped2),
+    2 = Merged(),
+    ok = shikisha:decide(Shipped2, {reject, ~"done"}),
+    Documented = Build(~"add s graded none touch docs"),
+    #{reason := merged, order := {by, ~"docs"}} = flow(Documented, done),
+    3 = Merged(),
 
     ok = application:set_env(shikisha, orders, [Order#{until := erlang:system_time(second)}]),
     Late = Build(~"add v graded none"),
