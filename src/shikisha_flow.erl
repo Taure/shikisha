@@ -32,6 +32,11 @@
 -define(FINDINGS,
     ~"Findings only: no summary of what you read, no praise, nothing about what is fine; at most ten, a few lines each. "
 ).
+%% A reviewer's shell asks the operator for most reads (sed may write, a
+%% recursive grep may read secrets); its own read and search tools do not.
+-define(READING,
+    ~"Read and search with your own file tools, not the shell: a shell command such as sed, cat or grep -r stops to ask the operator. "
+).
 -type role() :: author | reviewer.
 %% What a conductor proposes: the kind of flow, its size, a title, the
 %% repository it is for as the conductor wrote it, and the spec the flow
@@ -425,6 +430,7 @@ prompt({reviewer, Task, Plan, Review}) ->
         Plan,
         ~" and the code it touches. Challenge it: what is wrong, missing or risky, ranked by ",
         ~"severity, each with what would break and a fix. ",
+        ?READING,
         ?FINDINGS,
         ~"If the plan's SIZE line is wrong, ",
         ~"write the right one (SIZE: small, SIZE: medium or SIZE: large) on a line of its own ",
@@ -463,6 +469,7 @@ prompt({build_reviewer, Task, Report, Diff, Review, Nonce}) ->
         Diff,
         ~". Read both and the code they touch. Challenge the work: bugs, missing tests, rules ",
         ~"of the repository it breaks, ranked by severity, each with what would break and a fix. ",
+        ?READING,
         ?FINDINGS,
         ~"Start each finding with its severity: [CRITICAL], [HIGH], [MEDIUM] or [LOW]. ",
         ~"Change no file other than the review. ",

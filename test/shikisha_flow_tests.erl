@@ -203,6 +203,17 @@ nonce_test() ->
     ),
     ?assertNotEqual(nomatch, binary:match(Prompt, ~"exactly HIGHEST 0123456789abcdef: ")).
 
+%% Reviewers are steered off the shell, whose reads stop to ask.
+reading_test_() ->
+    [
+        ?_assertNotEqual(nomatch, binary:match(shikisha_flow:prompt(P), ~"not the shell"))
+     || P <- [
+            {reviewer, ~"task", ~"/d/plan-1.md", ~"/d/review-1.md"},
+            {build_reviewer, ~"task", ~"/d/report-1.md", ~"/d/diff-1.md", ~"/d/review-1.md",
+                ~"0123456789abcdef"}
+        ]
+    ].
+
 read_test_() ->
     {setup, fun tmp/0, fun rm/1, fun(Dir) ->
         File = filename:join(Dir, "a.md"),
