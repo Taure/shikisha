@@ -178,7 +178,8 @@ prompt_test_() ->
         {back, ~"note", ~"/d/plan-2.md"},
         {build, ~"flow/x", ~"task", ~"/d/report-1.md"},
         {task, ~"flow/x", ~"task", ~"/d/report-1.md"},
-        {build_reviewer, ~"task", ~"/d/report-1.md", ~"/d/diff-1.md", ~"/d/review-1.md"},
+        {build_reviewer, ~"task", ~"/d/report-1.md", ~"/d/diff-1.md", ~"/d/review-1.md",
+            ~"0123456789abcdef"},
         {fix, ~"/d/review-1.md", ~"/d/report-2.md"},
         {back_build, ~"note", ~"/d/report-2.md"},
         {land_fix, ~"https://github.com/o/r/pull/1", ~"flow/x", ~"fix", none, ~"/d/report-2.md"},
@@ -193,6 +194,14 @@ prompt_test_() ->
         )
      || P <- Prompts
     ].
+
+%% A build's reviewer is told the nonce its severity line must carry.
+nonce_test() ->
+    Prompt = shikisha_flow:prompt(
+        {build_reviewer, ~"task", ~"/d/report-1.md", ~"/d/diff-1.md", ~"/d/review-1.md",
+            ~"0123456789abcdef"}
+    ),
+    ?assertNotEqual(nomatch, binary:match(Prompt, ~"exactly HIGHEST 0123456789abcdef: ")).
 
 read_test_() ->
     {setup, fun tmp/0, fun rm/1, fun(Dir) ->

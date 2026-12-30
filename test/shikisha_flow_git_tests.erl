@@ -332,3 +332,35 @@ gitlink_test() ->
     after
         rm(Repo)
     end.
+
+%% The paths a commit changed, a rename as both of its paths; one that
+%% makes a gitlink or a link is refused, whatever git is set to ignore.
+names_test() ->
+    Repo = repo(),
+    try
+        Base = bin(git(Repo, "rev-parse HEAD")),
+        ok = file:write_file(filename:join(Repo, "a b"), ~"x\n"),
+        _ = sh(["git -C ", Repo, " mv README READ.md"]),
+        _ = sh(["git -C ", Repo, " add 'a b'"]),
+        _ = sh(["git -C ", Repo, " commit -q -m r"]),
+        Head = bin(git(Repo, "rev-parse HEAD")),
+        {ok, Paths} = shikisha_flow_git:names(bin(Repo), Base, Head),
+        ?assertEqual([~"READ.md", ~"README", ~"a b"], lists:sort(Paths)),
+        _ = sh(["git -C ", Repo, " config diff.ignoreSubmodules all"]),
+        _ = sh(["git -C ", Repo, " update-index --add --cacheinfo 160000,", Base, ",sub"]),
+        _ = sh(["git -C ", Repo, " commit -q -m l"]),
+        Linked = bin(git(Repo, "rev-parse HEAD")),
+        ?assertEqual(
+            {error, {gitlink, ~"sub"}}, shikisha_flow_git:names(bin(Repo), Head, Linked)
+        ),
+        ok = file:make_symlink("/etc/passwd", filename:join(Repo, "l")),
+        _ = sh(["git -C ", Repo, " add l"]),
+        _ = sh(["git -C ", Repo, " commit -q -m s"]),
+        Symlinked = bin(git(Repo, "rev-parse HEAD")),
+        ?assertEqual(
+            {error, {link, ~"l"}}, shikisha_flow_git:names(bin(Repo), Linked, Symlinked)
+        ),
+        ?assertMatch({error, _}, shikisha_flow_git:names(bin(Repo), Base, ~"nope"))
+    after
+        rm(Repo)
+    end.

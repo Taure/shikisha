@@ -85,6 +85,7 @@
     flow_build/1,
     flow_task/1,
     flow_land/1,
+    flow_ordered/1,
     flow_ship/1,
     flow_plan_fresh/1,
     flow_build_plan/1,
@@ -180,6 +181,7 @@ all() ->
         flow_build,
         flow_task,
         flow_land,
+        flow_ordered,
         flow_ship,
         flow_plan_fresh,
         flow_build_plan,
@@ -237,6 +239,8 @@ end_per_testcase(_Case, _Config) ->
     ok = application:unset_env(shikisha, flow_pairs),
     ok = application:unset_env(shikisha, conductor),
     ok = application:unset_env(shikisha, flow_land_ms),
+    ok = application:unset_env(shikisha, orders),
+    ok = application:unset_env(shikisha, order_veto_ms),
     _ = [shikisha:stop_session(Id) || #{id := Id} <- shikisha:sessions()],
     until(fun() -> shikisha:sessions() =:= [] end).
 
@@ -1604,6 +1608,122 @@ flow_land(Config) ->
     {error, use_merge} = shikisha:decide(Blind, approve),
     ok = file:delete(filename:join(Gh, "checks_broken")),
     ok = shikisha:decide(Blind, {reject, ~"by hand"}),
+    until(fun() -> shikisha:sessions() =:= [] end).
+
+%% Under a standing order of the config, an accepted build whose review owns
+%% to nothing above medium, with the nonce of its prompt, and whose diff
+%% touches no protected path is shipped without the operator, and merged,
+%% at the commit it showed, once its checks pass and the veto window is
+%% out. One the operator holds in the window waits for the operator's
+%% merge. A high finding, a review with another nonce or a protected path
+%% leaves the flow at its gate, and a flow the operator decided on is the
+%% operator's from then.
+flow_ordered(Config) ->
+    Gh = bin(filename:join(config(priv_dir, Config), "ordered-gh")),
+    ok = filelib:ensure_path(Gh),
+    true = os:putenv("FAKE_GH_DIR", binary_to_list(Gh)),
+    ok = application:set_env(shikisha, flow_land_ms, 50),
+    ok = application:set_env(shikisha, order_veto_ms, 300),
+    Write = fun(Name, Text) -> ok = file:write_file(filename:join(Gh, Name), Text) end,
+    Write("view.json", ~"{\"state\":\"OPEN\",\"mergeable\":\"MERGEABLE\"}"),
+    Write("checks.json", ~"[{\"name\":\"ct\",\"bucket\":\"pass\"}]"),
+    Origin = git_repo(Config, "ordered-origin"),
+    Clone = bin(filename:join(config(priv_dir, Config), "ordered-clone")),
+    _ = sh(["git clone -q ", Origin, " ", Clone]),
+    github(Clone, Origin),
+    Order = #{
+        name => ~"own",
+        repos => [Clone],
+        kinds => [build],
+        sizes => [small],
+        until => erlang:system_time(second) + 3600,
+        protect => [~"docs/"]
+    },
+    ok = application:set_env(shikisha, orders, [Order]),
+    Build = fun(Task) ->
+        {ok, F} = shikisha:start_flow(#{kind => build, size => small, cwd => Clone, task => Task}),
+        F
+    end,
+    Merged = fun() ->
+        case file:read_file(filename:join(Gh, "merged")) of
+            {ok, Bin} -> length(binary:split(Bin, ~"\n", [global, trim_all]));
+            {error, enoent} -> 0
+        end
+    end,
+    Green = fun(Id) ->
+        until(
+            fun() ->
+                case shikisha:flow(Id) of
+                    #{reason := green} -> true;
+                    _ -> false
+                end
+            end,
+            1500
+        ),
+        shikisha:flow(Id)
+    end,
+    Shipped = Build(~"add x graded none"),
+    #{reason := merged, order := {by, ~"own"}, home := Home, branch := Branch} =
+        flow(Shipped, done),
+    1 = Merged(),
+    {ok,
+        <<"pr merge https://github.com/o/r/pull/1 --squash --delete-branch --match-head-commit ",
+            Head:40/binary, "\n">>} = file:read_file(filename:join(Gh, "merged")),
+    ?assertEqual(Head, git(Origin, ["rev-parse ", Branch])),
+    Decided = [
+        {maps:get(~"decision", E), maps:get(~"order", E, none)}
+     || #{~"event" := ~"decision"} = E <- events(Home)
+    ],
+    ?assertEqual([{~"approved", ~"own"}, {~"merge", ~"own"}], Decided),
+    ?assertMatch([#{~"act" := ~"merge", ~"order" := ~"own"}], [
+        E
+     || #{~"event" := ~"ordered"} = E <- events(Home)
+    ]),
+
+    ok = application:set_env(shikisha, order_veto_ms, 1000),
+    Held = Build(~"add y graded none"),
+    #{order := {merging, ~"own", _}} = Green(Held),
+    ok = shikisha:decide(Held, hold),
+    #{order := held} = shikisha:flow(Held),
+    timer:sleep(1500),
+    #{state := at_gate, reason := green} = shikisha:flow(Held),
+    1 = Merged(),
+    ok = shikisha:decide(Held, merge),
+    #{reason := merged} = flow(Held, done),
+    2 = Merged(),
+
+    ok = application:set_env(shikisha, order_veto_ms, 300),
+    High = Build(~"add z graded high"),
+    #{reason := accepted, order := none, home := HighHome} = flow(High, at_gate),
+    ?assertMatch(
+        [#{~"reason" := ~"severity"}], [E || #{~"event" := ~"unordered"} = E <- events(HighHome)]
+    ),
+    ok = shikisha:decide(High, approve),
+    #{order := held} = Green(High),
+    timer:sleep(600),
+    #{state := at_gate, reason := green} = shikisha:flow(High),
+    2 = Merged(),
+    ok = shikisha:decide(High, {reject, ~"done"}),
+
+    Forged = Build(~"add u graded forged"),
+    #{reason := accepted, order := none, home := ForgedHome} = flow(Forged, at_gate),
+    ?assertMatch(
+        [#{~"reason" := ~"severity"}], [E || #{~"event" := ~"unordered"} = E <- events(ForgedHome)]
+    ),
+    ok = shikisha:decide(Forged, {reject, ~"done"}),
+
+    Guarded = Build(~"add w graded none touch docs"),
+    #{reason := accepted, order := none, home := GuardedHome} = flow(Guarded, at_gate),
+    ?assertMatch(
+        [#{~"reason" := ~"protected"}],
+        [E || #{~"event" := ~"unordered"} = E <- events(GuardedHome)]
+    ),
+    ok = shikisha:decide(Guarded, {reject, ~"done"}),
+
+    ok = application:set_env(shikisha, orders, [Order#{until := erlang:system_time(second)}]),
+    Late = Build(~"add v graded none"),
+    #{reason := accepted, order := none} = flow(Late, at_gate),
+    ok = shikisha:decide(Late, {reject, ~"done"}),
     until(fun() -> shikisha:sessions() =:= [] end).
 
 %% A plan reads the default branch as a fetch finds it, not the branch the

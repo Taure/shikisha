@@ -1,6 +1,6 @@
 -module(shikisha_flow_gh).
 
--export([pr/1, repo/1, checks/1, state/1, merge/1, open/4, opened/1, classify/1, command/0]).
+-export([pr/1, repo/1, checks/1, state/1, merge/1, merge/2, open/4, opened/1, classify/1, command/0]).
 
 -define(GH_MS, 30000).
 -define(MERGE_MS, 60000).
@@ -148,9 +148,30 @@ named(_State) -> {error, gh_failed}.
 %% `gh` runs from `/`, so it touches no local checkout.
 -spec merge(binary()) -> ok | {error, binary()}.
 merge(Url) ->
+    merge(Url, none).
+
+%% As `merge/1`, only while the pull request's head is still `Head`: what
+%% a standing order merges is the commit that was reviewed and shown.
+-spec merge(binary(), binary() | none) -> ok | {error, binary()}.
+merge(Url, Head) ->
+    Match =
+        case Head of
+            <<_:40/binary>> ->
+                case
+                    lists:all(
+                        fun(C) -> (C >= $0 andalso C =< $9) orelse (C >= $a andalso C =< $f) end,
+                        binary_to_list(Head)
+                    )
+                of
+                    true -> ["--match-head-commit", binary_to_list(Head)];
+                    false -> ["--match-head-commit", "0"]
+                end;
+            _ ->
+                []
+        end,
     case
         pr(Url) =:= {ok, Url} andalso
-            gh(["pr", "merge", Url, "--squash", "--delete-branch"], ?MERGE_MS)
+            gh(["pr", "merge", Url, "--squash", "--delete-branch" | Match], ?MERGE_MS)
     of
         false -> {error, ~"not a pull request of github.com"};
         {ok, 0, _Out} -> ok;
