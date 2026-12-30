@@ -233,8 +233,8 @@ mcp_entry(#{name := Name, command := Command, args := Args, env := []}) when
         true ?= mcp_name(Name),
         true ?= Name =/= ~"shikisha",
         true ?= command(Command),
-        true ?= length(Args) =< ?MCP_ARGS,
         {ok, Words} ?= words(Args),
+        true ?= length(Words) =< ?MCP_ARGS,
         {ok, #{name => Name, command => Command, args => Words, env => []}}
     else
         _ -> error

@@ -137,6 +137,49 @@ mcp_test() ->
      || N <- lists:seq(1, 9)
     ],
     ?assertEqual({servers, [], [~"mcp"]}, served(#{~"mcp" => Nine})),
+    %% Exactly eight entries are accepted, in order, with nothing skipped.
+    Eight = [
+        entry(<<"s", (integer_to_binary(N))/binary>>, ~"/opt/s", [])
+     || N <- lists:seq(1, 8)
+    ],
+    ?assertEqual(
+        {servers,
+            [
+                #{
+                    name => <<"s", (integer_to_binary(N))/binary>>,
+                    command => ~"/opt/s",
+                    args => [],
+                    env => []
+                }
+             || N <- lists:seq(1, 8)
+            ],
+            []},
+        served(#{~"mcp" => Eight})
+    ),
+    %% The exact byte bounds of one entry are accepted.
+    Name64 = binary:copy(~"a", 64),
+    Command4096 = <<"/", (binary:copy(~"a", 4095))/binary>>,
+    Arg4096 = binary:copy(~"a", 4096),
+    Args16 = lists:duplicate(16, ~"a"),
+    Args16With = lists:duplicate(15, ~"a") ++ [Arg4096],
+    ?assertEqual(
+        {servers,
+            [
+                #{name => Name64, command => Command4096, args => Args16With, env => []}
+            ],
+            []},
+        served(#{
+            ~"mcp" => [entry(Name64, Command4096, Args16With)]
+        })
+    ),
+    ?assertEqual(
+        {servers,
+            [
+                #{name => ~"kanpan", command => ~"/opt/kanpan", args => Args16, env => []}
+            ],
+            []},
+        served(#{~"mcp" => [entry(~"kanpan", ~"/opt/kanpan", Args16)]})
+    ),
     %% An entry with anything wrong is skipped on its own, named by its name
     %% when that name is valid, else "mcp".
     Bad = [
@@ -222,6 +265,11 @@ entry(Name, Command, Args) ->
 %% The one validator both the file and the stored env list go through.
 mcp_entry_test_() ->
     Good = #{name => ~"kanpan", command => ~"/opt/kanpan", args => [~"mcp"], env => []},
+    %% The improper list ["a" | "b"], built from the external term format
+    %% because a list literal with a binary tail is not a well-typed term.
+    Improper = binary_to_term(
+        <<131, 108, 0, 0, 0, 1, 109, 0, 0, 0, 1, $a, 109, 0, 0, 0, 1, $b>>
+    ),
     [
         ?_assertEqual({ok, Good}, shikisha_config:mcp_entry(Good)),
         ?_assertEqual(
@@ -245,7 +293,25 @@ mcp_entry_test_() ->
         ?_assertEqual(error, shikisha_config:mcp_entry(Good#{command => <<"/opt/", 127>>})),
         ?_assertEqual(error, shikisha_config:mcp_entry(~"/opt/kanpan")),
         ?_assertEqual(error, shikisha_config:mcp_entry(Good#{name => ~"-kanpan"})),
-        ?_assertEqual(error, shikisha_config:mcp_entry(Good#{name => binary:copy(~"a", 65)}))
+        ?_assertEqual(error, shikisha_config:mcp_entry(Good#{name => binary:copy(~"a", 65)})),
+        ?_assertEqual(error, shikisha_config:mcp_entry(Good#{args => Improper})),
+        %% The exact bounds are accepted.
+        ?_assertEqual(
+            {ok, Good#{name => binary:copy(~"a", 64)}},
+            shikisha_config:mcp_entry(Good#{name => binary:copy(~"a", 64)})
+        ),
+        ?_assertEqual(
+            {ok, Good#{command => <<"/", (binary:copy(~"a", 4095))/binary>>}},
+            shikisha_config:mcp_entry(Good#{command => <<"/", (binary:copy(~"a", 4095))/binary>>})
+        ),
+        ?_assertEqual(
+            {ok, Good#{args => [binary:copy(~"a", 4096)]}},
+            shikisha_config:mcp_entry(Good#{args => [binary:copy(~"a", 4096)]})
+        ),
+        ?_assertEqual(
+            {ok, Good#{args => lists:duplicate(16, ~"a")}},
+            shikisha_config:mcp_entry(Good#{args => lists:duplicate(16, ~"a")})
+        )
     ].
 
 %% Standing orders are read with the rest of the file; one that is wrong is
