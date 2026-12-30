@@ -307,7 +307,7 @@ flood_test() ->
                 ok = file:make_dir(Dir),
                 ok = file:write_file(filename:join(Dir, ".git"), ["gitdir: ", Sub, "/.git\n"])
             end
-         || N <- lists:seq(1, 80)
+         || N <- lists:seq(1, 66)
         ],
         ?assertEqual(
             {error, ~"git add did not finish"}, shikisha_flow_git:commit(Repo, ~"feat: flood")

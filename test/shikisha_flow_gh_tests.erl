@@ -68,6 +68,10 @@ repo_test_() ->
         ?_assertEqual(error, shikisha_flow_gh:repo(~"https://github.com/o/r/x")),
         ?_assertEqual(error, shikisha_flow_gh:repo(~"https://github.com/-o/r")),
         ?_assertEqual(error, shikisha_flow_gh:repo(~"/srv/origin")),
+        ?_assertEqual(error, shikisha_flow_gh:repo(~"https://github.com/o/..")),
+        ?_assertEqual(error, shikisha_flow_gh:repo(~"https://github.com/o/.")),
+        ?_assertEqual(error, shikisha_flow_gh:repo(~"https://github.com/o/.git")),
+        ?_assertEqual(error, shikisha_flow_gh:repo(~"https://github.com/o/b.git.git")),
         ?_assertEqual(error, shikisha_flow_gh:repo(~"https://github.com/o/r\n"))
     ].
 

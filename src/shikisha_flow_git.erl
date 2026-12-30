@@ -153,7 +153,7 @@ commit(Cwd, Message) ->
 committed(Git, Cwd, Message) ->
     case unlinked(Git, Cwd) of
         ok -> undone(Git, Cwd, staged(Git, Cwd, Message));
-        {error, Reason} -> {error, Reason}
+        {error, _} = Failed -> undone(Git, Cwd, Failed)
     end.
 
 staged(Git, Cwd, Message) ->

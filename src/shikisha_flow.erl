@@ -710,7 +710,7 @@ callback_mode() ->
 init({Id, #{resume := #{id := Id, state := State} = Entry}}) ->
     ok = pg:join(shikisha, watchers, self()),
     Data = maps:merge(
-        #{spec => none, ended => none, held => none, kept => Entry, quiet => 0},
+        #{spec => none, ended => none, held => none, kept => Entry, quiet => 0, shown => none},
         maps:without([state], Entry)
     ),
     ?LOG_INFO(#{msg => flow_resumed, flow => Id, state => State}),
@@ -1061,6 +1061,7 @@ saved(State, Data) ->
         from,
         step,
         base,
+        shown,
         branch,
         pr,
         files,
@@ -1592,8 +1593,8 @@ ship(Data) ->
 push(Flow, Cwd, Branch, Shown, Title, File) ->
     Pushed =
         maybe
-            ok ?= shikisha_flow_git:push(Cwd, Branch, Shown),
             {ok, Repo} ?= github(Cwd),
+            ok ?= shikisha_flow_git:push(Cwd, Branch, Shown),
             shikisha_flow_gh:open(Repo, Branch, Title, File)
         end,
     Flow ! {pushed, Pushed},
@@ -1881,13 +1882,14 @@ diffed(#{round := Round, files := Files} = Data) ->
     Data#{files := (Files -- [Name]) ++ [Name], shown := Shown}.
 
 %% The commit whose diff was written, which is the only one the flow will
-%% push; none where the diff could not be made or written, and then
-%% nothing is pushed.
+%% push; none where the diff could not be made, written, or read back as
+%% the gate shows it, and then nothing is pushed.
 diff(Diff, #{cwd := Cwd, base := Base}) when is_binary(Base) ->
     maybe
         {ok, Head} ?= shikisha_flow_git:head(Cwd),
         {ok, Patch} ?= shikisha_flow_git:diff(Cwd, Base, Head),
         ok ?= file:write_file(Diff, Patch),
+        {ok, Patch} ?= shikisha_flow_file:read(Diff),
         Head
     else
         _ -> unshown(Diff)

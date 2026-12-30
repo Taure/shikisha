@@ -34,7 +34,7 @@ round_trip_test() ->
         sessions := #{},
         pr := ~"https://github.com/o/r/pull/1"
     },
-    Pushing = (entry(5))#{state := pushing, reason := approved, step := none},
+    Pushing = (entry(5))#{state := pushing, reason := approved, step := none, shown := ~"89abcdef"},
     Entries = [
         Pushing,
         entry(2),
@@ -114,6 +114,7 @@ refused_test_() ->
         {agents, #{~"author" => ~"gpt", ~"reviewer" => ~"vibe"}},
         {sessions, #{~"author" => -1}},
         {base, ~"--upload-pack=x"},
+        {shown, ~"HEAD"},
         {branch, ~"main"},
         {files, [~"../events.jsonl"]},
         {started, -1},
@@ -202,6 +203,7 @@ entry(Id) ->
             prompt => ~"review\n\nWrite to: /w/.shikisha/flows/x/review-2.md"
         },
         base => ~"0123abcd",
+        shown => none,
         branch => ~"flow/20261226-120000-1",
         pr => none,
         files => [~"plan.md", ~"report-1.md", ~"diff-1.md", ~"review-1.md", ~"report-2.md"],

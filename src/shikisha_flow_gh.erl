@@ -58,8 +58,18 @@ checks(Url) ->
 -spec repo(binary()) -> {ok, binary()} | error.
 repo(Url) ->
     case re:run(Url, ?REPO, [{capture, all_but_first, binary}]) of
-        {match, [Repo]} when is_binary(Repo) -> {ok, Repo};
+        {match, [Repo]} when is_binary(Repo) -> named_repo(Repo);
         _ -> error
+    end.
+
+named_repo(Repo) ->
+    [_Owner, Name] = binary:split(Repo, ~"/"),
+    Bad =
+        lists:member(Name, [~".", ~".."]) orelse
+            binary:longest_common_suffix([Name, ~".git"]) =:= 4,
+    case Bad of
+        true -> error;
+        false -> {ok, Repo}
     end.
 
 %% Checks that failed or were cancelled fail the pull request; any still
