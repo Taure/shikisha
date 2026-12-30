@@ -84,6 +84,15 @@ operator can still stop it.
 7. The repository an order covers is read once, when the flow starts and
    before any agent wrote in it, not from the worktree at the gate.
 
+8. Orders come in tiers. `acts` is `["ship"]` (approve: push and open the
+   pull request, the merge stays the operator's) or `["ship", "merge"]`,
+   the default. `veto_minutes` sets the window before an order's merge,
+   from 1 to 1440, 15 by default. `only` keeps an order to changes whose
+   every path is inside its rules, a file or a directory each, as `docs/`
+   for an order of documentation. Where several orders cover a flow, the
+   first of the config that takes the change acts, and that order alone may
+   merge what it shipped.
+
 ## Consequences
 
 The operator reads what got done after the fact, from the pull requests and

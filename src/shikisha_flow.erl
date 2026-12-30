@@ -29,7 +29,6 @@
 
 %% Every token of a review is read again by the author, and the reviewer's
 %% own context grows with it each round.
--define(VETO_MS, 900000).
 -define(FINDINGS,
     ~"Findings only: no summary of what you read, no praise, nothing about what is fine; at most ten, a few lines each. "
 ).
@@ -1260,7 +1259,7 @@ handle(internal, {order, _, _}, _State, _Data) ->
 handle({timeout, order}, {merge, Name}, at_gate, #{reason := green, pr := Pr} = Data) when
     is_binary(Pr)
 ->
-    case {maps:get(order, Data, none), covering(Data)} of
+    case {maps:get(order, Data, none), merger(Data)} of
         {{merging, Name, _}, {ok, #{name := Name}}} ->
             _ = event(Data, #{event => decision, decision => merge, order => Name}),
             merge(Data#{order => {by, Name}});
@@ -1638,11 +1637,11 @@ reviewed_kind(task, Repo, Size) ->
                     Orders, #{kind => task, size => Size, repo => Main}, erlang:system_time(second)
                 );
             {error, _} ->
-                none
+                []
         end,
     case Covered of
-        {ok, _} -> build;
-        none -> task
+        [_ | _] -> build;
+        [] -> task
     end;
 reviewed_kind(Kind, _Repo, _Size) ->
     Kind.
@@ -2222,11 +2221,12 @@ standing(#{reason := accepted, kind := build, shown := Shown, pr := none} = Data
             end
     end;
 standing(#{reason := green} = Data) ->
-    case {maps:get(order, Data, none), covering(Data)} of
-        {{by, Name}, {ok, #{name := Name}}} ->
-            At = erlang:system_time(second) + veto() div 1000,
+    case {maps:get(order, Data, none), merger(Data)} of
+        {{by, Name}, {ok, #{name := Name} = Order}} ->
+            Veto = veto(Order),
+            At = erlang:system_time(second) + Veto div 1000,
             _ = event(Data, #{event => ordered, act => merge, order => Name, at => At}),
-            {Data#{order => {merging, Name, At}}, [{{timeout, order}, veto(), {merge, Name}}]};
+            {Data#{order => {merging, Name, At}}, [{{timeout, order}, Veto, {merge, Name}}]};
         _ ->
             {Data, []}
     end;
@@ -2248,13 +2248,20 @@ unordered(Why, Data) ->
     _ = event(Data, #{event => unordered, reason => Why}),
     Data.
 
-%% An order covers the build, its review clears it and its diff touches no
-%% protected path.
+%% An order covers the build, its review clears it, and its diff is small,
+%% inside the order's `only` and touches no protected path. The first order
+%% of the config that takes it acts; when none does, the reason the first
+%% one gave is logged.
 ordered(#{cwd := Cwd, base := Base, shown := Shown, nonce := Nonce} = Data) when
     is_binary(Base), is_binary(Nonce)
 ->
     maybe
-        {ok, #{name := Name} = Order} ?= covering(Data),
+        [_ | _] =
+            Orders ?=
+                case covering(Data) of
+                    [] -> {no, none};
+                    Covering -> Covering
+                end,
         {ok, Review} ?= reviewed(Data),
         true ?=
             shikisha_orders:cleared(shikisha_orders:highest(Review, Nonce)) orelse {no, severity},
@@ -2266,36 +2273,60 @@ ordered(#{cwd := Cwd, base := Base, shown := Shown, nonce := Nonce} = Data) when
         true ?=
             shikisha_orders:small(Paths, filelib:file_size(own(Data, diff))) orelse
             {no, too_large},
-        none ?=
-            case shikisha_orders:protected(Paths, Order) of
-                none -> none;
-                {ok, _} -> {no, protected}
-            end,
-        {ok, Name}
+        taken(Paths, Orders, none)
     end;
 ordered(_Data) ->
     {no, no_base}.
 
-%% The order that covers this build now, if any: of its repository, kind
-%% and size, not run out.
+taken(_Paths, [], First) ->
+    {no, First};
+taken(Paths, [#{name := Name} = Order | Rest], First) ->
+    Why =
+        case {shikisha_orders:inside(Paths, Order), shikisha_orders:protected(Paths, Order)} of
+            {false, _} -> outside;
+            {true, {ok, _}} -> protected;
+            {true, none} -> taken
+        end,
+    case {Why, First} of
+        {taken, _} -> {ok, Name};
+        {_, none} -> taken(Paths, Rest, Why);
+        _ -> taken(Paths, Rest, First)
+    end.
+
+%% The orders that cover this build now: of its repository, kind and size,
+%% not run out, in the config's order.
 covering(#{root := Repo, size := Size} = Data) when is_binary(Repo) ->
     Kind =
         case maps:get(promoted, Data, false) of
             true -> task;
             false -> build
         end,
-    case
-        shikisha_orders:covers(
-            shikisha_orders:current(),
-            #{kind => Kind, size => Size, repo => Repo},
-            erlang:system_time(second)
-        )
-    of
-        {ok, Order} -> {ok, Order};
-        none -> {no, none}
-    end;
+    shikisha_orders:covers(
+        shikisha_orders:current(),
+        #{kind => Kind, size => Size, repo => Repo},
+        erlang:system_time(second)
+    );
 covering(_Data) ->
-    {no, none}.
+    [].
+
+%% The order that shipped this flow, if it still covers it and may merge.
+merger(#{order := {by, Name}} = Data) ->
+    merger(Name, Data);
+merger(#{order := {merging, Name, _}} = Data) ->
+    merger(Name, Data);
+merger(_Data) ->
+    none.
+
+merger(Name, Data) ->
+    case
+        [
+            O
+         || #{name := N, acts := Acts} = O <- covering(Data), N =:= Name, lists:member(merge, Acts)
+        ]
+    of
+        [Order | _] -> {ok, Order};
+        [] -> none
+    end.
 
 %% The main checkout of the repository a build or task starts in, read
 %% once, before any agent has written in it.
@@ -2315,10 +2346,11 @@ reviewed(Data) ->
         {error, _} -> {no, no_review}
     end.
 
-veto() ->
+%% The order's veto window; `order_veto_ms` shortens it for the suites.
+veto(#{veto := Veto}) ->
     case application:get_env(shikisha, order_veto_ms) of
         {ok, Ms} when is_integer(Ms), Ms >= 0 -> Ms;
-        _ -> ?VETO_MS
+        _ -> Veto
     end.
 
 failed(Reason, Data) ->
