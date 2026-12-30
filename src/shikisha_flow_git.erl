@@ -1,7 +1,7 @@
 -module(shikisha_flow_git).
 
 -export([worktree/2, snapshot/2, moved/3, standing/1, repository/2, place/2, diff/2, name/2]).
--export([push/2, subject/1]).
+-export([push/2, subject/1, deps/1]).
 
 -define(GIT, ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"]).
 -define(OUT_MAX, 65536).
@@ -10,6 +10,8 @@
 -define(PUSH_MS, 60000).
 -define(PUSH_MAX, 16384).
 -define(DIFF_MAX, 4194304).
+-define(DEPS_MS, 300000).
+-define(DEPS_MAX, 65536).
 -define(SYMREF, ~B"^ref: refs/heads/([A-Za-z0-9][A-Za-z0-9._/-]{0,200})\tHEAD$").
 
 -type tree() :: #{root := binary(), path := binary(), branch := binary() | none, base := binary()}.
@@ -71,9 +73,38 @@ worktree(Cwd, Id) ->
         {Path, Branch} = name(Root, Id),
         Add = ["-C", Root, "worktree", "add", "--quiet", "-b", Branch, Path, Base],
         {ok, _} ?= ran(run(Git, Add, ?GIT_MS)),
+        _ = deps(Path),
         {ok, #{root => Root, path => Path, branch => Branch, base => Base}}
     else
         {error, Reason} -> {error, Reason}
+    end.
+
+%% A build's dependencies, fetched before its author starts, where commands
+%% run in a box without the network (`docs/adr/0001-sandbox.md`): for a
+%% rebar3 project, `get-deps` for the default and the test profile, run in
+%% the new worktree, which holds the repository as it came from the remote.
+%% A failure is left for the author to see.
+-spec deps(binary()) -> fetched | skipped | failed.
+deps(Path) ->
+    Boxed =
+        case application:get_env(shikisha, sandbox) of
+            {ok, #{agents := [_ | _]}} -> true;
+            _ -> false
+        end,
+    Config = filename:join(Path, ~"rebar.config"),
+    case {Boxed andalso filelib:is_regular(Config), os:find_executable("rebar3")} of
+        {true, [$/ | _] = Rebar} ->
+            Dir = chars(Path),
+            Runs = [
+                shikisha_admission:exited(Rebar, Args, ?DEPS_MAX, ?DEPS_MS, Dir)
+             || Args <- [["get-deps"], ["as", "test", "get-deps"]]
+            ],
+            case [ok || {ok, 0, _} <- Runs] of
+                [ok, ok] -> fetched;
+                _ -> failed
+            end;
+        _ ->
+            skipped
     end.
 
 %% A worktree to read, for a plan: beside the repository, on no branch, at

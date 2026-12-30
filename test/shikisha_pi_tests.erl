@@ -20,12 +20,34 @@ args_test() ->
         shikisha_pi:args((start())#{session_id := ~"abc"})
     ).
 
+%% A box is given to the gate as one argument: the bwrap command, the calls
+%% the standing order lets through, and the directory it is for.
+box_test() ->
+    gate(),
+    Box = #{command => ["/usr/bin/bwrap", "--unshare-all"], allow => [~"bash"], cwd => "/w/é"},
+    ["--mode", "rpc", "-e", _, "--shikisha-box", Json, "--x"] =
+        shikisha_pi:args((start())#{args := ["--x"], box => Box}),
+    ?assertEqual(
+        #{
+            ~"command" => [~"/usr/bin/bwrap", ~"--unshare-all"],
+            ~"allow" => [~"bash"],
+            ~"cwd" => <<"/w/é"/utf8>>
+        },
+        json:decode(<<<<C/utf8>> || C <- Json>>)
+    ),
+    ?assertEqual(
+        ["--mode", "rpc", "-e", "/run/shikisha/s.pi-gate.ts"],
+        shikisha_pi:args((start())#{box => none})
+    ).
+
 %% Without a gate pi is given a path that cannot load, and refuses to start.
 no_gate_test() ->
     application:unset_env(shikisha, pi_gate),
     try
         ?assertEqual(undefined, shikisha_pi:gate()),
-        ?assertMatch(["--mode", "rpc", "-e", "/nonexistent/" ++ _], shikisha_pi:args(start())),
+        ?assertMatch(
+            ["--mode", "rpc", "-e", "/nonexistent/" ++ _], shikisha_pi:args(start())
+        ),
         ?assertEqual({error, no_gate}, shikisha_pi:install())
     after
         gate()
@@ -50,6 +72,9 @@ install_test() ->
         ok = shikisha_pi:install(),
         {ok, Text} = file:read_file(Path),
         ?assertNotEqual(nomatch, binary:match(Text, ~"shikisha-gate")),
+        %% A command reaches the box as one argument of `bash -c`, a quote
+        %% in it closed and escaped.
+        ?assertNotEqual(nomatch, binary:match(Text, <<"replace(/'/g, \"'\\\\''\")">>)),
         ?assertEqual(8#600, mode(Path)),
         ok = file:write_file(Path, ~"export default () => {}"),
         ok = shikisha_pi:install(),

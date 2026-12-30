@@ -25,7 +25,8 @@
     model := binary(),
     mode := binary() | undefined,
     args := [string()],
-    mcp => [mcp()]
+    mcp => [mcp()],
+    box => shikisha_sandbox:box() | none
 }.
 %% An MCP server the agent is to start for this session, over stdio.
 -type mcp() :: #{

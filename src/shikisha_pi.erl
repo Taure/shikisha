@@ -70,7 +70,28 @@ follows() ->
 %% that id when it no longer has it, which `fresh` tells once it is open.
 -spec args(shikisha_driver:start()) -> [string()].
 args(#{args := Args} = Start) ->
-    ["--mode", "rpc", "-e", gated(gate()) | resumed(Start) ++ Args].
+    ["--mode", "rpc", "-e", gated(gate()) | boxed(maps:get(box, Start, none))] ++
+        resumed(Start) ++ Args.
+
+%% The box the gate runs `bash` in and the calls it lets through there, as
+%% the daemon worked them out when the CLI was spawned. Without it the gate
+%% asks for every call.
+boxed(none) ->
+    [];
+boxed(#{command := Command, allow := Allow, cwd := Cwd}) ->
+    Json = json:encode(#{
+        command => [utf8(Arg) || Arg <- Command],
+        allow => [Kind || Kind <- Allow, is_binary(Kind)],
+        cwd => utf8(Cwd)
+    }),
+    case unicode:characters_to_list(iolist_to_binary(Json)) of
+        Arg when is_list(Arg) -> ["--shikisha-box", Arg]
+    end.
+
+utf8(String) ->
+    case unicode:characters_to_binary(String) of
+        Text when is_binary(Text) -> Text
+    end.
 
 gated(Path) when is_binary(Path) -> unicode:characters_to_list(Path);
 gated(undefined) -> "/nonexistent/shikisha-gate.ts".
@@ -234,18 +255,28 @@ source() ->
     ~"""
     // shikisha's permission gate for pi. pi runs every tool call it is given;
     // with this extension loaded, a call that could change something waits for
-    // the operator. shikisha starts pi with `-e` this file and sends no prompt
-    // until pi lists the `shikisha-gate` command.
+    // the operator. shikisha starts pi with `-e` this file and sends no
+    // prompt until pi lists the `shikisha-gate` command.
     //
     // read, grep, find and ls run inside the working directory without asking.
     // Everything else, and those four outside it, is asked over RPC as a
     // `confirm` titled `shikisha-gate`, its message the call as JSON.
+    //
+    // When shikisha gives `--shikisha-box`, `bash` runs in that box (bwrap,
+    // no network, only the working directory written), and the calls the
+    // operator's standing order names run without asking: `bash` in the box,
+    // and `edit` or `write` inside the working directory but for files that
+    // load by themselves later. Without the flag nothing runs unasked.
 
     import { realpathSync } from "node:fs";
-    import { isAbsolute, relative, resolve } from "node:path";
-    import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+    import { isAbsolute, relative, resolve, sep } from "node:path";
+    import { createBashTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
     const LOOKING = new Set(["read", "grep", "find", "ls"]);
+    const EDITING = new Set(["edit", "write"]);
+    const LOADED = [".pi", ".claude", ".vibe", ".opencode", ".git", ".envrc", ".mise.toml", ".tool-versions"];
+
+    type Box = { command: string[]; allow: string[]; cwd: string };
 
     function real(path: string): string {
     	try {
@@ -255,22 +286,71 @@ source() ->
     	}
     }
 
-    function inside(cwd: string, given: unknown): boolean {
+    function rest(cwd: string, given: unknown): string | undefined {
     	const path = given === undefined ? "." : given;
-    	if (typeof path !== "string" || path.startsWith("~")) return false;
-    	const rest = relative(real(cwd), real(resolve(cwd, path)));
-    	return rest === "" || (!rest.startsWith("..") && !isAbsolute(rest));
+    	if (typeof path !== "string" || path.startsWith("~")) return undefined;
+    	const part = relative(real(cwd), real(resolve(cwd, path)));
+    	return part.startsWith("..") || isAbsolute(part) ? undefined : part;
+    }
+
+    function inside(cwd: string, given: unknown): boolean {
+    	return rest(cwd, given) !== undefined;
+    }
+
+    function loaded(part: string): boolean {
+    	return part.split(sep).some((name) => LOADED.includes(name));
+    }
+
+    function quoted(arg: string): string {
+    	return "'" + arg.replace(/'/g, "'\\''") + "'";
+    }
+
+    function boxed(given: unknown): Box | undefined {
+    	if (typeof given !== "string" || given === "") return undefined;
+    	try {
+    		const box = JSON.parse(given);
+    		const strings = (list: unknown) => Array.isArray(list) && list.every((x) => typeof x === "string");
+    		if (strings(box.command) && box.command.length > 0 && strings(box.allow) && typeof box.cwd === "string") return box;
+    	} catch {}
+    	return undefined;
     }
 
     export default function (pi: ExtensionAPI) {
+    	let box: Box | undefined;
+
+    	pi.registerFlag("shikisha-box", {
+    		description: "The box shikisha runs bash in, and the calls it lets through there",
+    		type: "string",
+    		default: "",
+    	});
+
     	pi.registerCommand("shikisha-gate", {
     		description: "shikisha asks the operator before a call that could change something",
     		handler: async () => {},
     	});
 
+    	pi.registerTool(
+    		createBashTool(process.cwd(), {
+    			spawnHook: ({ command, cwd, env }) => ({
+    				command: box ? [...box.command, "--", "/bin/bash", "-c", command].map(quoted).join(" ") : command,
+    				cwd,
+    				env,
+    			}),
+    		}),
+    	);
+
+    	pi.on("session_start", () => {
+    		box = boxed(pi.getFlag("shikisha-box"));
+    	});
+
     	pi.on("tool_call", async (event, ctx) => {
     		const input = event.input as Record<string, unknown>;
     		if (LOOKING.has(event.toolName) && inside(ctx.cwd, input.path)) return undefined;
+    		if (box && box.cwd === real(ctx.cwd)) {
+    			if (event.toolName === "bash" && box.allow.includes("bash")) return undefined;
+    			const part = EDITING.has(event.toolName) ? rest(ctx.cwd, input.path) : undefined;
+    			if (part !== undefined && part !== "" && !loaded(part) && box.allow.includes("edit")) return undefined;
+    		}
     		if (ctx.mode !== "rpc") return { block: true, reason: "Only shikisha can allow this call." };
     		const call = JSON.stringify({ tool: event.toolName, input });
     		if (await ctx.ui.confirm("shikisha-gate", call)) return undefined;

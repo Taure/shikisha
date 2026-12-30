@@ -22,6 +22,11 @@ console is a client that attaches over a unix socket and can detach.
   records, one a line. Starts pi with the gate (`source/0`, written
   beside the socket by `install/0`), turns the gate's `confirm` into a
   permission request, and sends no prompt until pi lists the gate.
+- `shikisha_sandbox`: the box pi's commands run in (`docs/adr/0001-sandbox.md`):
+  `bwrap` built from an allow list, no network, only the session's directory
+  and git directories written. `box/3` decides at each spawn whether a session
+  gets one and what the operator's standing order lets through; `check/1`
+  proves once that the network, `/mnt` and the host's sockets stay out.
 - `shikisha_session`: the state machine. Owns the port, the log and the
   pending permission requests, and reaches the CLI only through its driver.
   Restarts the CLI with the driver's resume arguments when it dies. Starts
@@ -165,7 +170,14 @@ console is a client that attaches over a unix socket and can detach.
   name from a peer is matched there, never applied.
 - A driver may write without being asked, but it never grants a request for
   permission by itself: that is written only in its `allow/2`, for the
-  request an operator named. No driver has a mode in `modes/1` that answers
+  request an operator named. The one other answer is the operator's
+  standing order (`docs/adr/0001-sandbox.md`): read only from the config
+  file's `sandbox`, given to pi's gate in its arguments when the CLI is
+  spawned, never from a peer, a flow or an agent, and only for `bash` run in
+  a box that passed `check/1` and for edits inside the session's directory
+  but for files that load by themselves. Without the box the gate asks for
+  everything. Keep `box_test` of `shikisha_pi_tests`, the
+  `shikisha_sandbox_tests` and `sandbox_test` passing. No driver has a mode in `modes/1` that answers
   every request. Keep `never_grants_test_` and `modes_test_` of
   `shikisha_driver_tests` passing; a new driver gets a clause there.
 - A session keeps the state of its driver. A change to its shape comes with
@@ -280,6 +292,13 @@ console is a client that attaches over a unix socket and can detach.
   in `pr.md`. An author that committed nothing gets a `no_changes` gate and
   no pull request. Keep `branch_test_`, `opened_test_` and `flow_ship`
   passing.
+- A box is an allow list, never `--ro-bind / /`: no `/mnt` (`cmd.exe` on
+  WSL), `/run` or `/var` (docker and session-bus sockets), home only for the
+  toolchains, git's settings and the rebar3 cache, read only, and
+  `--unshare-all`, so no network. The git `config` and `hooks` stay read
+  only. A conductor never gets one: its MCP server needs the socket. A build
+  fetches its dependencies (`shikisha_flow_git:deps/1`) before its author
+  starts, outside the box, from the worktree as it came from the remote.
 - pi runs every call it is given. A session of pi is started only with the
   gate written by `shikisha_pi:install/0` (the fleet does it before pi
   starts, and refuses the session without a place for it), and given no

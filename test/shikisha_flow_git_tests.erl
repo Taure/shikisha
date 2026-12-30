@@ -180,3 +180,24 @@ bin(Chars) ->
     case unicode:characters_to_binary(Chars) of
         Bin when is_binary(Bin) -> Bin
     end.
+
+%% Dependencies are fetched only where commands run in a box, and only for a
+%% rebar3 project.
+deps_skipped_test() ->
+    Dir = iolist_to_binary([
+        "/tmp/shikisha-deps-", integer_to_list(erlang:unique_integer([positive]))
+    ]),
+    ok = file:make_dir(Dir),
+    try
+        application:unset_env(shikisha, sandbox),
+        ok = file:write_file(<<Dir/binary, "/rebar.config">>, ~"{deps, []}.\n"),
+        ?assertEqual(skipped, shikisha_flow_git:deps(Dir)),
+        application:set_env(shikisha, sandbox, #{agents => [], allow => []}),
+        ?assertEqual(skipped, shikisha_flow_git:deps(Dir)),
+        application:set_env(shikisha, sandbox, #{agents => [pi], allow => []}),
+        ok = file:delete(<<Dir/binary, "/rebar.config">>),
+        ?assertEqual(skipped, shikisha_flow_git:deps(Dir))
+    after
+        application:unset_env(shikisha, sandbox),
+        file:del_dir_r(Dir)
+    end.
