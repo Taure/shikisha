@@ -472,7 +472,8 @@ listed(#{id := Id, state := State, turns := Turns, cost := Cost} = Info) when
 %% and its session, the flow's directory, its kind, the branch and the pull
 %% request of a build, the turns, cost and seconds the flow has taken, then
 %% its size, the models of the author and the reviewer, and the tokens it
-%% has taken, and what a standing order does with it.
+%% has taken, what a standing order does with it, and the conductor whose
+%% proposal started it.
 flowed(#{id := Id, state := State, round := Round, sessions := Sessions} = Info) when
     is_integer(Id), is_atom(State), is_integer(Round), is_map(Sessions)
 ->
@@ -495,9 +496,13 @@ flowed(#{id := Id, state := State, round := Round, sessions := Sessions} = Info)
         field(model(author, Info)),
         field(model(reviewer, Info)),
         count(maps:get(tokens, Info, 0)),
-        order(maps:get(order, Info, none))
+        order(maps:get(order, Info, none)),
+        parent(maps:get(parent, Info, none))
     ],
     [tabbed(Fields), $\n].
+
+parent(P) when is_integer(P), P > 0 -> integer_to_binary(P);
+parent(_) -> ~"-".
 
 %% What a standing order does with the flow: `-`, `held`, `by:NAME` once it
 %% shipped it, `merge:NAME@UNIX` while it waits out the veto window.

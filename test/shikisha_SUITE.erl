@@ -1479,11 +1479,38 @@ flow_task(Config) ->
     #{proposal := #{kind := task}, sessions := #{author := Session}} = flow(Id, at_gate),
     ok = shikisha:decide(Id, approve),
     [#{id := Child}] = [Info || #{id := Other} = Info <- shikisha:flows(), Other > Id],
-    #{kind := task, size := small, reason := ready} = flow(Child, at_gate),
+    #{kind := task, size := small, reason := ready, parent := Id} = flow(Child, at_gate),
     until(fun() -> said(Session, ~"(task) is at its gate: the author is done") end),
     ok = shikisha:decide(Child, {reject, ~"no"}),
     ok = shikisha:stop_session(Session),
     #{reason := closed} = flow(Id, done),
+    %% A task an order of tasks covers starts as a build, and that order
+    %% still covers it.
+    ok = application:set_env(shikisha, orders, [
+        #{
+            name => ~"tasks",
+            repos => [Clone],
+            kinds => [task],
+            sizes => [small],
+            until => erlang:system_time(second) + 3600,
+            protect => [],
+            acts => [ship],
+            veto => 900000,
+            only => []
+        }
+    ]),
+    {ok, Again} = shikisha:start_flow(#{kind => conduct, cwd => Clone, task => ~"propose a task"}),
+    #{sessions := #{author := Second}} = flow(Again, at_gate),
+    ok = shikisha:decide(Again, approve),
+    [#{id := Promoted}] = [Info || #{id := Other} = Info <- shikisha:flows(), Other > Again],
+    #{kind := build, reason := accepted, parent := Again, home := Home2} = flow(Promoted, at_gate),
+    ?assertMatch(
+        [#{~"reason" := ~"severity"}], [E || #{~"event" := ~"unordered"} = E <- events(Home2)]
+    ),
+    ok = shikisha:decide(Promoted, {reject, ~"no"}),
+    ok = shikisha:stop_session(Second),
+    #{reason := closed} = flow(Again, done),
+    ok = application:unset_env(shikisha, orders),
     until(fun() -> shikisha:sessions() =:= [] end).
 
 %% Approved work is pushed and its pull request opened by the flow, titled
@@ -1807,10 +1834,11 @@ flow_build_plan(Config) ->
     until(fun() -> shikisha:sessions() =:= [] end).
 
 %% One step approves a plan at its gate and starts its build. A build at its
-%% gate is never built this way: approving it ships.
+%% gate is never built this way: approving it ships. A parent from outside
+%% a conductor is dropped.
 flow_approve_build(Config) ->
     Repo = git_repo(Config, "approve-build"),
-    {ok, Plan} = shikisha:start_flow(#{cwd => Repo, task => ~"add x"}),
+    {ok, Plan} = shikisha:start_flow(#{cwd => Repo, task => ~"add x", parent => 5}),
     {error, not_at_gate} = shikisha:build(Plan),
     _ = flow(Plan, at_gate),
     {ok, Build} = shikisha:build(Plan),
@@ -1818,7 +1846,8 @@ flow_approve_build(Config) ->
     #{
         kind := build,
         reason := accepted,
-        home := Home
+        home := Home,
+        parent := none
     } = flow(Build, at_gate),
     {ok, ~"a plan\n"} = file:read_file(filename:join(Home, "plan.md")),
     {error, not_a_plan} = shikisha:build(Build),
@@ -1890,7 +1919,8 @@ flow_dropped(Config) ->
 %% A conductor talks in its own session and proposes; a proposal it cannot
 %% read is sent back to it. The operator starts what the gate showed and
 %% nothing written since, and the conductor hears how the flow it started
-%% goes. Closing its session ends it.
+%% goes. That flow, and a build of it, name the conductor as their parent.
+%% Closing its session ends it.
 flow_conduct(Config) ->
     Repo = git_repo(Config, "conduct"),
     ok = application:set_env(shikisha, conductor, #{agent => vibe, model => <<>>}),
@@ -1919,8 +1949,8 @@ flow_conduct(Config) ->
     {error, proposal_changed} = shikisha:decide(Id, approve),
     #{state := at_gate, proposal := #{kind := plan, title := ~"redo y"}} = shikisha:flow(Id),
     ok = shikisha:decide(Id, approve),
-    #{state := talking} = shikisha:flow(Id),
-    [#{id := Child, kind := plan}] = [
+    #{state := talking, parent := none} = shikisha:flow(Id),
+    [#{id := Child, kind := plan, parent := Id}] = [
         Flow
      || #{id := Other} = Flow <- shikisha:flows(), Other > Id
     ],
@@ -1935,8 +1965,10 @@ flow_conduct(Config) ->
             <<"shikisha: flow ", (integer_to_binary(Child))/binary, " (plan) is at its gate">>
         )
     end),
-    ok = shikisha:decide(Child, {reject, ~"not now"}),
-    until(fun() -> said(Session, ~"(plan) was rejected") end),
+    {ok, Built} = shikisha:build(Child),
+    #{kind := build, parent := Id} = flow(Built, at_gate),
+    until(fun() -> said(Session, ~"(plan) was approved") end),
+    ok = shikisha:decide(Built, {reject, ~"not now"}),
     ok = shikisha:stop_session(Session),
     #{reason := closed} = flow(Id, done),
     until(fun() -> shikisha:sessions() =:= [] end).
@@ -1960,7 +1992,10 @@ flow_conduct_repo(_Config) ->
     {ok, Id} = shikisha:start_flow(#{kind => conduct, cwd => Space, task => ~"propose in app"}),
     #{proposal := #{repo := App}, sessions := #{author := Session}} = flow(Id, at_gate),
     ok = shikisha:decide(Id, approve),
-    [#{id := Child}] = [Flow || #{id := Other} = Flow <- shikisha:flows(), Other > Id],
+    [#{id := Child, parent := Id}] = [
+        Flow
+     || #{id := Other} = Flow <- shikisha:flows(), Other > Id
+    ],
     #{cwd := App, reason := fetch_failed} = flow(Child, failed),
     until(fun() ->
         said(

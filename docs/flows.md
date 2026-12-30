@@ -82,6 +82,9 @@ goes back to talking. The flow it started is not its own: it runs and waits
 at its gate as any flow does, and the conductor is told when it comes to its
 gate, waits for a session, ends or fails. An approved plan is told with the
 path of its plan, and the conductor proposes the builds that carry it out.
+The flow names the conductor as its `parent`, and so does a build started
+from such a plan; `shikisha flows` shows it last, so that what a conductor
+set going can be read back as one piece of work.
 A failed flow is told with the reason, and while the conductor talks its
 proposal comes back to the gate after the conductor's next turn, written
 again or not, so that the operator can start it again or drop it: a failed

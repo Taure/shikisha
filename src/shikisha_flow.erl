@@ -73,7 +73,9 @@
     author => term(),
     reviewer => term(),
     size => term(),
-    since => binary()
+    since => binary(),
+    promoted => boolean(),
+    parent => id()
 }.
 -type info() :: #{
     id := id(),
@@ -100,7 +102,8 @@
     base := binary() | none,
     pr := binary() | none,
     files := [binary()],
-    order := order()
+    order := order(),
+    parent := id() | none
 }.
 %% What a standing order does with the flow: nothing yet, held by the
 %% operator, shipped by an order, or merging under it at a time.
@@ -742,7 +745,8 @@ init({Id, #{resume := #{id := Id, state := State} = Entry}}) ->
             order => held,
             nonce => none,
             root => none,
-            promoted => false
+            promoted => false,
+            parent => none
         },
         maps:without([state], Entry)
     ),
@@ -788,7 +792,8 @@ init({Id, Opts}) ->
             order => none,
             nonce => none,
             root => root(Kind, Cwd),
-            promoted => maps:get(promoted, Opts, false) =:= true
+            promoted => maps:get(promoted, Opts, false) =:= true,
+            parent => parent(Opts)
         },
         initial(started(Kind, Data))
     else
@@ -1114,7 +1119,8 @@ saved(State, Data) ->
         held,
         seen,
         proposal,
-        children
+        children,
+        parent
     ],
     (maps:with(Keys, Data))#{state => stored(State)}.
 
@@ -1314,7 +1320,8 @@ code_change(_Old, State, Data, _Extra) ->
         seen => none,
         proposal => none,
         children => #{},
-        quiet => 0
+        quiet => 0,
+        parent => none
     },
     #{spent := Spent} = Merged = maps:merge(Defaults, Data),
     case homed(Merged#{spent := #{Session => counted(Was) || Session := Was <- Spent}}) of
@@ -1597,7 +1604,7 @@ proposal_file(Dir) ->
 %% gate: a proposal written again since is refused, and read when the
 %% conductor's turn ends. A plan is given the spec in its task, a build in
 %% its own directory, so neither reads the proposal file again.
-begin_proposed(#{dir := Dir, cwd := Cwd, size := Size, seen := Seen}) ->
+begin_proposed(#{id := Parent, dir := Dir, cwd := Cwd, size := Size, seen := Seen}) ->
     File = proposal_file(Dir),
     maybe
         {ok, Bin} ?= shikisha_flow_file:written(File),
@@ -1619,9 +1626,12 @@ begin_proposed(#{dir := Dir, cwd := Cwd, size := Size, seen := Seen}) ->
         {ok, Child} ?=
             case Kind of
                 plan ->
-                    shikisha_flows:start(#{kind => plan, cwd => Repo, task => Task});
+                    shikisha_flows:child(#{
+                        kind => plan, cwd => Repo, task => Task, parent => Parent
+                    });
                 _ ->
-                    shikisha_flows:start_spec(#{
+                    shikisha_flows:child(#{
+                        parent => Parent,
                         kind => Kind,
                         cwd => Repo,
                         spec => Spec,
@@ -2563,8 +2573,14 @@ described(State, #{id := Id, round := Round, reason := Reason, cwd := Cwd, dir :
         proposal => maps:get(proposal, Data),
         sessions => Sessions,
         from => From,
-        order => shown_order(maps:get(order, Data, none))
+        order => shown_order(maps:get(order, Data, none)),
+        parent => parent(Data)
     }.
+
+%% The conductor whose proposal started the flow, or that of the plan a
+%% build carries out.
+parent(#{parent := P}) when is_integer(P), P > 0 -> P;
+parent(_) -> none.
 
 shown_order(held) -> held;
 shown_order({by, Name}) -> {by, Name};

@@ -506,7 +506,7 @@ wait_test() ->
     ?assertMatch({error, _}, shikisha_cli:reply({wait, 3, none}, {ok, "idle"})).
 
 %% A line of `flows` ends with the size, the models of the two roles, the
-%% tokens and what a standing order does with the flow.
+%% tokens, what a standing order does with the flow, and its conductor.
 flows_test() ->
     Flow = #{
         id => 4,
@@ -530,7 +530,7 @@ flows_test() ->
     },
     ?assertEqual(
         {ok, [
-            ~"4\tat_gate\t2\taccepted\t/w\topencode:9\tvibe\t/w/.shikisha/flows/x\tbuild\tflow/x\t-\t3\t0.50\t60\tsmall\tberget/glm\t-\t48210\t-\n"
+            ~"4\tat_gate\t2\taccepted\t/w\topencode:9\tvibe\t/w/.shikisha/flows/x\tbuild\tflow/x\t-\t3\t0.50\t60\tsmall\tberget/glm\t-\t48210\t-\t-\n"
         ]},
         printed_flows(shikisha_cli:reply(flows, [Flow]))
     ),
@@ -539,11 +539,13 @@ flows_test() ->
         [
             begin
                 {ok, [Line]} = printed_flows(shikisha_cli:reply(flows, [Flow#{order => Order}])),
-                lists:last(binary:split(Line, [~"\t", ~"\n"], [global, trim_all]))
+                lists:nth(19, binary:split(Line, [~"\t", ~"\n"], [global, trim_all]))
             end
          || Order <- [held, {by, ~"own"}, {merging, ~"own", 1767225600}]
         ]
     ),
+    {ok, [Child]} = printed_flows(shikisha_cli:reply(flows, [Flow#{parent => 21}])),
+    ?assertEqual(~"21", lists:last(binary:split(Child, [~"\t", ~"\n"], [global, trim_all]))),
     ?assertMatch(
         {ok, [<<_/binary>>]},
         printed_flows(shikisha_cli:reply(flows, [maps:without([size, models], Flow)]))

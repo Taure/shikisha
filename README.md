@@ -249,7 +249,8 @@ close a session.
 Flows are saved beside the socket and go on after a daemon restart: one at
 its gate waits there again, and a step at work is asked again once its
 session is back. `shikisha flows` ends with the turns, cost and seconds
-each flow has taken, then its size, the models and the tokens it took. The design, and what is still to come, is in
+each flow has taken, then its size, the models and the tokens it took,
+what a standing order does with it, and the conductor that started it. The design, and what is still to come, is in
 [docs/flows.md](docs/flows.md).
 
 ## Other agents
