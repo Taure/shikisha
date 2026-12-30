@@ -28,7 +28,8 @@
     | {flow_merge, shikisha_flow:id()}
     | {flow_reject, shikisha_flow:id(), binary()}
     | {flow_back, shikisha_flow:id(), binary()}
-    | {flow_size, shikisha_flow:id(), shikisha_config:size()}.
+    | {flow_size, shikisha_flow:id(), shikisha_config:size()}
+    | {flow_show, shikisha_flow:id(), binary()}.
 
 -export_type([command/0]).
 
@@ -77,7 +78,8 @@ usage() ->
     "       shikisha flow merge ID               squash-merge the pull request of a flow whose checks passed\n"
     "       shikisha flow reject ID [REASON]     end a flow at its gate\n"
     "       shikisha flow back ID TEXT           send a flow at its gate back for another round\n"
-    "       shikisha flow size ID SIZE           set the size a plan flow at its gate is built at\n".
+    "       shikisha flow size ID SIZE           set the size a plan flow at its gate is built at\n"
+    "       shikisha flow show ID NAME           print a file the flow has read\n".
 
 %% What the words after `shikisha` ask for, a directory taken from `Here`
 %% when it is not absolute. An argument that is not text is no command: the
@@ -135,6 +137,11 @@ words([~"flow", ~"build" | Rest]) ->
     planned(flow_build, Rest, #{});
 words([~"flow", ~"task" | Rest]) ->
     planned(flow_task, Rest, #{});
+words([~"flow", ~"show", Arg, Name]) when Name =/= <<>> ->
+    case id(Arg) of
+        {ok, Id} -> {ok, {flow_show, Id, Name}};
+        error -> usage
+    end;
 words([~"flow", Verb, Arg | Rest]) ->
     case id(Arg) of
         {ok, Id} -> flow(Verb, Id, Rest);
@@ -304,6 +311,8 @@ flow(~"size", Id, [Name]) ->
         {ok, Size} -> {ok, {flow_size, Id, Size}};
         error -> usage
     end;
+flow(~"show", Id, [Name]) when Name =/= <<>> ->
+    {ok, {flow_show, Id, Name}};
 flow(_Verb, _Id, _Words) ->
     usage.
 
@@ -354,7 +363,8 @@ request({flow_approve_build, Id}) -> {build, Id};
 request({flow_merge, Id}) -> {decide, Id, merge};
 request({flow_reject, Id, Reason}) -> {decide, Id, {reject, Reason}};
 request({flow_back, Id, Text}) -> {decide, Id, {back, Text}};
-request({flow_size, Id, Size}) -> {decide, Id, {size, Size}}.
+request({flow_size, Id, Size}) -> {decide, Id, {size, Size}};
+request({flow_show, Id, Name}) -> {flow_file, Id, Name}.
 
 %% What a command prints for the daemon's answer. Whatever a session wrote
 %% goes through `shikisha_screen:safe/1` first, and an answer this build
@@ -389,6 +399,8 @@ replied({flow_approve_build, _Id}, {ok, Id}) when is_integer(Id) ->
     {ok, [integer_to_binary(Id), $\n]};
 replied({flow_wait, _Id, _Seconds}, {ok, State}) when is_atom(State) ->
     {ok, [atom_to_binary(State), $\n]};
+replied({flow_show, _Id, _Name}, {ok, Bin}) when is_binary(Bin) ->
+    {ok, [shikisha_screen:safe(Bin)]};
 replied(Command, ok) when
     is_tuple(Command),
     element(1, Command) =/= show,
@@ -399,7 +411,8 @@ replied(Command, ok) when
     element(1, Command) =/= flow_build,
     element(1, Command) =/= flow_task,
     element(1, Command) =/= flow_approve_build,
-    element(1, Command) =/= flow_wait
+    element(1, Command) =/= flow_wait,
+    element(1, Command) =/= flow_show
 ->
     {ok, []};
 replied(_Command, {error, disconnected}) ->
