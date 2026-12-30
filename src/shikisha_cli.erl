@@ -422,7 +422,7 @@ lines(Bin) ->
             <<>> -> lists:droplast(Parts);
             _ -> Parts
         end,
-    [<<(shikisha_screen:safe(Line))/binary, $\n>> || Line <- Lines].
+    [<<(shikisha_screen:safe(Line))/binary, $\n>> || Line <- Lines, is_binary(Line)].
 
 %% id, state, mode, turns, cost, directory, the request it waits on, what
 %% that asks, title, agent, model, the flow that owns it. Tabs between them and none inside: `safe/1` turns
