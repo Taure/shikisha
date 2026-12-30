@@ -2,7 +2,7 @@
 
 -include_lib("kernel/include/file.hrl").
 
--export([dir/2, home/1, root/0, keep/3, path/2, read/1, event/2, sha256/1, exclude/1]).
+-export([dir/2, home/1, root/0, owned/1, keep/3, path/2, read/1, event/2, sha256/1, exclude/1]).
 
 -define(FILE_MAX, 1048576).
 -define(SMALL_MAX, 4096).
@@ -14,17 +14,46 @@
 
 %% A new directory for flow `Id` under `.shikisha/flows` of `Cwd`, named by
 %% the time as well, so that a flow of a later daemon with the same id gets
-%% a directory of its own.
+%% a directory of its own. An agent may write `Cwd`, so each part is made
+%% or found as a directory, never followed as a link, and the path has no
+%% link in it: what is read from it later is read from there.
 -spec dir(binary(), pos_integer()) -> {ok, binary()} | {error, term()}.
 dir(Cwd, Id) ->
     {{Y, Mo, D}, {H, Mi, S}} = calendar:universal_time(),
     Name = iolist_to_binary(
         io_lib:format("~4..0B~2..0B~2..0B-~2..0B~2..0B~2..0B-~B", [Y, Mo, D, H, Mi, S, Id])
     ),
-    Dir = joined([Cwd, ~".shikisha", ~"flows", Name]),
-    case filelib:ensure_path(Dir) of
-        ok -> {ok, Dir};
-        {error, Reason} -> {error, Reason}
+    maybe
+        {ok, Top} ?= canonical(Cwd),
+        made(Top, [~".shikisha", ~"flows", Name])
+    end.
+
+made(Dir, []) ->
+    {ok, Dir};
+made(Dir, [Part | Parts]) ->
+    Next = joined([Dir, Part]),
+    case file:read_link_info(Next) of
+        {ok, #file_info{type = directory}} ->
+            made(Next, Parts);
+        {ok, #file_info{}} ->
+            {error, not_a_directory};
+        {error, enoent} ->
+            case file:make_dir(Next) of
+                ok -> made(Next, Parts);
+                {error, Reason} -> {error, Reason}
+            end;
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+canonical(Path) ->
+    maybe
+        [$/ | _] = Chars ?= unicode:characters_to_list(Path),
+        {ok, Real} ?= shikisha_sandbox:real(Chars),
+        <<_/binary>> = Canonical ?= unicode:characters_to_binary(Real),
+        {ok, Canonical}
+    else
+        _ -> {error, no_path}
     end.
 
 %% The flow's own directory, beside no worktree: what the daemon writes and
@@ -38,12 +67,19 @@ home(Dir) ->
     maybe
         ok ?= filelib:ensure_path(Home),
         ok ?= private([root(), Flows, Home]),
-        [_ | _] = Chars ?= unicode:characters_to_list(Home),
-        {ok, Real} ?= shikisha_sandbox:real(Chars),
-        <<_/binary>> = Path ?= unicode:characters_to_binary(Real),
+        {ok, Path} ?= canonical(Home),
         {ok, Path}
     else
         _ -> {error, no_home}
+    end.
+
+%% Whether `Home` is one of the flows' own directories: a path with no link
+%% in it, under the data directory's `flows`.
+-spec owned(binary()) -> boolean().
+owned(Home) ->
+    case {canonical(Home), canonical(joined([root(), ~"flows"]))} of
+        {{ok, Home}, {ok, Flows}} -> filename:dirname(Home) =:= Flows;
+        _ -> false
     end.
 
 private([Dir | Dirs]) ->
@@ -87,12 +123,20 @@ trimmed(Bin) ->
         Trimmed when is_binary(Trimmed) -> Trimmed
     end.
 
-%% What an agent wrote, trusting nothing: a regular file, not a link, of at
-%% most ?FILE_MAX bytes of UTF-8. The file is opened first and then matched
-%% with what is at the path, so that one swapped for a link in between is
-%% refused rather than followed.
+%% What an agent wrote, trusting nothing: a regular file, not a link, in a
+%% directory reached by a path with no link in it, of at most ?FILE_MAX
+%% bytes of UTF-8. The file is opened first and then matched with what is
+%% at the path, so that one swapped for a link in between is refused rather
+%% than followed.
 -spec read(binary()) -> {ok, binary()} | {error, refusal()}.
 read(Path) ->
+    Dir = filename:dirname(Path),
+    case canonical(Dir) of
+        {ok, Dir} -> regular(Path);
+        _ -> {error, not_regular}
+    end.
+
+regular(Path) ->
     case file:read_link_info(Path) of
         {ok, #file_info{type = regular, size = Size}} when Size =< ?FILE_MAX ->
             opened(Path, file:open(Path, [read, raw, binary]));

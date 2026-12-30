@@ -149,6 +149,10 @@ directory, so a box around the CLI has to let all of that in.
   in the flow's own directory under shikisha's data directory, which the
   box mounts read only, after checking that its path has no link, lies
   under that data directory and neither holds nor is held by the box's
-  own directory. What an author writes is read without following a link
-  and kept there as read, so a file changed or replaced afterwards forges
-  nothing. The data directory is guarded: no box writes it.
+  own directory. What an author writes is read without following a link,
+  from a directory whose path has no link in it, and kept there as read,
+  so a file changed or replaced afterwards forges nothing. The directory
+  the agents write in is made part by part, never through a link. A flow
+  saved by an older daemon gets a directory of its own when it resumes,
+  and shows and pushes nothing until a round makes them again. The data
+  directory is guarded: no box writes it.

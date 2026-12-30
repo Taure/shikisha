@@ -710,20 +710,11 @@ callback_mode() ->
 %% that was at work is looked at once its session is back.
 init({Id, #{resume := #{id := Id, state := State} = Entry}}) ->
     ok = pg:join(shikisha, watchers, self()),
-    Data = maps:merge(
+    Given = maps:merge(
         #{spec => none, ended => none, held => none, kept => Entry, quiet => 0, shown => none},
         maps:without([state], Entry)
     ),
-    ?LOG_INFO(#{msg => flow_resumed, flow => Id, state => State}),
-    Actions =
-        case State of
-            waiting -> slot();
-            landing -> [{next_event, internal, land}];
-            pushing -> [{next_event, internal, push}];
-            _ when ?WORKING(State) -> [{next_event, internal, resumed} | poll()];
-            _ -> []
-        end,
-    {ok, State, Data, Actions};
+    resume(Id, State, homed(Given));
 init({Id, Opts}) ->
     Kind = kind(Opts),
     maybe
@@ -768,6 +759,19 @@ init({Id, Opts}) ->
         {error, Reason} -> {stop, {shutdown, Reason}}
     end.
 
+resume(Id, State, {ok, Data}) ->
+    ?LOG_INFO(#{msg => flow_resumed, flow => Id, state => State}),
+    Actions =
+        case State of
+            waiting -> slot();
+            landing -> [{next_event, internal, land}];
+            pushing -> [{next_event, internal, push}];
+            _ when ?WORKING(State) -> [{next_event, internal, resumed} | poll()];
+            _ -> []
+        end,
+    {ok, State, Data, Actions};
+resume(_Id, _State, {error, Reason}) ->
+    {stop, {shutdown, Reason}}.
 initial({ok, State, Data}) -> {ok, State, kept(State, Data)};
 initial({ok, State, Data, Actions}) -> {ok, State, kept(State, Data), Actions};
 initial(Stop) -> Stop.
@@ -1230,10 +1234,10 @@ handle({timeout, slot}, slot, _State, _Data) ->
     keep_state_and_data.
 
 %% A flow of a build without the build's keys is a plan flow, and one from
-%% before flows had a directory of their own keeps its files where they are.
+%% before flows had a directory of their own gets one (`homed/1`).
 code_change(_Old, State, Data, _Extra) ->
     Defaults = #{
-        home => maps:get(dir, Data, <<>>),
+        home => <<>>,
         kind => plan,
         spec => none,
         base => none,
@@ -1254,7 +1258,32 @@ code_change(_Old, State, Data, _Extra) ->
         quiet => 0
     },
     #{spent := Spent} = Merged = maps:merge(Defaults, Data),
-    {ok, State, Merged#{spent := #{Session => counted(Was) || Session := Was <- Spent}}}.
+    case homed(Merged#{spent := #{Session => counted(Was) || Session := Was <- Spent}}) of
+        {ok, Homed} -> {ok, State, Homed};
+        {error, Reason} -> Reason
+    end.
+
+%% A flow whose own directory is not one of the flows' own, as one from
+%% before there were any, wrote where an agent writes: it gets a directory
+%% now, and what it showed at its gate is not trusted, so it shows and
+%% pushes nothing until a round makes them again.
+homed(#{home := Home} = Data) when is_binary(Home), Home =/= <<>> ->
+    case shikisha_flow_file:owned(Home) of
+        true -> {ok, Data};
+        false -> rehomed(Data)
+    end;
+homed(Data) ->
+    rehomed(Data).
+
+rehomed(#{dir := <<>>} = Data) ->
+    {ok, Data#{home => <<>>}};
+rehomed(#{dir := Dir} = Data) when is_binary(Dir) ->
+    case shikisha_flow_file:home(Dir) of
+        {ok, Home} -> {ok, Data#{home => Home, files => [], shown => none}};
+        {error, Reason} -> {error, Reason}
+    end;
+rehomed(Data) ->
+    {ok, Data#{home => <<>>}}.
 
 %% What a session spent before tokens were counted took none.
 counted({Turns, Cost}) -> {Turns, Cost, 0};
@@ -1437,10 +1466,14 @@ proposed(Bin, Sha, File, #{cwd := Cwd} = Data) ->
         {ok, #{kind := Kind, size := Size, title := Title, repo := Named}} ->
             case shikisha_flow_git:repository(Cwd, Named) of
                 {ok, Repo} ->
-                    Read = known(File, Bin, Data),
-                    Header = #{kind => Kind, size => Size, title => Title, repo => Repo},
-                    _ = event(Read, Header#{event => proposed}),
-                    gate(proposed, Read#{seen := Sha, proposal := Header, size := Size});
+                    case known(File, Bin, Data) of
+                        {ok, Read} ->
+                            Header = #{kind => Kind, size => Size, title => Title, repo => Repo},
+                            _ = event(Read, Header#{event => proposed}),
+                            gate(proposed, Read#{seen := Sha, proposal := Header, size := Size});
+                        {error, _} ->
+                            {keep_state, Data}
+                    end;
                 {error, Why} ->
                     _ = tell(prompt({unreadable, repo_text(Why, Named, Cwd), File}), Data),
                     {keep_state, Data#{seen := Sha}}
@@ -1473,8 +1506,8 @@ known(File, Bin, #{files := Files, home := Home} = Data) ->
         bytes => byte_size(Bin)
     }),
     case shikisha_flow_file:keep(Home, Name, Bin) of
-        ok -> Data#{files := (Files -- [Name]) ++ [Name]};
-        {error, _} -> Data
+        ok -> {ok, Data#{files := (Files -- [Name]) ++ [Name]}};
+        {error, _} -> {error, not_kept}
     end.
 
 %% Sends a line of shikisha to the conductor. A conductor at work has it
@@ -2181,8 +2214,13 @@ give(Prompt, #{step := #{session := Session} = Step} = Data) ->
 
 read(File, Data) ->
     case shikisha_flow_file:read(File) of
-        {ok, Bin} -> {ok, Bin, known(File, Bin, Data)};
-        {error, Reason} -> {error, Reason}
+        {ok, Bin} ->
+            case known(File, Bin, Data) of
+                {ok, Read} -> {ok, Bin, Read};
+                {error, Reason} -> {error, Reason}
+            end;
+        {error, Reason} ->
+            {error, Reason}
     end.
 
 %% What the sessions spent is kept before they are stopped, and written to

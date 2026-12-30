@@ -258,6 +258,78 @@ home_test_() ->
             ]
         end}.
 
+%% A flow's directory in a worktree an agent writes is made part by part and
+%% never through a link, and a file is read only from a directory whose path
+%% has no link in it.
+planted_test_() ->
+    {setup, fun tmp/0, fun rm/1, fun(Dir) ->
+        {ok, Chars} = shikisha_sandbox:real(Dir),
+        Real = bin(Chars),
+        At = fun(Name) -> shikisha_flow_file:path(Real, Name) end,
+        Tree = At(~"tree"),
+        Out = At(~"out"),
+        Clean = At(~"clean"),
+        Linked = At(~"linked"),
+        ok = filelib:ensure_path(shikisha_flow_file:path(Out, ~"flows")),
+        ok = file:make_dir(Tree),
+        ok = file:make_symlink(Out, shikisha_flow_file:path(Tree, ~".shikisha")),
+        Planted = shikisha_flow_file:dir(Tree, 7),
+        ok = file:make_dir(Clean),
+        {ok, Made} = shikisha_flow_file:dir(Clean, 7),
+        ok = file:write_file(shikisha_flow_file:path(Made, ~"report-1.md"), ~"mine"),
+        ok = file:write_file(shikisha_flow_file:path(Out, ~"report-1.md"), ~"secret"),
+        ok = file:make_symlink(Out, Linked),
+        [
+            ?_assertEqual({error, not_a_directory}, Planted),
+            ?_assertEqual({ok, []}, file:list_dir(shikisha_flow_file:path(Out, ~"flows"))),
+            ?_assertEqual(Clean, filename:dirname(filename:dirname(filename:dirname(Made)))),
+            ?_assertEqual(
+                {ok, ~"mine"},
+                shikisha_flow_file:read(shikisha_flow_file:path(Made, ~"report-1.md"))
+            ),
+            ?_assertEqual(
+                {error, not_regular},
+                shikisha_flow_file:read(shikisha_flow_file:path(Linked, ~"report-1.md"))
+            )
+        ]
+    end}.
+
+%% A flow from before flows had a directory of their own, or with one that is
+%% not under the data directory, gets one and trusts nothing it showed.
+homed_test_() ->
+    {setup,
+        fun() ->
+            Dir = tmp(),
+            ok = application:set_env(shikisha, data_dir, bin(filename:join(Dir, "state"))),
+            Dir
+        end,
+        fun(Dir) ->
+            application:unset_env(shikisha, data_dir),
+            rm(Dir)
+        end,
+        fun(_Dir) ->
+            Old = #{
+                id => 3,
+                dir => ~"/w/.shikisha/flows/20261230-120000-3",
+                files => [~"diff-1.md"],
+                shown => ~"0123abcd",
+                spent => #{}
+            },
+            {ok, at_gate, New} = shikisha_flow:code_change(old, at_gate, Old, none),
+            {ok, at_gate, Again} = shikisha_flow:code_change(old, at_gate, New, none),
+            {ok, at_gate, Moved} = shikisha_flow:code_change(
+                old, at_gate, New#{home := ~"/w/.shikisha/flows/20261230-120000-3"}, none
+            ),
+            [
+                ?_assertMatch(#{files := [], shown := none}, New),
+                ?_assert(shikisha_flow_file:owned(maps:get(home, New))),
+                ?_assertEqual(New, Again),
+                ?_assertEqual(maps:get(home, New), maps:get(home, Moved)),
+                ?_assertNot(shikisha_flow_file:owned(~"/w/.shikisha/flows/x")),
+                ?_assertNot(shikisha_flow_file:owned(shikisha_flow_file:root()))
+            ]
+        end}.
+
 %% A worktree's `.git` is a file naming its git directory, whose `commondir`
 %% names the repository's own; the exclude file is there.
 exclude_test_() ->
