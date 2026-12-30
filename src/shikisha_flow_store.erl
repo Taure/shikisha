@@ -56,7 +56,8 @@
     held := held() | none,
     seen := binary() | none,
     proposal := shikisha_flow:header() | none,
-    children := #{shikisha_flow:id() => shikisha_flow:state() | started}
+    children := #{shikisha_flow:id() => shikisha_flow:state() | started},
+    parent := shikisha_flow:id() | none
 }.
 
 -export_type([entry/0, step/0]).
@@ -237,7 +238,8 @@ entry(#{~"id" := Id} = Json) when is_integer(Id), Id > 0, Id =< ?COUNT_MAX ->
             held => held(maps:get(~"held", Json, null), Dir),
             seen => matched(maps:get(~"seen", Json, null), ?SHA),
             proposal => proposal(maps:get(~"proposal", Json, null)),
-            children => children(maps:get(~"children", Json, []))
+            children => children(maps:get(~"children", Json, [])),
+            parent => parent(maps:get(~"parent", Json, null))
         },
         true = waits(Entry),
         {ok, Entry}
@@ -307,6 +309,9 @@ text(Text) when is_binary(Text), byte_size(Text) =< ?TEXT_BYTES ->
 bounded(Count) when is_integer(Count), Count > 0, Count =< ?ROUNDS_MAX -> Count.
 
 session(Id) when is_integer(Id), Id > 0, Id =< ?COUNT_MAX -> Id.
+
+parent(null) -> none;
+parent(Id) when is_integer(Id), Id > 0, Id =< ?COUNT_MAX -> Id.
 
 session_or_none(null) -> none;
 session_or_none(Id) -> session(Id).

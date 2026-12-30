@@ -94,8 +94,14 @@ conductor_test() ->
     ),
     Decode = fun(Json) -> shikisha_flow_store:decode(file([Json])) end,
     Json = json_entry(Entry),
-    Old = maps:without([~"seen", ~"proposal", ~"children"], good(1)),
-    ?assertMatch([#{seen := none, proposal := none, children := #{}}], Decode(Old)),
+    Old = maps:without([~"seen", ~"proposal", ~"children", ~"parent"], good(1)),
+    ?assertMatch(
+        [#{seen := none, proposal := none, children := #{}, parent := none}], Decode(Old)
+    ),
+    Child = Entry#{parent := 3},
+    ?assertEqual(
+        [Child], shikisha_flow_store:decode(iolist_to_binary(shikisha_flow_store:encode([Child])))
+    ),
     #{~"proposal" := Proposal} = Json,
     Bad = [
         Json#{~"seen" => ~"not a sha"},
@@ -107,7 +113,9 @@ conductor_test() ->
         Json#{~"proposal" => Proposal#{~"repo" => <<"/w/a", 7>>}},
         Json#{~"children" => [#{~"id" => 7, ~"state" => ~"exploded"}]},
         Json#{~"children" => [#{~"id" => -1, ~"state" => ~"done"}]},
-        Json#{~"children" => lists:duplicate(257, #{~"id" => 7, ~"state" => ~"done"})}
+        Json#{~"children" => lists:duplicate(257, #{~"id" => 7, ~"state" => ~"done"})},
+        Json#{~"parent" => 0},
+        Json#{~"parent" => ~"3"}
     ],
     ?assertEqual([], lists:append([Decode(One) || One <- Bad])).
 
@@ -224,7 +232,8 @@ entry(Id) ->
         held => none,
         seen => none,
         proposal => none,
-        children => #{}
+        children => #{},
+        parent => none
     }.
 
 conductor(Id) ->

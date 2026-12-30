@@ -272,8 +272,9 @@ console is a client that attaches over a unix socket and can detach.
   Approving starts only the text the operator
   saw at the gate (its sha256 is `seen`); one written since is refused with
   `proposal_changed`. The size only picks a pair of the config. A child flow
-  is started through `shikisha_flows`, a build from a spec only by
-  `start_spec/1`, which no peer reaches. Keep `proposal_test_`,
+  is started through `shikisha_flows`, a build from a spec and a flow with
+  a `parent` only by `child/1`, which no peer reaches: `start/1` drops
+  both. Keep `proposal_test_`,
   `conductor_test` and `flow_conduct` passing.
 - Only a conductor's session is given the MCP server, through the
   `conductor` mark a flow sets and no peer can (`shikisha_conn` passes
