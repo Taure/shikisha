@@ -156,8 +156,10 @@ repo() ->
     ok = file:make_dir(Repo),
     ok = file:write_file(filename:join(Repo, "README"), ~"x\n"),
     _ = sh(["git -C ", Repo, " init -q -b main"]),
+    _ = sh(["git -C ", Repo, " config user.name t"]),
+    _ = sh(["git -C ", Repo, " config user.email t@example.invalid"]),
     _ = sh(["git -C ", Repo, " add README"]),
-    _ = sh(["git -C ", Repo, " -c user.name=t -c user.email=t@example.invalid commit -q -m i"]),
+    _ = sh(["git -C ", Repo, " commit -q -m i"]),
     bin(Repo).
 
 tmp() ->

@@ -280,9 +280,7 @@ worktree_test_() ->
     end.
 
 worktree(Bwrap, Git) ->
-    Made = tmp(),
-    ok = file:make_dir(Made),
-    {ok, Dir} = shikisha_sandbox:real(Made),
+    Dir = tmp(),
     Repo = Dir ++ "/r",
     Tree = Dir ++ "/r-flow-1",
     try
@@ -352,8 +350,12 @@ target(Path) ->
         _ -> none
     end.
 
+%% A new directory under /tmp by its real path: on macOS /tmp is a link.
 tmp() ->
-    "/tmp/" ++ name().
+    Made = "/tmp/" ++ name(),
+    ok = file:make_dir(Made),
+    {ok, Dir} = shikisha_sandbox:real(Made),
+    Dir.
 
 name() ->
     "shikisha-box-" ++ integer_to_list(erlang:unique_integer([positive])).
