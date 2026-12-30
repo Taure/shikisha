@@ -743,7 +743,7 @@ start(
         model => shikisha_driver:model(Agent, asked(Data)),
         mode => Wanted,
         args => Args,
-        mcp => shikisha_mcp:servers(Conductor),
+        mcp => shikisha_mcp:servers(Conductor, Agent),
         box => shikisha_sandbox:box(Agent, Cwd, Conductor, Inputs)
     }.
 

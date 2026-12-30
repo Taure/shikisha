@@ -74,8 +74,9 @@ handle(#{
 handle(#{
     ~"method" := ~"session/resume",
     ~"id" := Id,
-    ~"params" := #{~"sessionId" := Session, ~"cwd" := _, ~"mcpServers" := []}
+    ~"params" := #{~"sessionId" := Session, ~"cwd" := _, ~"mcpServers" := Servers}
 }) ->
+    put(mcp, Servers),
     case {can("--resume"), Session} of
         {true, ~"gone"} ->
             refuse(Id, -32002, ~"Resource not found");
@@ -87,8 +88,9 @@ handle(#{
 handle(#{
     ~"method" := ~"session/load",
     ~"id" := Id,
-    ~"params" := #{~"sessionId" := Session, ~"cwd" := _, ~"mcpServers" := []}
+    ~"params" := #{~"sessionId" := Session, ~"cwd" := _, ~"mcpServers" := Servers}
 }) ->
+    put(mcp, Servers),
     case can("--load") of
         true ->
             update(Session, #{sessionUpdate => user_message_chunk, content => text(~"old words")}),

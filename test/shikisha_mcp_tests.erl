@@ -2,28 +2,122 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
-%% Only a conductor's session is given the server, and only by a daemon that
-%% knows its escript and socket.
+%% A conductor's ACP session gets the operator's configured servers in order
+%% before the daemon's own server, which needs its escript and socket. No
+%% other session gets configured servers.
 servers_test() ->
     _ = application:load(shikisha),
-    ok = application:unset_env(shikisha, escript),
+    ok = application:set_env(shikisha, escript, "/opt/shikisha"),
     ok = application:set_env(shikisha, socket, "/run/sock"),
+    Configured = [
+        #{name => ~"kanpan", command => ~"/opt/kanpan", args => [~"mcp"], env => []},
+        #{name => ~"other", command => ~"/opt/other", args => [], env => []}
+    ],
+    ok = application:set_env(shikisha, mcp_servers, Configured),
+    Own = #{
+        name => ~"shikisha",
+        command => ~"/opt/shikisha",
+        args => [~"mcp", ~"4"],
+        env => [{~"SHIKISHA_SOCKET", ~"/run/sock"}]
+    },
+    Acp = [
+        Agent
+     || Agent <- shikisha_driver:agents(), shikisha_driver:module(Agent) =:= shikisha_acp
+    ],
+    Others = [Agent || Agent <- shikisha_driver:agents(), not lists:member(Agent, Acp)],
     try
-        ?assertEqual([], shikisha_mcp:servers(4)),
+        ?assert(lists:member(opencode, Acp)),
+        ?assert(lists:member(vibe, Acp)),
+        ?assertEqual(lists:sort([claude, pi]), lists:sort(Others)),
+        [?assertEqual(Configured ++ [Own], shikisha_mcp:servers(4, Agent)) || Agent <- Acp],
+        [?assertEqual([Own], shikisha_mcp:servers(4, Agent)) || Agent <- Others],
+        [?assertEqual([], shikisha_mcp:servers(none, Agent)) || Agent <- Acp ++ Others]
+    after
+        ok = application:unset_env(shikisha, mcp_servers),
+        ok = application:unset_env(shikisha, escript),
+        ok = application:unset_env(shikisha, socket)
+    end.
+
+%% Configured servers stay when the escript or the socket is missing; only
+%% the daemon's own server is left out.
+servers_without_own_test() ->
+    _ = application:load(shikisha),
+    ok = application:unset_env(shikisha, escript),
+    ok = application:unset_env(shikisha, socket),
+    Configured = [
+        #{name => ~"kanpan", command => ~"/opt/kanpan", args => [~"mcp"], env => []}
+    ],
+    ok = application:set_env(shikisha, mcp_servers, Configured),
+    try
+        ?assertEqual(Configured, shikisha_mcp:servers(4, vibe)),
+        ok = application:set_env(shikisha, socket, "/run/sock"),
+        ?assertEqual(Configured, shikisha_mcp:servers(4, vibe)),
         ok = application:set_env(shikisha, escript, "/opt/shikisha"),
-        ?assertEqual([], shikisha_mcp:servers(none)),
-        ?assertEqual(
-            [
-                #{
-                    name => ~"shikisha",
-                    command => ~"/opt/shikisha",
-                    args => [~"mcp", ~"4"],
-                    env => [{~"SHIKISHA_SOCKET", ~"/run/sock"}]
-                }
-            ],
-            shikisha_mcp:servers(4)
+        ok = application:unset_env(shikisha, socket),
+        ?assertEqual(Configured, shikisha_mcp:servers(4, vibe)),
+        ?assertEqual([], shikisha_mcp:servers(4, claude))
+    after
+        ok = application:unset_env(shikisha, mcp_servers),
+        ok = application:unset_env(shikisha, escript),
+        ok = application:unset_env(shikisha, socket)
+    end.
+
+%% The environment is read again on every call.
+servers_reread_test() ->
+    _ = application:load(shikisha),
+    ok = application:set_env(shikisha, escript, "/opt/shikisha"),
+    ok = application:set_env(shikisha, socket, "/run/sock"),
+    First = [#{name => ~"one", command => ~"/opt/one", args => [], env => []}],
+    Second = [#{name => ~"two", command => ~"/opt/two", args => [~"mcp"], env => []}],
+    ok = application:set_env(shikisha, mcp_servers, First),
+    try
+        ?assertMatch([#{name := ~"one"} | _], shikisha_mcp:servers(4, opencode)),
+        ok = application:set_env(shikisha, mcp_servers, Second),
+        ?assertMatch([#{name := ~"two"} | _], shikisha_mcp:servers(4, opencode)),
+        ok = application:unset_env(shikisha, mcp_servers),
+        ?assertMatch([#{name := ~"shikisha"}], shikisha_mcp:servers(4, opencode))
+    after
+        ok = application:unset_env(shikisha, mcp_servers),
+        ok = application:unset_env(shikisha, escript),
+        ok = application:unset_env(shikisha, socket)
+    end.
+
+%% Malformed env values and entries that break the runtime rules are dropped
+%% without a crash, leaving the valid ones in order.
+servers_filtered_test() ->
+    _ = application:load(shikisha),
+    ok = application:set_env(shikisha, escript, "/opt/shikisha"),
+    ok = application:set_env(shikisha, socket, "/run/sock"),
+    Good = #{name => ~"good", command => ~"/opt/good", args => [~"mcp"], env => []},
+    Bad = [
+        ~"not a server",
+        7,
+        #{},
+        #{name => ~"missing", args => [], env => []},
+        #{name => ~"relative", command => ~"opt/x", args => [], env => []},
+        #{name => ~"bad-args", command => ~"/opt/x", args => ~"mcp", env => []},
+        #{name => <<"bad", 255>>, command => ~"/opt/x", args => [], env => []},
+        #{name => ~"bad-command", command => <<"/opt/", 255>>, args => [], env => []},
+        #{name => ~"bad-arg", command => ~"/opt/x", args => [<<255>>], env => []},
+        #{name => ~"with-env", command => ~"/opt/x", args => [], env => [{~"K", ~"V"}]},
+        #{name => ~"shikisha", command => ~"/opt/x", args => [], env => []}
+    ],
+    try
+        ok = application:set_env(shikisha, mcp_servers, ~"no"),
+        ?assertMatch([#{name := ~"shikisha"}], shikisha_mcp:servers(4, vibe)),
+        ok = application:set_env(shikisha, mcp_servers, #{a => 1}),
+        ?assertMatch([#{name := ~"shikisha"}], shikisha_mcp:servers(4, vibe)),
+        ok = application:unset_env(shikisha, mcp_servers),
+        ?assertMatch([#{name := ~"shikisha"}], shikisha_mcp:servers(4, vibe)),
+        ok = application:set_env(shikisha, mcp_servers, not_a_list),
+        ?assertMatch([#{name := ~"shikisha"}], shikisha_mcp:servers(4, vibe)),
+        ok = application:set_env(shikisha, mcp_servers, Bad ++ [Good | Bad]),
+        ?assertMatch(
+            [#{name := ~"good"}, #{name := ~"shikisha"}],
+            shikisha_mcp:servers(4, vibe)
         )
     after
+        ok = application:unset_env(shikisha, mcp_servers),
         ok = application:unset_env(shikisha, escript),
         ok = application:unset_env(shikisha, socket)
     end.
