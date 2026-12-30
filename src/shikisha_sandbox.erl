@@ -21,20 +21,26 @@ which calls the operator's standing order lets through. `args/1` is pure.
     cwd := string(),
     git := git(),
     links := [{string(), string() | none}],
-    env := [{string(), string()}]
+    env := [{string(), string()}],
+    loaded := [string()],
+    guarded := [string()]
 }.
 
 -include_lib("kernel/include/file.hrl").
 
 -define(KINDS, [~"bash", ~"edit"]).
 -define(HOPS, 40).
+-define(DEPTH, 8).
+-define(DIRS, 20000).
 
 -doc """
 The box of a session, or `none`: the agent is not pi, the session conducts
 a flow, the config does not name pi under `sandbox`, the system is not
-Linux, `bwrap` is not found, the directory is one a box must not write
-(`safe/1`), or the box failed its check. Worked out and checked each time
-the CLI is spawned, from the config and the directory as they are then.
+Linux, `bwrap` is not found, the directory is not the top of a repository
+or holds another one, it is one a box must not write (`safe/1`), a file
+the box mounts from it is a link, or the box failed its check. Worked out
+and checked each time the CLI is spawned, from the config and the
+directory as they are then.
 """.
 -spec box(shikisha_driver:agent(), binary(), shikisha_flow:id() | none) -> box() | none.
 box(pi, Cwd, none) ->
@@ -47,9 +53,21 @@ box(pi, Cwd, none) ->
         [$/ | _] = Given ?= unicode:characters_to_list(Cwd),
         {ok, Dir} ?= real(Given),
         Git = git(Dir),
-        Spec = #{home => Home, cwd => Dir, git => Git, links => links(), env => env(Home)},
+        true ?= Git =/= none,
+        ok ?= alone(Dir),
+        {ok, Loaded} ?= present(Dir),
+        Spec = #{
+            home => Home,
+            cwd => Dir,
+            git => Git,
+            links => links(),
+            env => env(Home),
+            loaded => Loaded,
+            guarded => guarded(Home)
+        },
         ok ?= safe(Spec),
         ok = prepared(Git),
+        ok ?= held(Git),
         Command = [Bwrap | args(Spec)],
         ok ?= check(Command),
         #{command => Command, allow => allowed(maps:get(allow, Config, [])), cwd => Dir}
@@ -76,15 +94,20 @@ allowed(_Kinds) ->
 The arguments of `bwrap` before the command, in the order it mounts them:
 a later mount covers an earlier one, so what is read only inside what is
 written comes after it. The environment is the spec's and nothing else.
+
+`bwrap` reads every source again for each command, following links, so a
+source the box can write is mounted only if it was there when the box was
+worked out, a file or a directory and no link, and without `-try`: inside
+the box it is a mount point and cannot be moved or replaced.
 """.
 -spec args(spec()) -> [string()].
-args(#{home := Home, cwd := Cwd, git := Git, links := Links, env := Env}) ->
+args(#{home := Home, cwd := Cwd, git := Git, links := Links, env := Env, loaded := Loaded}) ->
     ["--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc"] ++
         [Arg || {Path, Target} <- Links, Arg <- system(Path, Target)] ++
         ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", Home] ++
         [Arg || Path <- tools(), Arg <- ro(join(Home, Path))] ++
         rw(Cwd) ++
-        [Arg || Name <- loaded(), Arg <- ro(join(Cwd, Name))] ++
+        [Arg || Name <- Loaded, Arg <- fixed(join(Cwd, Name))] ++
         repository(Git) ++
         ["--clearenv"] ++
         [Arg || {Name, Value} <- Env, Arg <- ["--setenv", Name, Value]] ++
@@ -99,12 +122,12 @@ args(#{home := Home, cwd := Cwd, git := Git, links := Links, env := Env}) ->
 repository(none) ->
     [];
 repository({checkout, Dot}) ->
-    ro(Dot);
+    fixed(Dot);
 repository({worktree, Dot, Own, Common} = Git) ->
-    ro(Dot) ++
+    fixed(Dot) ++
         ro(Common) ++
         [Arg || Path <- written(Git), Arg <- rw(Path)] ++
-        [Arg || Name <- pointers(), Arg <- ro(join(Own, Name))].
+        [Arg || Name <- pointers(), Arg <- fixed(join(Own, Name))].
 
 %% What a worktree's commands write: the objects, the refs of flows and
 %% their logs, and its own git directory, which lies under the repository's
@@ -122,6 +145,73 @@ pointers() ->
 %% git reads a worktree's `config.worktree` when the repository asks for
 %% it. It is made empty where it is missing, so that it can be mounted read
 %% only and the agent cannot write it.
+%% The files a worktree's box mounts from its own git directory, which the
+%% box writes, are files and not links.
+-spec held(git()) -> ok | {error, unsafe}.
+held({worktree, Dot, Own, _Common}) ->
+    Files = [Dot | [join(Own, Name) || Name <- pointers()]],
+    case [File || File <- Files, kind(File) =/= regular] of
+        [] -> ok;
+        _ -> {error, unsafe}
+    end;
+held(_Git) ->
+    ok.
+
+kind(Path) ->
+    case file:read_link_info(Path) of
+        {ok, #file_info{type = Type}} -> Type;
+        {error, enoent} -> missing;
+        {error, _} -> unknown
+    end.
+
+%% The names of `loaded/0` that are in `Dir` now, or `unsafe` when one of
+%% them is a link or anything but a file or a directory.
+-spec present(string()) -> {ok, [string()]} | {error, unsafe}.
+present(Dir) ->
+    Kinds = [{Name, kind(join(Dir, Name))} || Name <- loaded()],
+    case [Name || {Name, Kind} <- Kinds, Kind =/= regular, Kind =/= directory, Kind =/= missing] of
+        [] -> {ok, [Name || {Name, Kind} <- Kinds, Kind =/= missing]};
+        _ -> {error, unsafe}
+    end.
+
+-doc """
+Whether no other repository is under `Dir`: its hooks and settings would be
+written by the box and run by the operator's git there. Dependencies under
+`_build`, `deps` and `node_modules` are not looked at. A tree too deep or
+too large to look through is refused.
+""".
+-spec alone(string()) -> ok | {error, unsafe}.
+alone(Dir) ->
+    case below([{Dir, 0}], 0) of
+        ok -> ok;
+        _ -> {error, unsafe}
+    end.
+
+below([], _Seen) ->
+    ok;
+below(_Dirs, Seen) when Seen > ?DIRS ->
+    error;
+below([{_Dir, Depth} | _], _Seen) when Depth > ?DEPTH ->
+    error;
+below([{Dir, Depth} | Rest], Seen) ->
+    case file:list_dir(Dir) of
+        {ok, Names} ->
+            Strings = [Name || Name <- Names, is_list(Name)],
+            Nested = Depth > 0 andalso lists:member(".git", Strings),
+            Dirs = [
+                {join(Dir, Name), Depth + 1}
+             || Name <- Strings,
+                not lists:member(Name, [".git", "_build", "deps", "node_modules"]),
+                kind(join(Dir, Name)) =:= directory
+            ],
+            case Nested orelse length(Strings) =/= length(Names) of
+                true -> error;
+                false -> below(Dirs ++ Rest, Seen + 1)
+            end;
+        {error, _} ->
+            error
+    end.
+
 -spec prepared(git()) -> ok.
 prepared({worktree, _Dot, Own, _Common}) ->
     _ = file:write_file(join(Own, "config.worktree"), <<>>, [exclusive]),
@@ -173,6 +263,36 @@ env(Home) ->
             [_ | _] = Value <- [os:getenv(Name)]
         ].
 
+%% The socket's directory, the gate, pi's own files, shikisha's config and
+%% the user's runtime directory: a box never writes them or what holds
+%% them, since a unix socket answers through any mount.
+-spec guarded(string()) -> [string()].
+guarded(Home) ->
+    Given =
+        [up(Path) || Path <- [setting(socket), setting(pi_gate)], Path =/= none] ++
+            [join(Home, ".pi"), join(Home, ".config/shikisha")] ++
+            [Runtime || [$/ | _] = Runtime <- [os:getenv("XDG_RUNTIME_DIR")]],
+    [resolved(Path) || Path <- Given].
+
+setting(Name) ->
+    case application:get_env(shikisha, Name) of
+        {ok, Value} when is_binary(Value) -> chars(unicode:characters_to_list(Value));
+        {ok, [$/ | _] = Value} -> chars(Value);
+        _ -> none
+    end.
+
+chars([$/ | _] = Path) -> Path;
+chars(_) -> none.
+
+resolved(Path) ->
+    case real(Path) of
+        {ok, Real} -> Real;
+        error -> Path
+    end.
+
+-spec fixed(string()) -> [string()].
+fixed(Path) -> ["--ro-bind", Path, Path].
+
 -spec ro(string()) -> [string()].
 ro(Path) -> ["--ro-bind-try", Path, Path].
 
@@ -202,18 +322,19 @@ home() ->
 
 -doc """
 Whether a box may write what the spec names: never `/`, the home directory
-or a directory above it, and never a toolchain the box reads or a directory
-above one, so that a `.git` file a session points elsewhere cannot widen
-the next box beyond its own repository.
+or a directory above it, never a toolchain the box reads, and never a
+guarded path (`guarded/1`), nor a directory above or below one of those,
+so that a `.git` file a session points elsewhere cannot widen the next box
+beyond its own repository.
 """.
 -spec safe(spec()) -> ok | {error, unsafe}.
-safe(#{home := Home, cwd := Cwd, git := Git}) ->
-    Read = [join(Home, Path) || Path <- tools()],
+safe(#{home := Home, cwd := Cwd, git := Git, guarded := Guarded}) ->
+    Kept = [join(Home, Path) || Path <- tools()] ++ Guarded,
     Unsafe = [
         Path
      || Path <- [Cwd | written(Git)],
         Path =:= "/" orelse within(Home, Path) orelse
-            [Tool || Tool <- Read, within(Tool, Path) orelse within(Path, Tool)] =/= []
+            [Other || Other <- Kept, within(Other, Path) orelse within(Path, Other)] =/= []
     ],
     case Unsafe of
         [] -> ok;
@@ -228,15 +349,21 @@ within(Path, Dir) -> Path =:= Dir orelse lists:prefix(Dir ++ "/", Path).
 -doc """
 Whether a box keeps out what it must: in it there is no network but
 loopback, no `/mnt` (`cmd.exe` on WSL), no `/run` or `/var` (the docker and
-session-bus sockets), and no `WSL_INTEROP`. Runs `/bin/sh` in the box.
+session-bus sockets), no shikisha socket and no `WSL_INTEROP`. Runs
+`/bin/sh` in the box.
 """.
 -spec check([string()]) -> ok | {error, term()}.
 check([Bwrap | Args]) ->
     Script =
         "test ! -e /mnt && test ! -e /run/user && test ! -e /var/run "
-        "&& test -z \"$WSL_INTEROP\" "
+        "&& test ! -e \"$1\" && test -z \"$WSL_INTEROP\" "
         "&& ! grep -v -e '|' -e '^ *lo:' /proc/net/dev && echo boxed",
-    case shikisha_admission:output(Bwrap, Args ++ ["--", "/bin/sh", "-c", Script]) of
+    Socket =
+        case setting(socket) of
+            none -> "/nonexistent";
+            Path -> Path
+        end,
+    case shikisha_admission:output(Bwrap, Args ++ ["--", "/bin/sh", "-c", Script, "sh", Socket]) of
         Out when is_binary(Out) ->
             case string:trim(Out) of
                 ~"boxed" -> ok;
