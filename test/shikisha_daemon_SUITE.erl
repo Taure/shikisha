@@ -1493,8 +1493,8 @@ reload_carries(Config) ->
         end
     end,
     until(Gate, 1000),
-    Merged = ~"    {ok, State, Merged#{spent := ",
-    Marked = ~"    {ok, State, Merged#{carried => true, spent := ",
+    Merged = ~"    case homed(Merged#{spent := ",
+    Marked = ~"    case homed(Merged#{carried => true, spent := ",
     Flowed = build(Config, [{shikisha_flow, patched(Config, shikisha_flow, Merged, Marked)}]),
     ok = peer:call(Peer, application, set_env, [shikisha, escript, Flowed]),
     Flows = {ok, #{loaded => [shikisha_flow], detached => false}},
