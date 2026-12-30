@@ -38,8 +38,10 @@ directory, so a box around the CLI has to let all of that in.
      `/mnt`, `/run`, `/var` or `/home` beyond what follows;
    - in an empty home, read only: the toolchains (`mise`, `~/.local/bin`),
      git's settings and the rebar3 cache;
-   - read and write: the session's directory, but for the files in it that
-     load by themselves (point 4), read only where they exist;
+   - read and write: the session's directory, which must be the top of a
+     repository with no other repository under it (outside `_build`,
+     `deps` and `node_modules`), but for the files in it that load by
+     themselves (point 4), read only where they exist;
    - of a worktree's git, read and write: its own git directory, the objects
      and the refs and logs under `refs/heads/flow/`. The rest of the
      repository is read only: its config, hooks, other branches, replace
@@ -52,13 +54,22 @@ directory, so a box around the CLI has to let all of that in.
    - none of the daemon's environment but `PATH`, `HOME`, `LANG`, `LC_ALL`,
      `TERM` and `USER` (`--clearenv`).
 
+   `bwrap` reads each source again for every command and follows links,
+   so a source the box can write is mounted only if it was there when the
+   box was worked out, a file or a directory and not a link, and never with
+   `-try`: in the box it is a mount point and cannot be moved. A name that
+   was missing is not mounted, so a link planted there is never followed.
+
    Paths are read with every link followed. A worktree's git directories
    are taken only when its `.git` file, its own git directory and the
    repository agree with one another, and a box never writes `/`, the home
-   directory or above it, or a toolchain it reads (`shikisha_sandbox:safe/1`):
+   directory or above it, a toolchain it reads, or anything holding the
+   daemon's socket, the gate, `~/.pi`, shikisha's config or the user's
+   runtime directory, since a unix socket answers through any mount
+   (`shikisha_sandbox:safe/1`):
    a session cannot point its next box anywhere wider. The daemon checks
-   each box before it is given, that the network, `/mnt`, `/run/user` and
-   `WSL_INTEROP` are not reachable from it. If `bwrap` is missing, a path is
+   each box before it is given, that the network, `/mnt`, `/run/user`, the
+   daemon's socket and `WSL_INTEROP` are not reachable from it. If `bwrap` is missing, a path is
    unsafe or the check fails, there is no box, and the gate asks for
    everything as before.
 
@@ -93,17 +104,27 @@ directory, so a box around the CLI has to let all of that in.
    (`--no-replace-objects`, `core.hooksPath=/dev/null`,
    `core.fsmonitor=false`) whatever a repository says, and pushes a flow's
    branch only when `HEAD` is that branch and no tracked file differs from
-   it: what is pushed is what the reviewer's diff showed.
+   it: what is pushed is what the reviewer's diff showed. The diff is text
+   whatever a `.gitattributes` says (`--text --no-textconv`).
+
+7. The gate reads a path as pi does: a `file:` URL is the path it names,
+   so the gate does not count one as inside the directory and it asks.
 
 ## Consequences
+
+- Not yet to be turned on. A box writes the repository's shared objects,
+  and git trusts a loose object whose content does not match its name: an
+  agent can change what the next flow checks out, and `rebar3 get-deps`
+  then runs it outside the box. Until each flow has objects of its own (a
+  clone, or objects imported with `transfer.fsckObjects`), the config
+  gives no agent a box.
 
 - The questions that remain are the ones worth reading: what leaves the
   box. The rest is reviewed where it already is, in the diff at the gate.
 - A command that needs the network fails in the box; the agent has to say
   so, and the operator runs it or allows it outside.
-- An agent in a box writes the objects of its repository and branches under
-  `flow/`, its own and other flows'. The daemon pushes only the flow's own
-  branch. A clone per flow would close this and is the next step.
+- An agent in a box writes branches under `flow/`, its own and other
+  flows'. The daemon pushes only the flow's own branch.
 - Untracked and ignored files are not in the diff. The gate of a build
   should show them; until it does, the box keeps the known ones read only.
 - A build whose author leaves tracked changes uncommitted is not pushed.

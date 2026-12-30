@@ -10,7 +10,9 @@ spec() ->
             {worktree, "/home/u/ai/r-flow-1/.git", "/home/u/ai/r/.git/worktrees/r-flow-1",
                 "/home/u/ai/r/.git"},
         links => [{"/bin", "usr/bin"}, {"/lib64", none}],
-        env => [{"HOME", "/home/u"}, {"PATH", "/usr/bin"}]
+        env => [{"HOME", "/home/u"}, {"PATH", "/usr/bin"}],
+        loaded => [".pi", ".envrc"],
+        guarded => ["/home/u/.cache/shikisha", "/home/u/.pi", "/run/user/1000"]
     }.
 
 %% The box is an allow list: no root, `/mnt`, `/run`, `/var` or home beyond
@@ -60,23 +62,28 @@ written_test() ->
         ]
     ],
     [
-        ?assert(index(["--ro-bind-try", Path, Path], Args) > index(["--bind-try", Own, Own], Args))
+        ?assert(index(["--ro-bind", Path, Path], Args) > index(["--bind-try", Own, Own], Args))
      || Path <- [Own ++ "/gitdir", Own ++ "/commondir", Own ++ "/config.worktree"]
     ],
-    ?assert(index(["--ro-bind-try", Tree ++ "/.git"], Args) > index(["--bind-try", Tree], Args)),
+    ?assert(index(["--ro-bind", Tree ++ "/.git"], Args) > index(["--bind-try", Tree], Args)),
+    %% Only the files that load by themselves and were there are mounted,
+    %% and never with `-try`: a link planted later is never followed.
     [
-        ?assert(
-            index(["--ro-bind-try", Tree ++ "/" ++ Name], Args) > index(["--bind-try", Tree], Args)
-        )
-     || Name <- [".pi", ".claude", ".envrc", "mise.toml", ".mcp.json"]
+        ?assert(index(["--ro-bind", Tree ++ "/" ++ Name], Args) > index(["--bind-try", Tree], Args))
+     || Name <- [".pi", ".envrc"]
     ],
+    [
+        ?assertNot(lists:member(Tree ++ "/" ++ Name, Args))
+     || Name <- [".claude", "mise.toml", ".mcp.json"]
+    ],
+    ?assertNot(pair(["--ro-bind-try", Tree], Args)),
     ?assert(index(["--bind-try", Tree], Args) > index(["--tmpfs", "/home/u"], Args)).
 
 %% A checkout's `.git` is read only whole.
 checkout_test() ->
     Args = shikisha_sandbox:args((spec())#{cwd := "/home/u/r", git := {checkout, "/home/u/r/.git"}}),
     ?assert(
-        index(["--ro-bind-try", "/home/u/r/.git"], Args) > index(["--bind-try", "/home/u/r"], Args)
+        index(["--ro-bind", "/home/u/r/.git"], Args) > index(["--bind-try", "/home/u/r"], Args)
     ),
     ?assertNot(pair(["--bind-try", "/home/u/r/.git"], Args)).
 
@@ -85,7 +92,18 @@ safe_test() ->
     ?assertEqual(ok, shikisha_sandbox:safe(spec())),
     [
         ?assertEqual({error, unsafe}, shikisha_sandbox:safe((spec())#{cwd := Cwd}))
-     || Cwd <- ["/", "/home", "/home/u", "/home/u/.local", "/home/u/.local/bin/x", "/home/u/.cache"]
+     || Cwd <- [
+            "/",
+            "/home",
+            "/home/u",
+            "/home/u/.local",
+            "/home/u/.local/bin/x",
+            "/home/u/.cache",
+            "/home/u/.cache/shikisha/x",
+            "/home/u/.pi",
+            "/run/user",
+            "/run/user/1000/x"
+        ]
     ],
     [
         ?assertEqual({error, unsafe}, shikisha_sandbox:safe((spec())#{git := Git}))
@@ -147,6 +165,58 @@ git_test() ->
         file:del_dir_r(Dir)
     end.
 
+%% A file the box would mount from where it writes is refused when it is a
+%% link, and only what is there is mounted.
+mounted_test_() ->
+    case os:find_executable("bwrap") of
+        false -> [];
+        _ -> {timeout, 30, fun mounted/0}
+    end.
+
+mounted() ->
+    Dir = tmp(),
+    try
+        Repo = Dir ++ "/r",
+        Tree = Dir ++ "/r-flow-1",
+        Own = Repo ++ "/.git/worktrees/r-flow-1",
+        ok = filelib:ensure_path(Own),
+        ok = filelib:ensure_path(Tree ++ "/.pi"),
+        ok = file:write_file(Own ++ "/commondir", ~"../..\n"),
+        ok = file:write_file(Own ++ "/gitdir", [Tree, "/.git\n"]),
+        ok = file:write_file(Tree ++ "/.git", ["gitdir: ", Own, "\n"]),
+        ok = file:write_file(Own ++ "/config.worktree", <<>>),
+        Spec = (spec())#{cwd := Tree, git := shikisha_sandbox:git(Tree), guarded := []},
+        ?assertMatch({worktree, _, _, _}, maps:get(git, Spec)),
+        Allowed = boxed(Tree),
+        ?assertMatch(#{command := _}, Allowed),
+        #{command := Command} = Allowed,
+        ?assert(pair(["--ro-bind", Tree ++ "/.pi", Tree ++ "/.pi"], Command)),
+        ?assertNot(lists:member(Tree ++ "/.claude", Command)),
+        ok = file:make_symlink("../..", Tree ++ "/.claude"),
+        ?assertEqual(none, boxed(Tree)),
+        ok = file:delete(Tree ++ "/.claude"),
+        ok = file:delete(Own ++ "/config.worktree"),
+        ok = file:make_symlink("/etc/hostname", Own ++ "/config.worktree"),
+        ?assertEqual(none, boxed(Tree)),
+        ok = file:delete(Own ++ "/config.worktree"),
+        ?assertMatch(#{command := _}, boxed(Tree)),
+        %% Another repository under the directory.
+        ok = filelib:ensure_path(Tree ++ "/sub/.git"),
+        ?assertEqual(none, boxed(Tree)),
+        ok = file:del_dir_r(Tree ++ "/sub"),
+        ok = filelib:ensure_path(Tree ++ "/_build/default/lib/dep/.git"),
+        ?assertMatch(#{command := _}, boxed(Tree)),
+        %% Not the top of a repository.
+        ?assertEqual(none, boxed(Tree ++ "/.pi"))
+    after
+        application:unset_env(shikisha, sandbox),
+        file:del_dir_r(Dir)
+    end.
+
+boxed(Dir) ->
+    application:set_env(shikisha, sandbox, #{agents => [pi], allow => [~"bash"]}),
+    shikisha_sandbox:box(pi, list_to_binary(Dir), none).
+
 %% Only pi gets a box, never a conductor, and only when the config names it.
 box_test() ->
     application:set_env(shikisha, sandbox, #{agents => [pi], allow => [~"bash"]}),
@@ -185,7 +255,9 @@ live(Bwrap) ->
             cwd => Dir,
             git => none,
             links => [{Path, target(Path)} || Path <- ["/bin", "/sbin", "/lib", "/lib64"]],
-            env => [{"PATH", "/usr/bin:/bin"}, {"HOME", Home}]
+            env => [{"PATH", "/usr/bin:/bin"}, {"HOME", Home}],
+            loaded => [],
+            guarded => []
         },
         Args = shikisha_sandbox:args(Spec),
         true = os:putenv("SHIKISHA_LEAK", "leaked"),
@@ -268,6 +340,18 @@ worktree(Bwrap, Git) ->
                         "echo x > ../r/.git/worktrees/r-flow-1/config.worktree"
                     ]
                 ],
+                %% A link planted where a mounted file could have been is
+                %% never followed by the next command.
+                ?assertEqual(
+                    ~"closed\n",
+                    Boxed(
+                        "ln -s ../../../../../../.. .claude; ln -s / .envrc; "
+                        "test ! -e /mnt && test ! -e .claude/mnt && echo closed"
+                    )
+                ),
+                ?assertEqual(
+                    ~"closed\n", Boxed("test ! -e /mnt && test ! -e /run/user && echo closed")
+                ),
                 {ok, Main} = file:read_file(Repo ++ "/.git/refs/heads/main"),
                 {ok, Flow} = file:read_file(Repo ++ "/.git/refs/heads/flow/1"),
                 ?assertNotEqual(Main, Flow)

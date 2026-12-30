@@ -303,9 +303,14 @@ console is a client that attaches over a unix socket and can detach.
   files of the session's directory that load by themselves. Every path is
   read with its links followed (`real/1`), a worktree's git directories
   only when they agree with one another (`git/1`), and nothing above home
-  or a toolchain is written (`safe/1`): what a session writes never widens
-  its next box. Each box is checked before it is given. Keep `safe_test`,
-  `git_test`, `written_test` and the live `worktree_test_` passing. A
+  or a toolchain, nor what holds a socket, is written (`safe/1`): what a
+  session writes never widens its next box. A source the box can write is
+  mounted only if it was there when the box was worked out, never a link
+  and never with `-try`. The directory is the top of a repository with no
+  other one under it. Each box is checked before it is given. Keep
+  `safe_test`, `git_test`, `written_test`, `mounted_test_` and the live
+  `worktree_test_` passing. The box writes shared objects (ADR 0001), so
+  no config turns it on yet. A
   conductor never gets one: its MCP server needs the socket. A build
   fetches its dependencies (`shikisha_flow_git:deps/1`) before its author
   starts, outside the box, from the worktree as it came from the remote.
@@ -315,7 +320,8 @@ console is a client that attaches over a unix socket and can detach.
   what is pushed is what the reviewer's diff showed.
 - The gate runs `bash`, `write` and `edit` in the box, one at a time, and
   gives the box up when those tools are not its own. An edit the operator
-  allows runs in the box as well.
+  allows runs in the box as well. A path the gate checks is read as pi
+  reads it: `~` and a `file:` URL always ask.
 - pi runs every call it is given. A session of pi is started only with the
   gate written by `shikisha_pi:install/0` (the fleet does it before pi
   starts, and refuses the session without a place for it), and given no

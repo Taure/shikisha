@@ -300,7 +300,8 @@ source() ->
 
     function rest(cwd: string, given: unknown): string | undefined {
     	const path = given === undefined ? "." : given;
-    	if (typeof path !== "string" || path.startsWith("~")) return undefined;
+    	// pi reads `~` and a `file:` URL as paths of their own; they always ask.
+    	if (typeof path !== "string" || path.startsWith("~") || /^file:/i.test(path)) return undefined;
     	const part = relative(real(cwd), real(resolve(cwd, path)));
     	return part.startsWith("..") || isAbsolute(part) ? undefined : part;
     }

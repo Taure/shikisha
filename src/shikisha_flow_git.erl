@@ -25,7 +25,8 @@
 
 -export_type([tree/0]).
 
-%% What the branch in `Cwd` changed since `Base`, committed or not.
+%% What the branch in `Cwd` changed since `Base`, committed or not, as
+%% text whatever an untracked `.gitattributes` says.
 -spec diff(binary(), binary()) -> {ok, binary()} | {error, term()}.
 diff(Cwd, Base) ->
     maybe
@@ -33,7 +34,17 @@ diff(Cwd, Base) ->
         ran(
             shikisha_admission:output(
                 Git,
-                ?HARDENED ++ ["-C", chars(Cwd), "diff", "--no-color", "--no-ext-diff", chars(Base)],
+                ?HARDENED ++
+                    [
+                        "-C",
+                        chars(Cwd),
+                        "diff",
+                        "--no-color",
+                        "--no-ext-diff",
+                        "--text",
+                        "--no-textconv",
+                        chars(Base)
+                    ],
                 ?DIFF_MAX,
                 ?GIT_MS
             )

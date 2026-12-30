@@ -85,6 +85,8 @@ install_test() ->
         ),
         ?assertEqual(3, length(binary:matches(Text, ~"executionMode: \"sequential\""))),
         ?assertNotEqual(nomatch, binary:match(Text, ~"tool.sourceInfo?.path === ME")),
+        %% pi reads a `file:` URL as the path it names; such a call asks.
+        ?assertNotEqual(nomatch, binary:match(Text, ~"/^file:/i.test(path)")),
         ?assertEqual(8#600, mode(Path)),
         ok = file:write_file(Path, ~"export default () => {}"),
         ok = shikisha_pi:install(),
