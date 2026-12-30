@@ -120,9 +120,14 @@ all() ->
     ].
 
 init_per_suite(Config) ->
+    _ = application:load(shikisha),
+    ok = application:set_env(
+        shikisha,
+        data_dir,
+        unicode:characters_to_binary(filename:join(config(priv_dir, Config), "state"))
+    ),
     Tests = filename:dirname(filename:dirname(config(data_dir, Config))),
     Fake = filename:join([Tests, "shikisha_SUITE_data", "fake_claude"]),
-    _ = application:load(shikisha),
     ok = application:set_env(shikisha, claude_cmd, ["escript", Fake]),
     Acp = filename:join([Tests, "shikisha_SUITE_data", "fake_acp"]),
     ok = application:set_env(shikisha, opencode_cmd, ["escript", Acp, "--resume"]),
@@ -1500,8 +1505,8 @@ reload_carries(Config) ->
         end
     end,
     until(Gate, 1000),
-    Merged = ~"    {ok, State, Merged#{spent := ",
-    Marked = ~"    {ok, State, Merged#{carried => true, spent := ",
+    Merged = ~"    case homed(Merged#{spent := ",
+    Marked = ~"    case homed(Merged#{carried => true, spent := ",
     Flowed = build(Config, [{shikisha_flow, patched(Config, shikisha_flow, Merged, Marked)}]),
     ok = peer:call(Peer, application, set_env, [shikisha, escript, Flowed]),
     Flows = {ok, #{loaded => [shikisha_flow], detached => false}},

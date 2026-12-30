@@ -193,8 +193,13 @@ all() ->
     ].
 
 init_per_suite(Config) ->
+    _ = application:load(shikisha),
+    ok = application:set_env(
+        shikisha,
+        data_dir,
+        unicode:characters_to_binary(filename:join(config(priv_dir, Config), "state"))
+    ),
     Fake = filename:join(config(data_dir, Config), "fake_claude"),
-    ok = application:load(shikisha),
     ok = application:set_env(shikisha, claude_cmd, ["escript", Fake]),
     %% The same agent twice, each able to take a session up again in the one
     %% way the other is not.
@@ -1235,14 +1240,20 @@ notify(Config) ->
 flow_accept(Config) ->
     Repo = repo(Config, "accept"),
     {ok, Flow} = shikisha:start_flow(#{cwd => Repo, task => ~"add x"}),
-    #{round := 1, reason := accepted, dir := Dir, sessions := #{author := A, reviewer := R}} =
+    #{
+        round := 1,
+        reason := accepted,
+        dir := Dir,
+        home := Home,
+        sessions := #{author := A, reviewer := R}
+    } =
         flow(Flow, at_gate),
     #{agent := opencode} = info(A),
     #{agent := vibe, mode := ~"ask"} = info(R),
     {ok, ~"a plan\n"} = file:read_file(filename:join(Dir, "plan-1.md")),
     {ok, Review} = file:read_file(filename:join(Dir, "review-1.md")),
     accept = shikisha_flow:verdict(Review),
-    Events = events(Dir),
+    Events = events(Home),
     [~"started", ~"step", ~"written", ~"step", ~"written", ~"verdict", ~"gate"] =
         [Event || #{~"event" := Event} <- Events],
     [_, _, #{~"file" := ~"plan-1.md", ~"sha256" := Sha} | _] = Events,
@@ -1274,9 +1285,14 @@ flow_back(Config) ->
     #{round := 1} = flow(Flow, at_gate),
     {error, invalid_text} = shikisha:decide(Flow, {back, <<>>}),
     ok = shikisha:decide(Flow, {back, ~"more tests"}),
-    #{round := 2, reason := accepted, dir := Dir} = flow(Flow, at_gate),
+    #{
+        round := 2,
+        reason := accepted,
+        dir := Dir,
+        home := Home
+    } = flow(Flow, at_gate),
     {ok, _} = file:read_file(filename:join(Dir, "plan-2.md")),
-    [~"more tests"] = [Note || #{~"note" := Note} <- events(Dir)].
+    [~"more tests"] = [Note || #{~"note" := Note} <- events(Home)].
 
 flow_nudge(Config) ->
     {ok, Flow} = shikisha:start_flow(#{cwd => repo(Config, "nudge"), task => ~"lazy author"}),
@@ -1294,13 +1310,19 @@ flow_rounds(Config) ->
 flow_slot(Config) ->
     ok = application:set_env(shikisha, max_sessions, 1),
     {ok, Flow} = shikisha:start_flow(#{cwd => repo(Config, "slot"), task => ~"add x"}),
-    #{reason := at_capacity, round := 1, dir := Dir, sessions := Sessions} =
+    #{
+        reason := at_capacity,
+        round := 1,
+        dir := Dir,
+        home := Home,
+        sessions := Sessions
+    } =
         flow(Flow, waiting),
     ?assertEqual([author], maps:keys(Sessions)),
     {error, not_at_gate} = shikisha:decide(Flow, approve),
     timer:sleep(6000),
     #{state := waiting} = shikisha:flow(Flow),
-    [_] = [Event || #{~"event" := ~"waiting"} = Event <- events(Dir)],
+    [_] = [Event || #{~"event" := ~"waiting"} = Event <- events(Home)],
     ok = application:set_env(shikisha, max_sessions, 2),
     #{reason := accepted, sessions := #{reviewer := _}} = flow(Flow, at_gate),
     {ok, Review} = file:read_file(filename:join(Dir, "review-1.md")),
@@ -1341,19 +1363,26 @@ flow_from(Config) ->
     _ = state(Talk, idle),
     {error, not_found} = shikisha:start_flow(#{from => Talk + 1000}),
     {ok, Flow} = shikisha:start_flow(#{from => Talk, reviewer => vibe}),
-    #{round := 1, reason := accepted, dir := Dir, from := Talk, sessions := Sessions} =
+    #{
+        round := 1,
+        reason := accepted,
+        dir := Dir,
+        home := Home,
+        from := Talk,
+        sessions := Sessions
+    } =
         flow(Flow, at_gate),
     ?assertNot(lists:member(Talk, maps:values(Sessions))),
     %% The session wrote the spec in its checkout; the plan was read in a
     %% worktree of the default branch, with the spec and the log copied in.
     <<Prefix:(byte_size(Repo))/binary, "-plan-", _/binary>> = Dir,
     ?assertEqual(Repo, Prefix),
-    {ok, ~"a plan\n"} = file:read_file(filename:join(Dir, "spec.md")),
+    {ok, ~"a plan\n"} = file:read_file(filename:join(Home, "spec.md")),
     [~"started", ~"written", ~"snapshot", ~"step" | _] =
-        [Event || #{~"event" := Event} <- events(Dir)],
+        [Event || #{~"event" := Event} <- events(Home)],
     {ok, _} = file:read_file(filename:join(Dir, "plan-1.md")),
     [~"spec.md", ~"plan-1.md", ~"review-1.md"] =
-        [File || #{~"event" := ~"written", ~"file" := File} <- events(Dir)],
+        [File || #{~"event" := ~"written", ~"file" := File} <- events(Home)],
     ok = shikisha:decide(Flow, approve),
     _ = flow(Flow, done),
     until(fun() -> [Id || #{id := Id} <- shikisha:sessions()] =:= [Talk] end).
@@ -1372,6 +1401,7 @@ flow_build(Config) ->
         reason := accepted,
         cwd := Tree,
         dir := Dir,
+        home := Home,
         branch := <<"flow/", _/binary>> = Branch
     } = flow(Flow, at_gate),
     <<Prefix:(byte_size(Clone))/binary, "-flow-", _/binary>> = Tree,
@@ -1379,10 +1409,14 @@ flow_build(Config) ->
     ?assertEqual(Branch, git(Tree, "rev-parse --abbrev-ref HEAD")),
     ?assertEqual(git(Clone, "rev-parse origin/HEAD"), git(Tree, "rev-parse HEAD~1")),
     {ok, ~"PR: feat: add x\na plan\n"} = file:read_file(filename:join(Dir, "report-1.md")),
-    {ok, _} = file:read_file(filename:join(Dir, "diff-1.md")),
+    {ok, _} = file:read_file(filename:join(Home, "diff-1.md")),
+    %% What the flow writes is in its own directory, where no agent writes.
+    ?assertNot(filelib:is_file(filename:join(Dir, "diff-1.md"))),
+    ?assertNot(filelib:is_file(filename:join(Dir, "events.jsonl"))),
+    ?assertEqual(nomatch, binary:match(Home, Tree)),
     ?assertEqual(<<>>, git(Tree, "status --porcelain")),
     [~"started", ~"step", ~"written", ~"diff", ~"step", ~"written", ~"verdict", ~"gate"] =
-        [Event || #{~"event" := Event} <- events(Dir)],
+        [Event || #{~"event" := Event} <- events(Home)],
     ok = application:set_env(shikisha, flow_land_ms, 50),
     ok = shikisha:decide(Flow, approve),
     #{
@@ -1393,7 +1427,7 @@ flow_build(Config) ->
     } = flow(Flow, at_gate),
     ?assertEqual(#{}, Closed),
     ?assertEqual(git(Tree, "rev-parse HEAD"), git(Origin, ["rev-parse ", Branch])),
-    {ok, ~"a plan"} = file:read_file(filename:join(Dir, "pr.md")),
+    {ok, ~"a plan"} = file:read_file(filename:join(Home, "pr.md")),
     ok = shikisha:decide(Flow, {reject, ~"done"}),
     until(fun() -> shikisha:sessions() =:= [] end).
 
@@ -1414,14 +1448,14 @@ flow_task(Config) ->
         round := 1,
         reason := ready,
         size := medium,
-        dir := Dir,
+        home := Home,
         sessions := #{author := Author} = Sessions,
         files := [~"report-1.md", ~"diff-1.md"]
     } = flow(Flow, at_gate),
     ?assertEqual([author], maps:keys(Sessions)),
     ?assert(said(Author, ~"The operator reads the diff; there is no reviewer.")),
     [~"started", ~"step", ~"written", ~"diff", ~"gate"] =
-        [Event || #{~"event" := Event} <- events(Dir)],
+        [Event || #{~"event" := Event} <- events(Home)],
     ok = shikisha:decide(Flow, {back, ~"also y"}),
     #{
         round := 2,
@@ -1433,7 +1467,7 @@ flow_task(Config) ->
     ok = application:set_env(shikisha, flow_land_ms, 50),
     ok = shikisha:decide(Flow, approve),
     #{reason := no_checks, pr := ~"https://github.com/o/r/pull/1"} = flow(Flow, at_gate),
-    {ok, ~"a plan\n\n---\n\na plan"} = file:read_file(filename:join(Dir, "pr.md")),
+    {ok, ~"a plan\n\n---\n\na plan"} = file:read_file(filename:join(Home, "pr.md")),
     ok = shikisha:decide(Flow, {reject, ~"done"}),
     until(fun() -> shikisha:sessions() =:= [] end),
     ok = application:set_env(shikisha, conductor, #{agent => vibe, model => <<>>}),
@@ -1476,9 +1510,13 @@ flow_ship(Config) ->
     {ok, Flow} = shikisha:start_flow(#{kind => task, cwd => Clone, task => ~"add x"}),
     _ = flow(Flow, at_gate),
     ok = shikisha:decide(Flow, approve),
-    #{reason := push_failed, files := Files, dir := Dir} = flow(Flow, at_gate),
+    #{
+        reason := push_failed,
+        files := Files,
+        home := Home
+    } = flow(Flow, at_gate),
     ?assert(lists:member(~"push-1.md", Files)),
-    {ok, ~"could not open the pull request\n"} = file:read_file(filename:join(Dir, "push-1.md")),
+    {ok, ~"could not open the pull request\n"} = file:read_file(filename:join(Home, "push-1.md")),
     ok = file:delete(filename:join(Gh, "create_fails")),
     ok = shikisha:decide(Flow, approve),
     #{reason := no_checks, pr := ~"https://github.com/o/r/pull/1"} = flow(Flow, at_gate),
@@ -1510,7 +1548,11 @@ flow_land(Config) ->
     {ok, Flow} = shikisha:start_flow(#{kind => task, cwd => Clone, task => ~"land it"}),
     _ = flow(Flow, at_gate),
     ok = shikisha:decide(Flow, approve),
-    #{pr := ~"https://github.com/o/r/pull/1", sessions := Closed, dir := Dir} =
+    #{
+        pr := ~"https://github.com/o/r/pull/1",
+        sessions := Closed,
+        home := Home
+    } =
         flow(Flow, landing),
     ?assertEqual(#{}, Closed),
     until(fun() -> shikisha:sessions() =:= [] end),
@@ -1521,7 +1563,7 @@ flow_land(Config) ->
     #{reason := red, files := Files} = flow(Flow, at_gate),
     ?assert(lists:member(~"checks-1.md", Files)),
     {ok, ~"fail\tct\thttps://x/1\npass\tfmt\t\n"} =
-        file:read_file(filename:join(Dir, "checks-1.md")),
+        file:read_file(filename:join(Home, "checks-1.md")),
     {error, not_green} = shikisha:decide(Flow, merge),
     {error, use_merge} = shikisha:decide(Flow, approve),
     Write("checks.json", ~"[{\"name\":\"ct\",\"bucket\":\"pass\"}]"),
@@ -1575,12 +1617,15 @@ flow_plan_fresh(Config) ->
     Newest = commit(Origin, "main", "newer"),
     _ = commit(Clone, "feature", "mine"),
     {ok, Plan} = shikisha:start_flow(#{cwd => Clone, task => ~"add x"}),
-    #{cwd := Read, dir := Dir} = flow(Plan, at_gate),
+    #{
+        cwd := Read,
+        home := Home
+    } = flow(Plan, at_gate),
     <<Prefix:(byte_size(Clone))/binary, "-plan-", _/binary>> = Read,
     ?assertEqual(Clone, Prefix),
     ?assertEqual(Newest, git(Read, "rev-parse HEAD")),
     ?assertEqual(~"feature", git(Clone, "rev-parse --abbrev-ref HEAD")),
-    [#{~"base" := Newest} | _] = events(Dir),
+    [#{~"base" := Newest} | _] = events(Home),
     _ = commit(Origin, "main", "later"),
     ok = shikisha:decide(Plan, approve),
     _ = flow(Plan, done),
@@ -1610,8 +1655,12 @@ flow_build_plan(Config) ->
     ok = shikisha:decide(Plan, approve),
     _ = flow(Plan, done),
     {ok, Flow} = shikisha:start_flow(#{kind => build, plan => Plan, task => ~"ignored"}),
-    #{reason := accepted, dir := Dir, cwd := Tree} = flow(Flow, at_gate),
-    {ok, ~"a plan\n"} = file:read_file(filename:join(Dir, "plan.md")),
+    #{
+        reason := accepted,
+        home := Home,
+        cwd := Tree
+    } = flow(Flow, at_gate),
+    {ok, ~"a plan\n"} = file:read_file(filename:join(Home, "plan.md")),
     {ok, ~"a plan\n"} = shikisha:flow_file(Flow, ~"plan.md"),
     ?assertNotEqual(Repo, Tree),
     ok = shikisha:decide(Flow, {reject, ~"not now"}),
@@ -1627,8 +1676,12 @@ flow_approve_build(Config) ->
     _ = flow(Plan, at_gate),
     {ok, Build} = shikisha:build(Plan),
     #{reason := approved} = flow(Plan, done),
-    #{kind := build, reason := accepted, dir := Dir} = flow(Build, at_gate),
-    {ok, ~"a plan\n"} = file:read_file(filename:join(Dir, "plan.md")),
+    #{
+        kind := build,
+        reason := accepted,
+        home := Home
+    } = flow(Build, at_gate),
+    {ok, ~"a plan\n"} = file:read_file(filename:join(Home, "plan.md")),
     {error, not_a_plan} = shikisha:build(Build),
     #{state := at_gate} = shikisha:flow(Build),
     {error, not_at_gate} = shikisha:build(Plan),

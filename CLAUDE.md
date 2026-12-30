@@ -92,9 +92,12 @@ console is a client that attaches over a unix socket and can detach.
 - `shikisha_flow_gh`: the `gh` a landing runs (`docs/flows.md`): the
   checks of a pull request, whether it is open and merges, the merge, and
   `gh pr create` for a flow's branch on approve.
-- `shikisha_flow_file`: the files of a flow: its directory, reading what an
-  agent wrote trusting nothing, `events.jsonl`, and `.shikisha/` in the
-  repository's exclude file, found without running `git`.
+- `shikisha_flow_file`: the files of a flow: the directory the agents write
+  in the worktree, the flow's own directory under the data directory where
+  everything the daemon writes goes and what it read of an agent's files
+  is kept, reading what an agent wrote trusting nothing, `events.jsonl`,
+  and `.shikisha/` in the repository's exclude file, found without running
+  `git`.
 - `shikisha_flows`: registry of flows (id to pid); `shikisha_flow_sup`
   supervises them. The only writer of the flows file: a flow sends its own
   entry, and the registry resumes what the file holds when the daemon

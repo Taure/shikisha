@@ -28,7 +28,8 @@
     cost := number(),
     tokens := non_neg_integer(),
     owner => pos_integer(),
-    conductor => pos_integer()
+    conductor => pos_integer(),
+    inputs => binary()
 }.
 
 -export_type([entry/0]).
@@ -38,6 +39,7 @@
 -define(ENTRIES_MAX, 64).
 -define(TITLE_MAX, 200).
 -define(TITLE_BYTES, 800).
+-define(PATH_BYTES, 4096).
 -define(COUNT_MAX, 16#7FFFFFFF).
 -define(COST_MAX, 1.0e9).
 %% A session id and a model end up as arguments of `claude`. Neither may look
@@ -163,7 +165,7 @@ entry(Agent, Id, Cwd, Json) ->
                 cost => amount(maps:get(~"cost", Json, 0)),
                 tokens => shikisha_proto:count(maps:get(~"tokens", Json, 0))
             },
-            {ok, maps:merge(Entry, flows(Json))};
+            {ok, maps:merge(Entry, maps:merge(flows(Json), inputs(Json)))};
         false ->
             error
     end.
@@ -179,6 +181,16 @@ flows(Json) ->
         Flow > 0,
         Flow =< ?COUNT_MAX
     }.
+
+%% The directory a flow gave its session to read, where it is an absolute
+%% path of text.
+inputs(#{~"inputs" := Inputs}) when is_binary(Inputs), byte_size(Inputs) =< ?PATH_BYTES ->
+    case shikisha_proto:valid(Inputs) andalso filename:pathtype(Inputs) =:= absolute of
+        true -> #{inputs => Inputs};
+        false -> #{}
+    end;
+inputs(#{}) ->
+    #{}.
 
 %% The session id of claude and of pi becomes an argument and is matched as
 %% one.

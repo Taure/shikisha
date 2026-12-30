@@ -198,8 +198,9 @@ its own model; the config file (see Models) sets the agent and model of
 each role for a plan and for a build of each size, and `--author`,
 `--reviewer` (`agent` or `agent:model`) and `--size` pick for one flow. A
 plan ends with its size; the gate says the size and the models the build
-will run, `1` `2` `3` change it and `b` builds with it. The files and an
-event log are in `.shikisha/flows/` of `DIR`.
+will run, `1` `2` `3` change it and `b` builds with it. The agents write
+in `.shikisha/flows/` of `DIR`; what the gate shows, and the event log, are
+in the flow's own directory under `~/.local/share/shikisha/flows/`.
 
 To decide what to do before anything runs, open a conductor: `n`, then
 `tab` to `conductor` in the console, or `shikisha conduct DIR [TEXT]`. It is

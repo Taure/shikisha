@@ -15,6 +15,7 @@
     args => [string()],
     owner => shikisha_flow:id(),
     conductor => shikisha_flow:id(),
+    inputs => binary(),
     tokens => non_neg_integer()
 }.
 -type refusal() ::
@@ -173,7 +174,7 @@ next(Highest) when is_integer(Highest) ->
     Highest + 1.
 
 handle_call({start, Opts}, _From, #{next := Id, sessions := Sessions} = State) when is_map(Opts) ->
-    Asked = maps:with([agent, cwd, prompt, model, mode, args, owner, conductor], Opts),
+    Asked = maps:with([agent, cwd, prompt, model, mode, args, owner, conductor, inputs], Opts),
     case admit(Asked#{id => Id}, maps:values(Sessions)) of
         {ok, Pid} ->
             _ = monitor(process, Pid),

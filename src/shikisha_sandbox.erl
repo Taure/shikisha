@@ -10,7 +10,7 @@ no `/mnt`, no `/run` and no home beyond that.
 which calls the operator's standing order lets through. `args/1` is pure.
 """.
 
--export([box/3, args/1, check/1, git/1, real/1, safe/1, allowed/1]).
+-export([box/4, args/1, check/1, git/1, real/1, safe/1, allowed/1, inputs/2]).
 
 -export_type([box/0, spec/0, git/0]).
 
@@ -21,6 +21,7 @@ which calls the operator's standing order lets through. `args/1` is pure.
     cwd := string(),
     git := git(),
     links := [{string(), string() | none}],
+    inputs := [string()],
     env := [{string(), string()}],
     loaded := [string()],
     guarded := [string()]
@@ -38,12 +39,14 @@ The box of a session, or `none`: the agent is not pi, the session conducts
 a flow, the config does not name pi under `sandbox`, the system is not
 Linux, `bwrap` is not found, the directory is not the top of a repository
 or holds another one, it is one a box must not write (`safe/1`), a file
-the box mounts from it is a link, or the box failed its check. Worked out
-and checked each time the CLI is spawned, from the config and the
-directory as they are then.
+the box mounts from it is a link, the directory its flow gave it to read
+is not one of the flows' own (`inputs/2`), or the box failed its check.
+Worked out and checked each time the CLI is spawned, from the config and
+the directory as they are then.
 """.
--spec box(shikisha_driver:agent(), binary(), shikisha_flow:id() | none) -> box() | none.
-box(pi, Cwd, none) ->
+-spec box(shikisha_driver:agent(), binary(), shikisha_flow:id() | none, binary() | none) ->
+    box() | none.
+box(pi, Cwd, none, Read) ->
     maybe
         #{agents := Agents} = Config ?= configured(),
         true ?= lists:member(pi, Agents),
@@ -56,11 +59,13 @@ box(pi, Cwd, none) ->
         true ?= Git =/= none,
         ok ?= alone(Dir),
         {ok, Loaded} ?= present(Dir),
+        {ok, Inputs} ?= inputs(Read, Dir),
         Spec = #{
             home => Home,
             cwd => Dir,
             git => Git,
             links => links(),
+            inputs => Inputs,
             env => env(Home),
             loaded => Loaded,
             guarded => guarded(Home)
@@ -72,8 +77,30 @@ box(pi, Cwd, none) ->
     else
         _ -> none
     end;
-box(_Agent, _Cwd, _Conductor) ->
+box(_Agent, _Cwd, _Conductor, _Inputs) ->
     none.
+
+-doc """
+The directory a flow gave the session to read: one of the flows' own,
+under shikisha's data directory, with no link on the way to it, and
+neither above nor below the directory the box writes.
+""".
+-spec inputs(binary() | none, string()) -> {ok, [string()]} | error.
+inputs(none, _Cwd) ->
+    {ok, []};
+inputs(Given, Cwd) ->
+    maybe
+        [$/ | _] = Path ?= unicode:characters_to_list(Given),
+        {ok, Path} ?= real(Path),
+        directory ?= kind(Path),
+        [Top] ?= root(),
+        {ok, Root} ?= real(Top),
+        true ?= within(Path, join(Root, "flows")) andalso Path =/= join(Root, "flows"),
+        false ?= within(Path, Cwd) orelse within(Cwd, Path),
+        {ok, [Path]}
+    else
+        _ -> error
+    end.
 
 configured() ->
     case application:get_env(shikisha, sandbox) of
@@ -99,11 +126,13 @@ worked out, a file or a directory and no link, and without `-try`: inside
 the box it is a mount point and cannot be moved or replaced.
 """.
 -spec args(spec()) -> [string()].
-args(#{home := Home, cwd := Cwd, git := Git, links := Links, env := Env, loaded := Loaded}) ->
+args(#{home := Home, cwd := Cwd, git := Git, links := Links, inputs := Inputs} = Spec) ->
+    #{env := Env, loaded := Loaded} = Spec,
     ["--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc"] ++
         [Arg || {Path, Target} <- Links, Arg <- system(Path, Target)] ++
         ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", Home] ++
         [Arg || Path <- tools(), Arg <- ro(join(Home, Path))] ++
+        [Arg || Path <- Inputs, Arg <- fixed(Path)] ++
         rw(Cwd) ++
         [Arg || Name <- Loaded, Arg <- fixed(join(Cwd, Name))] ++
         repository(Git) ++
@@ -223,15 +252,23 @@ env(Home) ->
         ].
 
 %% The socket's directory, the gate, pi's own files, shikisha's config and
-%% the user's runtime directory: a box never writes them or what holds
-%% them, since a unix socket answers through any mount.
+%% data and the user's runtime directory: a box never writes them or what
+%% holds them, since a unix socket answers through any mount.
 -spec guarded(string()) -> [string()].
 guarded(Home) ->
     Given =
         [up(Path) || Path <- [setting(socket), setting(pi_gate)], Path =/= none] ++
             [join(Home, ".pi"), join(Home, ".config/shikisha")] ++
+            root() ++
             [Runtime || [$/ | _] = Runtime <- [os:getenv("XDG_RUNTIME_DIR")]],
     [resolved(Path) || Path <- Given].
+
+%% shikisha's data directory, where the flows' own directories are.
+root() ->
+    case unicode:characters_to_list(shikisha_flow_file:root()) of
+        [$/ | _] = Root -> [Root];
+        _ -> []
+    end.
 
 setting(Name) ->
     case application:get_env(shikisha, Name) of

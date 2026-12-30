@@ -76,6 +76,7 @@
     reason := term(),
     cwd := binary(),
     dir := binary(),
+    home := binary(),
     author := shikisha_driver:agent(),
     reviewer := shikisha_driver:agent(),
     models := #{role() => binary()},
@@ -662,9 +663,9 @@ told(#{id := Id, state := State} = Info, Again) ->
     end.
 
 %% The plan an approved plan flow wrote last, by its path.
-plan_file(#{kind := plan, dir := Dir, files := Files}) when is_binary(Dir), is_list(Files) ->
+plan_file(#{kind := plan, home := Home, files := Files}) when is_binary(Home), is_list(Files) ->
     case lists:reverse([Name || <<"plan-", _/binary>> = Name <- Files]) of
-        [Last | _] when is_binary(Last) -> shikisha_flow_file:path(Dir, Last);
+        [Last | _] when is_binary(Last) -> shikisha_flow_file:path(Home, Last);
         _ -> none
     end;
 plan_file(_Info) ->
@@ -709,20 +710,11 @@ callback_mode() ->
 %% that was at work is looked at once its session is back.
 init({Id, #{resume := #{id := Id, state := State} = Entry}}) ->
     ok = pg:join(shikisha, watchers, self()),
-    Data = maps:merge(
+    Given = maps:merge(
         #{spec => none, ended => none, held => none, kept => Entry, quiet => 0, shown => none},
         maps:without([state], Entry)
     ),
-    ?LOG_INFO(#{msg => flow_resumed, flow => Id, state => State}),
-    Actions =
-        case State of
-            waiting -> slot();
-            landing -> [{next_event, internal, land}];
-            pushing -> [{next_event, internal, push}];
-            _ when ?WORKING(State) -> [{next_event, internal, resumed} | poll()];
-            _ -> []
-        end,
-    {ok, State, Data, Actions};
+    resume(Id, State, homed(Given));
 init({Id, Opts}) ->
     Kind = kind(Opts),
     maybe
@@ -734,6 +726,7 @@ init({Id, Opts}) ->
             kind => Kind,
             cwd => Cwd,
             dir => <<>>,
+            home => <<>>,
             task => maps:get(task, Opts, <<>>),
             spec => spec(Opts),
             since => since_of(Opts),
@@ -766,6 +759,19 @@ init({Id, Opts}) ->
         {error, Reason} -> {stop, {shutdown, Reason}}
     end.
 
+resume(Id, State, {ok, Data}) ->
+    ?LOG_INFO(#{msg => flow_resumed, flow => Id, state => State}),
+    Actions =
+        case State of
+            waiting -> slot();
+            landing -> [{next_event, internal, land}];
+            pushing -> [{next_event, internal, push}];
+            _ when ?WORKING(State) -> [{next_event, internal, resumed} | poll()];
+            _ -> []
+        end,
+    {ok, State, Data, Actions};
+resume(_Id, _State, {error, Reason}) ->
+    {stop, {shutdown, Reason}}.
 initial({ok, State, Data}) -> {ok, State, kept(State, Data)};
 initial({ok, State, Data, Actions}) -> {ok, State, kept(State, Data), Actions};
 initial(Stop) -> Stop.
@@ -798,20 +804,18 @@ started(plan, #{from := none} = Data) ->
     snapshot(Data),
     {ok, preparing, Data};
 started(plan, #{id := Id, cwd := Cwd, from := From} = Data) ->
-    case shikisha_flow_file:dir(Cwd, Id) of
-        {ok, Dir} ->
-            _ = shikisha_flow_file:exclude(Cwd),
-            Started = Data#{dir := Dir},
+    case dirs(Cwd, Id, <<>>) of
+        {ok, Dir, Home} ->
+            Started = Data#{dir := Dir, home := Home},
             _ = event(Started, opened(Started)),
             begun(From, Started);
         {error, Reason} ->
             {stop, {shutdown, Reason}}
     end;
 started(conduct, #{id := Id, cwd := Cwd, task := Task} = Data) ->
-    case shikisha_flow_file:dir(Cwd, Id) of
-        {ok, Dir} ->
-            _ = shikisha_flow_file:exclude(Cwd),
-            Started = Data#{dir := Dir},
+    case dirs(Cwd, Id, <<>>) of
+        {ok, Dir, Home} ->
+            Started = Data#{dir := Dir, home := Home},
             _ = event(Started, opened(Started)),
             Proposal = proposal_file(Dir),
             Standing = shikisha_flow_git:standing(Cwd),
@@ -860,20 +864,13 @@ opened(#{agents := #{author := Author, reviewer := Reviewer}, from := From} = Da
             Opened
     end.
 
-%% The plan's worktree is there: the flow's files go in it, with the spec a
-%% session wrote and what the flow logged before, and the author starts. A
-%% directory in no repository is read as it is.
-prepared(#{path := Path, base := Base}, #{kind := plan, id := Id, dir := Was} = Data) ->
+%% The plan's worktree is there: the agents' files go in it, the spec a
+%% session wrote goes in the flow's own directory, which it keeps, and the
+%% author starts. A directory in no repository is read as it is.
+prepared(#{path := Path, base := Base}, #{kind := plan, id := Id, home := Was} = Data) ->
     maybe
-        {ok, Dir} ?= shikisha_flow_file:dir(Path, Id),
-        _ = shikisha_flow_file:exclude(Path),
-        _ =
-            case Was of
-                <<>> -> ok;
-                Dir -> ok;
-                _ -> file:copy(events_file(Was), events_file(Dir))
-            end,
-        Ready = Data#{cwd := Path, dir := Dir, base := Base},
+        {ok, Dir, Home} ?= dirs(Path, Id, Was),
+        Ready = Data#{cwd := Path, dir := Dir, home := Home, base := Base},
         {ok, Task, Briefed} ?= specced(Ready),
         _ =
             case Was of
@@ -885,12 +882,11 @@ prepared(#{path := Path, base := Base}, #{kind := plan, id := Id, dir := Was} = 
     else
         {error, Reason} -> failed(Reason, Data#{cwd := Path})
     end;
-%% The worktree is there: the flow's files go in it, and the author starts.
+%% The worktree is there: the agents' files go in it, and the author starts.
 prepared(#{path := Path, branch := Branch, base := Base}, #{id := Id, kind := Kind} = Data) ->
     maybe
-        {ok, Dir} ?= shikisha_flow_file:dir(Path, Id),
-        _ = shikisha_flow_file:exclude(Path),
-        Ready = Data#{cwd := Path, dir := Dir, branch := Branch, base := Base},
+        {ok, Dir, Home} ?= dirs(Path, Id, <<>>),
+        Ready = Data#{cwd := Path, dir := Dir, home := Home, branch := Branch, base := Base},
         {ok, Task, Briefed} ?= brief(Ready),
         _ = event(Briefed, opened(Briefed)),
         Report = file(Briefed, report),
@@ -899,12 +895,26 @@ prepared(#{path := Path, branch := Branch, base := Base}, #{id := Id, kind := Ki
         {error, Reason} -> failed(Reason, Data#{cwd := Path})
     end.
 
+%% Where the agents write, in the worktree `Cwd`, and the flow's own
+%% directory, made unless the flow has one.
+dirs(Cwd, Id, Was) ->
+    maybe
+        {ok, Dir} ?= shikisha_flow_file:dir(Cwd, Id),
+        _ = shikisha_flow_file:exclude(Cwd),
+        {ok, Home} ?=
+            case Was of
+                <<>> -> shikisha_flow_file:home(Dir);
+                _ -> {ok, Was}
+            end,
+        {ok, Dir, Home}
+    end.
+
 %% What the author of a plan is given: the spec a session wrote, copied
-%% into the flow's directory, or the task as it came.
+%% into the flow's own directory, or the task as it came.
 specced(#{spec := none, task := Task} = Data) ->
     {ok, Task, Data};
-specced(#{spec := Spec, dir := Dir} = Data) ->
-    File = shikisha_flow_file:path(Dir, ~"spec.md"),
+specced(#{spec := Spec, home := Home} = Data) ->
+    File = shikisha_flow_file:path(Home, ~"spec.md"),
     case file:write_file(File, Spec) of
         ok ->
             Task = <<"Plan the work described in the spec at ", File/binary, ".">>,
@@ -913,16 +923,13 @@ specced(#{spec := Spec, dir := Dir} = Data) ->
             {error, Reason}
     end.
 
-events_file(Dir) ->
-    shikisha_flow_file:path(Dir, ~"events.jsonl").
-
 %% What the author of a build is given: the accepted plan, copied into the
-%% flow's directory, or the task as it came. A plan read on an older
+%% flow's own directory, or the task as it came. A plan read on an older
 %% default branch says how far it has moved since.
 brief(#{spec := none, task := Task} = Data) ->
     {ok, Task, Data};
-brief(#{spec := Spec, dir := Dir, files := Files} = Data) ->
-    Plan = shikisha_flow_file:path(Dir, ~"plan.md"),
+brief(#{spec := Spec, home := Home, files := Files} = Data) ->
+    Plan = shikisha_flow_file:path(Home, ~"plan.md"),
     case file:write_file(Plan, Spec) of
         ok ->
             Task = iolist_to_binary([~"Implement the plan at ", Plan, ~".", since(Data)]),
@@ -1050,6 +1057,7 @@ saved(State, Data) ->
         kind,
         cwd,
         dir,
+        home,
         task,
         round,
         rounds,
@@ -1112,10 +1120,10 @@ handle(Type, resumed, _State, _Data) when Type =:= internal; Type =:= {timeout, 
     keep_state_and_data;
 handle({call, From}, info, State, Data) ->
     {keep_state_and_data, [{reply, From, described(State, Data)}]};
-handle({call, From}, {file, Name}, _State, #{files := Files, dir := Dir}) ->
+handle({call, From}, {file, Name}, _State, #{files := Files, home := Home}) ->
     Reply =
         case is_binary(Name) andalso lists:member(Name, Files) of
-            true -> shikisha_flow_file:read(shikisha_flow_file:path(Dir, Name));
+            true -> shikisha_flow_file:written(shikisha_flow_file:path(Home, Name));
             false -> {error, no_file}
         end,
     {keep_state_and_data, [{reply, From, Reply}]};
@@ -1225,9 +1233,11 @@ handle({timeout, slot}, slot, waiting, #{held := Held} = Data) ->
 handle({timeout, slot}, slot, _State, _Data) ->
     keep_state_and_data.
 
-%% A flow of a build without the build's keys is a plan flow.
+%% A flow of a build without the build's keys is a plan flow, and one from
+%% before flows had a directory of their own gets one (`homed/1`).
 code_change(_Old, State, Data, _Extra) ->
     Defaults = #{
+        home => <<>>,
         kind => plan,
         spec => none,
         base => none,
@@ -1248,7 +1258,32 @@ code_change(_Old, State, Data, _Extra) ->
         quiet => 0
     },
     #{spent := Spent} = Merged = maps:merge(Defaults, Data),
-    {ok, State, Merged#{spent := #{Session => counted(Was) || Session := Was <- Spent}}}.
+    case homed(Merged#{spent := #{Session => counted(Was) || Session := Was <- Spent}}) of
+        {ok, Homed} -> {ok, State, Homed};
+        {error, Reason} -> Reason
+    end.
+
+%% A flow whose own directory is not one of the flows' own, as one from
+%% before there were any, wrote where an agent writes: it gets a directory
+%% now, and what it showed at its gate is not trusted, so it shows and
+%% pushes nothing until a round makes them again.
+homed(#{home := Home} = Data) when is_binary(Home), Home =/= <<>> ->
+    case shikisha_flow_file:owned(Home) of
+        true -> {ok, Data};
+        false -> rehomed(Data)
+    end;
+homed(Data) ->
+    rehomed(Data).
+
+rehomed(#{dir := <<>>} = Data) ->
+    {ok, Data#{home => <<>>}};
+rehomed(#{dir := Dir} = Data) when is_binary(Dir) ->
+    case shikisha_flow_file:home(Dir) of
+        {ok, Home} -> {ok, Data#{home => Home, files => [], shown => none}};
+        {error, Reason} -> {error, Reason}
+    end;
+rehomed(Data) ->
+    {ok, Data#{home => <<>>}}.
 
 %% What a session spent before tokens were counted took none.
 counted({Turns, Cost}) -> {Turns, Cost, 0};
@@ -1315,7 +1350,7 @@ spend(_Session, _Info, Data) ->
 finished(talking, #{step := #{file := File, session := Session} = Step, spent := Spent} = Given) ->
     {Turns, _Cost, _Tokens} = maps:get(Session, Spent, {0, 0, 0}),
     Data = Given#{step := Step#{turns := Turns}},
-    case shikisha_flow_file:read(File) of
+    case shikisha_flow_file:written(File) of
         {ok, Bin} ->
             Sha = shikisha_flow_file:sha256(Bin),
             case maps:get(seen, Data) of
@@ -1431,10 +1466,14 @@ proposed(Bin, Sha, File, #{cwd := Cwd} = Data) ->
         {ok, #{kind := Kind, size := Size, title := Title, repo := Named}} ->
             case shikisha_flow_git:repository(Cwd, Named) of
                 {ok, Repo} ->
-                    {ok, _Bin, Read} = read_known(File, Bin, Data),
-                    Header = #{kind => Kind, size => Size, title => Title, repo => Repo},
-                    _ = event(Read, Header#{event => proposed}),
-                    gate(proposed, Read#{seen := Sha, proposal := Header, size := Size});
+                    case known(File, Bin, Data) of
+                        {ok, Read} ->
+                            Header = #{kind => Kind, size => Size, title => Title, repo => Repo},
+                            _ = event(Read, Header#{event => proposed}),
+                            gate(proposed, Read#{seen := Sha, proposal := Header, size := Size});
+                        {error, _} ->
+                            {keep_state, Data}
+                    end;
                 {error, Why} ->
                     _ = tell(prompt({unreadable, repo_text(Why, Named, Cwd), File}), Data),
                     {keep_state, Data#{seen := Sha}}
@@ -1456,15 +1495,20 @@ repo_text(outside, Named, Cwd) ->
 repo_text(no_git, _Named, _Cwd) ->
     ~"git is not installed where shikisha looks for it".
 
-read_known(File, Bin, #{files := Files} = Data) ->
-    Name = filename:basename(File),
+%% What an agent wrote, as it was read, kept in the flow's own directory and
+%% named among the files that can be read back, as the last of them.
+known(File, Bin, #{files := Files, home := Home} = Data) ->
+    <<_/binary>> = Name = filename:basename(File),
     _ = event(Data, #{
         event => written,
         file => Name,
         sha256 => shikisha_flow_file:sha256(Bin),
         bytes => byte_size(Bin)
     }),
-    {ok, Bin, Data#{files := (Files -- [Name]) ++ [Name]}}.
+    case shikisha_flow_file:keep(Home, Name, Bin) of
+        ok -> {ok, Data#{files := (Files -- [Name]) ++ [Name]}};
+        {error, _} -> {error, not_kept}
+    end.
 
 %% Sends a line of shikisha to the conductor. A conductor at work has it
 %% after its turn.
@@ -1501,7 +1545,7 @@ proposal_file(Dir) ->
 begin_proposed(#{dir := Dir, cwd := Cwd, size := Size, seen := Seen}) ->
     File = proposal_file(Dir),
     maybe
-        {ok, Bin} ?= shikisha_flow_file:read(File),
+        {ok, Bin} ?= shikisha_flow_file:written(File),
         true ?= shikisha_flow_file:sha256(Bin) =:= Seen orelse {error, proposal_changed},
         {ok, #{kind := Kind, title := Title, repo := Named, spec := Spec}} ?=
             case proposal(Bin) of
@@ -1627,7 +1671,7 @@ pushed({error, Out}, Data) ->
 
 %% What git said, kept in a file of the flow for the gate.
 kept(Kind, Out, #{files := Files} = Data) ->
-    File = file(Data, Kind),
+    File = own(Data, Kind),
     case file:write_file(File, Out) of
         ok ->
             Name = filename:basename(File),
@@ -1639,8 +1683,8 @@ kept(Kind, Out, #{files := Files} = Data) ->
 %% The pull request's title and body: the PR line of the newest report that
 %% has one, else the newest commit's subject, else the task; the body is
 %% the reports in order, without their PR lines.
-pull_request(#{dir := Dir, files := Files, cwd := Cwd, task := Task}) ->
-    Reports = reports(Dir, Files),
+pull_request(#{home := Home, files := Files, cwd := Cwd, task := Task}) ->
+    Reports = reports(Home, Files),
     Title =
         case newest_title(Reports, none) of
             none -> fallback(Cwd, Task);
@@ -1654,7 +1698,7 @@ joined([]) -> <<>>.
 
 -spec reports(binary(), [binary()]) -> [binary()].
 reports(Dir, [<<"report-", _/binary>> = Name | Names]) ->
-    case shikisha_flow_file:read(shikisha_flow_file:path(Dir, Name)) of
+    case shikisha_flow_file:written(shikisha_flow_file:path(Dir, Name)) of
         {ok, Bin} when is_binary(Bin) -> [Bin | reports(Dir, Names)];
         _ -> reports(Dir, Names)
     end;
@@ -1729,8 +1773,8 @@ sliced(Text, Count) ->
 
 %% The body goes to gh as a file, kept among the flow's files so that the
 %% operator reads what was sent. GitHub takes at most 65536 characters.
-write_pr(Body, #{dir := Dir, files := Files} = Data) ->
-    File = shikisha_flow_file:path(Dir, ~"pr.md"),
+write_pr(Body, #{home := Home, files := Files} = Data) ->
+    File = shikisha_flow_file:path(Home, ~"pr.md"),
     Cut = sliced(Body, 60000),
     case file:write_file(File, Cut) of
         ok -> {ok, File, Data#{files := (Files -- [~"pr.md"]) ++ [~"pr.md"]}};
@@ -1812,7 +1856,7 @@ looked({error, Reason}, #{id := Id, quiet := Quiet} = Data) ->
 checked_file(<<>>, Data) ->
     Data;
 checked_file(Table, #{files := Files} = Data) ->
-    File = file(Data, checks),
+    File = own(Data, checks),
     case file:write_file(File, Table) of
         ok ->
             Name = filename:basename(File),
@@ -1822,7 +1866,7 @@ checked_file(Table, #{files := Files} = Data) ->
     end.
 
 checks_file(#{files := Files} = Data) ->
-    File = file(Data, checks),
+    File = own(Data, checks),
     case lists:member(filename:basename(File), Files) of
         true -> File;
         false -> none
@@ -1840,7 +1884,7 @@ merged(ok, Data) ->
         {next_event, internal, close}
     ]};
 merged({error, Out}, #{files := Files} = Data) ->
-    File = file(Data, merge),
+    File = own(Data, merge),
     Kept =
         case file:write_file(File, Out) of
             ok ->
@@ -1862,7 +1906,7 @@ authored(#{kind := _} = Data) -> file(Data, report).
 review_prompt(Plan, Review, #{kind := plan, task := Task}) ->
     prompt({reviewer, Task, Plan, Review});
 review_prompt(Report, Review, #{kind := build, task := Task} = Data) ->
-    prompt({build_reviewer, Task, Report, file(Data, diff), Review}).
+    prompt({build_reviewer, Task, Report, own(Data, diff), Review}).
 
 revise_prompt(Review, Plan, #{kind := plan}) -> prompt({revise, Review, Plan});
 revise_prompt(Review, Report, #{kind := build}) -> prompt({fix, Review, Report}).
@@ -1875,7 +1919,7 @@ back_prompt(Note, Report, #{kind := _}) -> prompt({back_build, Note, Report}).
 diffed(#{kind := plan} = Data) ->
     Data;
 diffed(#{round := Round, files := Files} = Data) ->
-    Diff = file(Data, diff),
+    Diff = own(Data, diff),
     Name = filename:basename(Diff),
     Shown = diff(Diff, Data),
     _ = event(Data, #{event => diff, round => Round, file => Name}),
@@ -1889,7 +1933,7 @@ diff(Diff, #{cwd := Cwd, base := Base}) when is_binary(Base) ->
         {ok, Head} ?= shikisha_flow_git:head(Cwd),
         {ok, Patch} ?= shikisha_flow_git:diff(Cwd, Base, Head),
         ok ?= file:write_file(Diff, Patch),
-        {ok, Patch} ?= shikisha_flow_file:read(Diff),
+        {ok, Patch} ?= shikisha_flow_file:written(Diff),
         Head
     else
         _ -> unshown(Diff)
@@ -2035,7 +2079,7 @@ decided(_Decision, From, _Data) ->
 reread(From, #{dir := Dir} = Data) ->
     File = proposal_file(Dir),
     Reply = {reply, From, {error, proposal_changed}},
-    case shikisha_flow_file:read(File) of
+    case shikisha_flow_file:written(File) of
         {ok, Bin} ->
             case proposed(Bin, shikisha_flow_file:sha256(Bin), File, Data) of
                 {next_state, State, Next} -> {next_state, State, Next, [Reply]};
@@ -2120,6 +2164,7 @@ open(Role, Prompt, File, #{agents := Agents, sessions := Sessions, cwd := Cwd} =
         #{agent => Agent, cwd => Cwd, prompt => Prompt},
         maps:from_list(
             [{mode, Mode} || Mode =/= none] ++
+                [{inputs, Home} || Home <- [maps:get(home, Data)], Home =/= <<>>] ++
                 [{model, Model} || Model =/= <<>>] ++
                 [
                     {conductor, maps:get(id, Data)}
@@ -2167,19 +2212,13 @@ give(Prompt, #{step := #{session := Session} = Step} = Data) ->
             {error, Reason}
     end.
 
-%% Answers the data with the file's name among the files that can be read
-%% back, as the last of them.
-read(File, #{files := Files} = Data) ->
-    case shikisha_flow_file:read(File) of
+read(File, Data) ->
+    case shikisha_flow_file:written(File) of
         {ok, Bin} ->
-            Name = filename:basename(File),
-            _ = event(Data, #{
-                event => written,
-                file => Name,
-                sha256 => shikisha_flow_file:sha256(Bin),
-                bytes => byte_size(Bin)
-            }),
-            {ok, Bin, Data#{files := (Files -- [Name]) ++ [Name]}};
+            case known(File, Bin, Data) of
+                {ok, Read} -> {ok, Bin, Read};
+                {error, Reason} -> {error, Reason}
+            end;
         {error, Reason} ->
             {error, Reason}
     end.
@@ -2220,15 +2259,21 @@ metrics(#{id := Id, spent := Spent, started := Started, ended := Ended}) ->
         seconds => max(0, Until - Started)
     }.
 
-file(#{dir := Dir, round := Round}, Kind) ->
-    shikisha_flow_file:path(
-        Dir, iolist_to_binary([atom_to_binary(Kind), $-, integer_to_binary(Round), ~".md"])
-    ).
+%% A file an agent writes this round, in the worktree.
+file(#{dir := Dir} = Data, Kind) ->
+    shikisha_flow_file:path(Dir, named(Data, Kind)).
 
-event(#{dir := <<>>}, _Event) ->
+%% A file the flow writes this round, in its own directory.
+own(#{home := Home} = Data, Kind) ->
+    shikisha_flow_file:path(Home, named(Data, Kind)).
+
+named(#{round := Round}, Kind) ->
+    iolist_to_binary([atom_to_binary(Kind), $-, integer_to_binary(Round), ~".md"]).
+
+event(#{home := <<>>}, _Event) ->
     ok;
-event(#{dir := Dir, id := Id}, Event) ->
-    shikisha_flow_file:event(Dir, Event#{flow => Id}).
+event(#{home := Home, id := Id}, Event) ->
+    shikisha_flow_file:event(Home, Event#{flow => Id}).
 
 text(Reason) when is_atom(Reason) -> Reason;
 text(Reason) -> iolist_to_binary(io_lib:format("~0p", [Reason])).
@@ -2238,6 +2283,7 @@ notify(#{id := Id}) ->
     ok.
 
 described(State, #{id := Id, round := Round, reason := Reason, cwd := Cwd, dir := Dir} = Data) ->
+    Home = maps:get(home, Data),
     #{agents := #{author := Author, reviewer := Reviewer}, sessions := Sessions, from := From} =
         Data,
     #{kind := Kind, branch := Branch, pr := Pr, files := Files, models := Models, size := Size} =
@@ -2259,6 +2305,7 @@ described(State, #{id := Id, round := Round, reason := Reason, cwd := Cwd, dir :
         reason => Reason,
         cwd => Cwd,
         dir => Dir,
+        home => Home,
         author => Author,
         reviewer => Reviewer,
         models => Models,

@@ -45,6 +45,17 @@ round_trip_test() ->
     Decoded = shikisha_flow_store:decode(iolist_to_binary(shikisha_flow_store:encode(Entries))),
     ?assertEqual(lists:sort(Entries), lists:sort(Decoded)).
 
+%% A flow saved before flows had a directory of their own keeps its files
+%% in the one in its worktree; one of its own is an absolute path.
+home_test() ->
+    Decode = fun(Json) -> shikisha_flow_store:decode(file([Json])) end,
+    ?assertMatch([#{home := ~"/s/flows/x"}], Decode(good(1))),
+    ?assertMatch(
+        [#{home := ~"/w/.shikisha/flows/x"}], Decode(maps:remove(~"home", good(1)))
+    ),
+    ?assertEqual([], Decode((good(1))#{~"home" => ~"flows/x"})),
+    ?assertEqual([], Decode((good(1))#{~"home" => 7})).
+
 %% A file from before flows had models and sizes runs each role on its
 %% agent's own model; a model no longer listed for its agent is left out,
 %% and a size outside the closed set makes no flow.
@@ -185,6 +196,7 @@ entry(Id) ->
         state => reviewing,
         cwd => ~"/w",
         dir => ~"/w/.shikisha/flows/x",
+        home => ~"/s/flows/x",
         task => ~"add x",
         round => 2,
         rounds => 3,

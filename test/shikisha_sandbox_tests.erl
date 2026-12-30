@@ -12,6 +12,7 @@ spec() ->
         links => [{"/bin", "usr/bin"}, {"/lib64", none}],
         env => [{"HOME", "/home/u"}, {"PATH", "/usr/bin"}],
         loaded => [".pi", ".envrc"],
+        inputs => ["/home/u/.local/share/shikisha/flows/f-1"],
         guarded => ["/home/u/.cache/shikisha", "/home/u/.pi", "/run/user/1000"]
     }.
 
@@ -39,6 +40,50 @@ allow_list_test() ->
     ?assert(Clear > 0),
     ?assert(index(["--setenv", "PATH", "/usr/bin"], Args) > Clear),
     ?assertEqual(2, length([set || "--setenv" <- Args])).
+
+%% The flow's own directory is read, never written, and mounted after the
+%% home it is in is hidden.
+inputs_args_test() ->
+    Args = shikisha_sandbox:args(spec()),
+    Own = "/home/u/.local/share/shikisha/flows/f-1",
+    ?assert(index(["--ro-bind", Own, Own], Args) > index(["--tmpfs", "/home/u"], Args)),
+    ?assertNot(pair(["--bind-try", Own, Own], Args)).
+
+inputs_test_() ->
+    {setup,
+        fun() ->
+            Root = tmp(),
+            Cwd = tmp(),
+            Own = Root ++ "/flows/f-1",
+            ok = filelib:ensure_path(Own),
+            ok = file:write_file(Root ++ "/flows/file", ~"x"),
+            ok = file:make_symlink(Own, Root ++ "/flows/link"),
+            application:set_env(shikisha, data_dir, list_to_binary(Root)),
+            {Root, Cwd, Own}
+        end,
+        fun({Root, Cwd, _Own}) ->
+            application:unset_env(shikisha, data_dir),
+            file:del_dir_r(Root),
+            file:del_dir_r(Cwd)
+        end,
+        fun({Root, Cwd, Own}) ->
+            In = fun(Path, At) -> shikisha_sandbox:inputs(list_to_binary(Path), At) end,
+            [
+                ?_assertEqual({ok, []}, shikisha_sandbox:inputs(none, Cwd)),
+                ?_assertEqual({ok, [Own]}, In(Own, Cwd)),
+                ?_assertEqual(error, In(Own ++ "/", Cwd)),
+                ?_assertEqual(error, In(Root ++ "/flows", Cwd)),
+                ?_assertEqual(error, In(Root, Cwd)),
+                ?_assertEqual(error, In(Cwd, Cwd)),
+                ?_assertEqual(error, In(Root ++ "/flows/link", Cwd)),
+                ?_assertEqual(error, In(Root ++ "/flows/file", Cwd)),
+                ?_assertEqual(error, In(Root ++ "/flows/none", Cwd)),
+                ?_assertEqual(error, In(Own ++ "/../f-1/../../flows/f-1/..", Cwd)),
+                ?_assertEqual(error, In(Own, Root)),
+                ?_assertEqual(error, In(Own, Own ++ "/w")),
+                ?_assertEqual(error, In("flows/f-1", Cwd))
+            ]
+        end}.
 
 %% A worktree writes its directory, its own git directory, the objects and
 %% the refs of flows. The rest of the repository and the files that say
@@ -197,16 +242,16 @@ mounted() ->
 
 boxed(Dir) ->
     application:set_env(shikisha, sandbox, #{agents => [pi], allow => [~"bash"]}),
-    shikisha_sandbox:box(pi, list_to_binary(Dir), none).
+    shikisha_sandbox:box(pi, list_to_binary(Dir), none, none).
 
 %% Only pi gets a box, never a conductor, and only when the config names it.
 box_test() ->
     application:set_env(shikisha, sandbox, #{agents => [pi], allow => [~"bash"]}),
     try
-        ?assertEqual(none, shikisha_sandbox:box(opencode, ~"/tmp", none)),
-        ?assertEqual(none, shikisha_sandbox:box(pi, ~"/tmp", 7)),
+        ?assertEqual(none, shikisha_sandbox:box(opencode, ~"/tmp", none, none)),
+        ?assertEqual(none, shikisha_sandbox:box(pi, ~"/tmp", 7, none)),
         application:set_env(shikisha, sandbox, #{agents => [], allow => [~"bash"]}),
-        ?assertEqual(none, shikisha_sandbox:box(pi, ~"/tmp", none))
+        ?assertEqual(none, shikisha_sandbox:box(pi, ~"/tmp", none, none))
     after
         application:unset_env(shikisha, sandbox)
     end.
@@ -229,6 +274,8 @@ live(Bwrap) ->
     Name = name(),
     Dir = "/tmp/" ++ Name,
     ok = file:make_dir(Dir),
+    Read = tmp(),
+    ok = file:write_file(Read ++ "/plan.md", ~"the plan"),
     [$/ | _] = Home = os:getenv("HOME"),
     Outside = Home ++ "/" ++ Name,
     try
@@ -239,6 +286,7 @@ live(Bwrap) ->
             links => [{Path, target(Path)} || Path <- ["/bin", "/sbin", "/lib", "/lib64"]],
             env => [{"PATH", "/usr/bin:/bin"}, {"HOME", Home}],
             loaded => [],
+            inputs => [Read],
             guarded => []
         },
         Args = shikisha_sandbox:args(Spec),
@@ -255,15 +303,20 @@ live(Bwrap) ->
                             "--",
                             "/bin/sh",
                             "-c",
-                            "touch inside " ++ Outside ++ "; ls; echo ${SHIKISHA_LEAK:-clear}"
+                            "touch inside " ++ Outside ++ " " ++ Read ++ "/x " ++ Read ++
+                                "/plan.md 2>/dev/null; ls; echo ${SHIKISHA_LEAK:-clear}; cat " ++
+                                Read ++ "/plan.md"
                         ]
                 ),
-                ?assertEqual(~"inside\nclear\n", Out),
+                ?assertEqual(~"inside\nclear\nthe plan", Out),
                 ?assertEqual({ok, ["inside"]}, file:list_dir(Dir)),
+                ?assertEqual({ok, ["plan.md"]}, file:list_dir(Read)),
+                ?assertEqual({ok, ~"the plan"}, file:read_file(Read ++ "/plan.md")),
                 ?assertNot(filelib:is_file(Outside))
         end
     after
         os:unsetenv("SHIKISHA_LEAK"),
+        file:del_dir_r(Read),
         file:del_dir_r(Dir),
         file:delete(Outside)
     end.
@@ -291,7 +344,7 @@ worktree(Bwrap, Git) ->
         Run(["-C", Repo | Id] ++ ["commit", "--quiet", "--allow-empty", "-m", "base"]),
         Run(["-C", Repo, "worktree", "add", "--quiet", "-b", "flow/1", Tree]),
         application:set_env(shikisha, sandbox, #{agents => [pi], allow => [~"bash"]}),
-        case shikisha_sandbox:box(pi, list_to_binary(Tree), none) of
+        case shikisha_sandbox:box(pi, list_to_binary(Tree), none, none) of
             none ->
                 %% Only where bwrap cannot make a box at all.
                 ?assertEqual(

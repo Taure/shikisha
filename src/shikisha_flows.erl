@@ -41,13 +41,14 @@ started(Opts) ->
         {error, Reason} -> {error, Reason}
     end.
 
-%% A plan flow the operator approved, and the plan it ended with.
+%% A plan flow the operator approved, and the plan it ended with, as the
+%% flow kept it.
 planned(Id) ->
     case shikisha:flow(Id) of
-        #{kind := plan, state := done, reason := approved, cwd := Cwd, dir := Dir, round := Round} =
+        #{kind := plan, state := done, reason := approved, cwd := Cwd, home := Home, round := Round} =
                 Info ->
             Name = iolist_to_binary([~"plan-", integer_to_binary(Round), ~".md"]),
-            case shikisha_flow_file:read(shikisha_flow_file:path(Dir, Name)) of
+            case shikisha_flow_file:written(shikisha_flow_file:path(Home, Name)) of
                 {ok, Spec} -> {ok, Cwd, Spec, maps:get(base, Info, none)};
                 {error, Reason} -> {error, Reason}
             end;

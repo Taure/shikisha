@@ -24,6 +24,7 @@
     tokens => non_neg_integer(),
     owner => shikisha_flow:id(),
     conductor => shikisha_flow:id(),
+    inputs => binary(),
     restored => boolean()
 }.
 -type info() :: #{
@@ -171,7 +172,8 @@ init(#{id := Id, cwd := Cwd, command := Command} = Opts) ->
             handoff => none,
             ended => none,
             owner => maps:get(owner, Opts, none),
-            conductor => maps:get(conductor, Opts, none)
+            conductor => maps:get(conductor, Opts, none),
+            inputs => maps:get(inputs, Opts, none)
         })
     ),
     case maps:get(prompt, Opts, ~"") of
@@ -371,13 +373,17 @@ last(Data) ->
 %% changes what `Data` holds carries the old shape over here.
 code_change(_Vsn, State, Data, _Extra) ->
     {ok, State,
-        counted(
-            owned(
-                ended(
-                    chose(
-                        handing(
-                            attended(
-                                budgeted(limited(stored(State, measured(numbered(driven(Data))))))
+        given(
+            counted(
+                owned(
+                    ended(
+                        chose(
+                            handing(
+                                attended(
+                                    budgeted(
+                                        limited(stored(State, measured(numbered(driven(Data)))))
+                                    )
+                                )
                             )
                         )
                     )
@@ -389,6 +395,11 @@ code_change(_Vsn, State, Data, _Extra) ->
 %% neither.
 owned(#{owner := _} = Data) -> Data;
 owned(Data) -> Data#{owner => none, conductor => none}.
+
+%% A session from before a flow gave its sessions a directory to read has
+%% none.
+given(#{inputs := _} = Data) -> Data;
+given(Data) -> Data#{inputs => none}.
 
 %% A session from before tokens were counted has taken none.
 counted(#{tokens := _} = Data) -> Data;
@@ -722,7 +733,8 @@ start(
         session_id := Session,
         wanted := Wanted,
         args := Args,
-        conductor := Conductor
+        conductor := Conductor,
+        inputs := Inputs
     } = Data
 ) ->
     #{
@@ -732,7 +744,7 @@ start(
         mode => Wanted,
         args => Args,
         mcp => shikisha_mcp:servers(Conductor),
-        box => shikisha_sandbox:box(Agent, Cwd, Conductor)
+        box => shikisha_sandbox:box(Agent, Cwd, Conductor, Inputs)
     }.
 
 %% A title is one line of text, the first of what was given.
@@ -910,7 +922,10 @@ entry(#{id := Id, cwd := Cwd, session_id := Session} = Data) ->
     },
     maps:merge(
         Entry,
-        #{Key => Flow || Key := Flow <- maps:with([owner, conductor], Data), is_integer(Flow)}
+        maps:merge(
+            #{Key => Flow || Key := Flow <- maps:with([owner, conductor], Data), is_integer(Flow)},
+            #{inputs => Inputs || inputs := Inputs <- Data, is_binary(Inputs)}
+        )
     ).
 
 asked(#{chosen := Chosen}) when Chosen =/= ~"" -> Chosen;
