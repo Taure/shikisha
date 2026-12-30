@@ -7,6 +7,7 @@
     ls
     | {new, shikisha_fleet:opts()}
     | {show, id()}
+    | {show, id(), json}
     | {send, id(), binary()}
     | {title, id(), binary()}
     | {wait, id(), pos_integer() | none}
@@ -48,6 +49,7 @@ usage() ->
     "                                            open a session in DIR, TEXT its first prompt; prints its id\n"
     "       shikisha ls                          list the sessions, one per line\n"
     "       shikisha show ID                     print the permission request a session waits on\n"
+    "       shikisha show ID --json              the same as one line of JSON, for a program to read\n"
     "       shikisha send ID TEXT                send a message to a session\n"
     "       shikisha title ID TEXT               rename a session\n"
     "       shikisha wait ID [SECONDS]           wait until a session waits on you; prints its state\n"
@@ -187,6 +189,8 @@ id(_Other) ->
 
 verb(~"show", Id, []) ->
     {ok, {show, Id}};
+verb(~"show", Id, [~"--json"]) ->
+    {ok, {show, Id, json}};
 verb(~"send", Id, Words) ->
     case spaced(Words) of
         blank -> usage;
@@ -329,6 +333,7 @@ patience(_Command) -> default.
 request(ls) -> sessions;
 request({new, Opts}) -> {start, Opts};
 request({show, _Id}) -> sessions;
+request({show, _Id, json}) -> sessions;
 request({send, _Id, _Text} = Send) -> Send;
 request({title, _Id, _Text} = Title) -> Title;
 request({wait, Id, _Seconds}) -> {wait, Id};
@@ -365,16 +370,9 @@ reply(Command, Reply) ->
 replied(ls, Sessions) when is_list(Sessions) ->
     {ok, [listed(Info) || Info <- Sessions]};
 replied({show, Id}, Sessions) when is_list(Sessions) ->
-    case [Info || #{id := Other} = Info <- Sessions, Other =:= Id] of
-        [#{pending := [#{id := Request, tool := Tool, input := Input} | _]}] when
-            is_binary(Request), is_binary(Tool), is_map(Input)
-        ->
-            {ok, shown(Request, Tool, Input)};
-        [#{pending := []}] ->
-            {error, shikisha_screen:reason(nothing_pending)};
-        [] ->
-            {error, shikisha_screen:reason(not_found)}
-    end;
+    pending(Id, Sessions, fun shown/3);
+replied({show, Id, json}, Sessions) when is_list(Sessions) ->
+    pending(Id, Sessions, fun json/3);
 replied({wait, _Id, _Seconds}, {ok, State}) when is_atom(State) ->
     {ok, [atom_to_binary(State), $\n]};
 replied({new, _Opts}, {ok, Id}) when is_integer(Id) ->
@@ -510,6 +508,38 @@ asks([#{id := Request, tool := Tool, summary := Summary} | _]) when
     {Request, <<Tool/binary, " ", Summary/binary>>};
 asks([]) ->
     {<<>>, <<>>}.
+
+pending(Id, Sessions, Print) ->
+    case [Info || #{id := Other} = Info <- Sessions, Other =:= Id] of
+        [#{pending := [#{id := Request, tool := Tool, input := Input} | _]}] when
+            is_binary(Request), is_binary(Tool), is_map(Input)
+        ->
+            {ok, Print(Request, Tool, Input)};
+        [#{pending := []}] ->
+            {error, shikisha_screen:reason(nothing_pending)};
+        [] ->
+            {error, shikisha_screen:reason(not_found)}
+    end.
+
+%% The request as one line of JSON for a program. `json:encode/1` escapes the
+%% control characters; every character past `~` is written as a `\u` escape
+%% too, so the line is ASCII and nothing in it acts on a terminal.
+json(Request, Tool, Input) ->
+    Encoded = iolist_to_binary(
+        json:encode(#{~"request" => Request, ~"tool" => Tool, ~"input" => Input})
+    ),
+    [<<<<(ascii(C))/binary>> || <<C/utf8>> <= Encoded>>, $\n].
+
+ascii(C) when C >= 16#20, C < 16#7f ->
+    <<C>>;
+ascii(C) when C < 16#10000 ->
+    escaped(C);
+ascii(C) ->
+    Low = C - 16#10000,
+    <<(escaped(16#D800 bor (Low bsr 10)))/binary, (escaped(16#DC00 bor (Low band 16#3FF)))/binary>>.
+
+escaped(C) ->
+    iolist_to_binary(io_lib:format("\\u~4.16.0b", [C])).
 
 %% The request in full: its id and the tool on the first line, then the input
 %% as the console's request view lists it.
