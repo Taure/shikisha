@@ -48,7 +48,7 @@ planned(Id) ->
         #{kind := plan, state := done, reason := approved, cwd := Cwd, home := Home, round := Round} =
                 Info ->
             Name = iolist_to_binary([~"plan-", integer_to_binary(Round), ~".md"]),
-            case shikisha_flow_file:read(shikisha_flow_file:path(Home, Name)) of
+            case shikisha_flow_file:written(shikisha_flow_file:path(Home, Name)) of
                 {ok, Spec} -> {ok, Cwd, Spec, maps:get(base, Info, none)};
                 {error, Reason} -> {error, Reason}
             end;

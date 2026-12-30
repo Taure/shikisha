@@ -1123,7 +1123,7 @@ handle({call, From}, info, State, Data) ->
 handle({call, From}, {file, Name}, _State, #{files := Files, home := Home}) ->
     Reply =
         case is_binary(Name) andalso lists:member(Name, Files) of
-            true -> shikisha_flow_file:read(shikisha_flow_file:path(Home, Name));
+            true -> shikisha_flow_file:written(shikisha_flow_file:path(Home, Name));
             false -> {error, no_file}
         end,
     {keep_state_and_data, [{reply, From, Reply}]};
@@ -1350,7 +1350,7 @@ spend(_Session, _Info, Data) ->
 finished(talking, #{step := #{file := File, session := Session} = Step, spent := Spent} = Given) ->
     {Turns, _Cost, _Tokens} = maps:get(Session, Spent, {0, 0, 0}),
     Data = Given#{step := Step#{turns := Turns}},
-    case shikisha_flow_file:read(File) of
+    case shikisha_flow_file:written(File) of
         {ok, Bin} ->
             Sha = shikisha_flow_file:sha256(Bin),
             case maps:get(seen, Data) of
@@ -1545,7 +1545,7 @@ proposal_file(Dir) ->
 begin_proposed(#{dir := Dir, cwd := Cwd, size := Size, seen := Seen}) ->
     File = proposal_file(Dir),
     maybe
-        {ok, Bin} ?= shikisha_flow_file:read(File),
+        {ok, Bin} ?= shikisha_flow_file:written(File),
         true ?= shikisha_flow_file:sha256(Bin) =:= Seen orelse {error, proposal_changed},
         {ok, #{kind := Kind, title := Title, repo := Named, spec := Spec}} ?=
             case proposal(Bin) of
@@ -1698,7 +1698,7 @@ joined([]) -> <<>>.
 
 -spec reports(binary(), [binary()]) -> [binary()].
 reports(Dir, [<<"report-", _/binary>> = Name | Names]) ->
-    case shikisha_flow_file:read(shikisha_flow_file:path(Dir, Name)) of
+    case shikisha_flow_file:written(shikisha_flow_file:path(Dir, Name)) of
         {ok, Bin} when is_binary(Bin) -> [Bin | reports(Dir, Names)];
         _ -> reports(Dir, Names)
     end;
@@ -1933,7 +1933,7 @@ diff(Diff, #{cwd := Cwd, base := Base}) when is_binary(Base) ->
         {ok, Head} ?= shikisha_flow_git:head(Cwd),
         {ok, Patch} ?= shikisha_flow_git:diff(Cwd, Base, Head),
         ok ?= file:write_file(Diff, Patch),
-        {ok, Patch} ?= shikisha_flow_file:read(Diff),
+        {ok, Patch} ?= shikisha_flow_file:written(Diff),
         Head
     else
         _ -> unshown(Diff)
@@ -2079,7 +2079,7 @@ decided(_Decision, From, _Data) ->
 reread(From, #{dir := Dir} = Data) ->
     File = proposal_file(Dir),
     Reply = {reply, From, {error, proposal_changed}},
-    case shikisha_flow_file:read(File) of
+    case shikisha_flow_file:written(File) of
         {ok, Bin} ->
             case proposed(Bin, shikisha_flow_file:sha256(Bin), File, Data) of
                 {next_state, State, Next} -> {next_state, State, Next, [Reply]};
@@ -2213,7 +2213,7 @@ give(Prompt, #{step := #{session := Session} = Step} = Data) ->
     end.
 
 read(File, Data) ->
-    case shikisha_flow_file:read(File) of
+    case shikisha_flow_file:written(File) of
         {ok, Bin} ->
             case known(File, Bin, Data) of
                 {ok, Read} -> {ok, Bin, Read};

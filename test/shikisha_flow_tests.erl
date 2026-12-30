@@ -285,10 +285,15 @@ planted_test_() ->
             ?_assertEqual(Clean, filename:dirname(filename:dirname(filename:dirname(Made)))),
             ?_assertEqual(
                 {ok, ~"mine"},
-                shikisha_flow_file:read(shikisha_flow_file:path(Made, ~"report-1.md"))
+                shikisha_flow_file:written(shikisha_flow_file:path(Made, ~"report-1.md"))
             ),
             ?_assertEqual(
                 {error, not_regular},
+                shikisha_flow_file:written(shikisha_flow_file:path(Linked, ~"report-1.md"))
+            ),
+            %% Notes and rules beside a config reached through a link are read.
+            ?_assertEqual(
+                {ok, ~"secret"},
                 shikisha_flow_file:read(shikisha_flow_file:path(Linked, ~"report-1.md"))
             )
         ]

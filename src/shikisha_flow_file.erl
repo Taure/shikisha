@@ -2,7 +2,9 @@
 
 -include_lib("kernel/include/file.hrl").
 
--export([dir/2, home/1, root/0, owned/1, keep/3, path/2, read/1, event/2, sha256/1, exclude/1]).
+-export([
+    dir/2, home/1, root/0, owned/1, keep/3, path/2, read/1, written/1, event/2, sha256/1, exclude/1
+]).
 
 -define(FILE_MAX, 1048576).
 -define(SMALL_MAX, 4096).
@@ -123,20 +125,31 @@ trimmed(Bin) ->
         Trimmed when is_binary(Trimmed) -> Trimmed
     end.
 
-%% What an agent wrote, trusting nothing: a regular file, not a link, in a
-%% directory reached by a path with no link in it, of at most ?FILE_MAX
-%% bytes of UTF-8. The file is opened first and then matched with what is
-%% at the path, so that one swapped for a link in between is refused rather
-%% than followed.
--spec read(binary()) -> {ok, binary()} | {error, refusal()}.
-read(Path) ->
+%% A flow's file, trusting nothing: as `read/1`, from a directory reached
+%% by a path with no link in it, before and after the file is read, so that
+%% an agent that writes the worktree cannot send the read elsewhere.
+-spec written(binary()) -> {ok, binary()} | {error, refusal()}.
+written(Path) ->
     Dir = filename:dirname(Path),
     case canonical(Dir) of
-        {ok, Dir} -> regular(Path);
+        {ok, Dir} -> still(Dir, read(Path));
         _ -> {error, not_regular}
     end.
 
-regular(Path) ->
+still(Dir, {ok, Bin}) ->
+    case canonical(Dir) of
+        {ok, Dir} -> {ok, Bin};
+        _ -> {error, not_regular}
+    end;
+still(_Dir, Refused) ->
+    Refused.
+
+%% A file trusting nothing: a regular file, not a link, of at most
+%% ?FILE_MAX bytes of UTF-8. The file is opened first and then matched with
+%% what is at the path, so that one swapped for a link in between is
+%% refused rather than followed.
+-spec read(binary()) -> {ok, binary()} | {error, refusal()}.
+read(Path) ->
     case file:read_link_info(Path) of
         {ok, #file_info{type = regular, size = Size}} when Size =< ?FILE_MAX ->
             opened(Path, file:open(Path, [read, raw, binary]));
