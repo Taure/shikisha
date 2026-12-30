@@ -75,6 +75,16 @@ install_test() ->
         %% A command reaches the box as one argument of `bash -c`, a quote
         %% in it closed and escaped.
         ?assertNotEqual(nomatch, binary:match(Text, <<"replace(/'/g, \"'\\\\''\")">>)),
+        %% write and edit run in the box too, the three one at a time, and
+        %% the box is dropped when they are not the gate's own.
+        ?assertNotEqual(
+            nomatch, binary:match(Text, ~"createWriteTool(process.cwd(), { operations: writing })")
+        ),
+        ?assertNotEqual(
+            nomatch, binary:match(Text, ~"createEditTool(process.cwd(), { operations: editing })")
+        ),
+        ?assertEqual(3, length(binary:matches(Text, ~"executionMode: \"sequential\""))),
+        ?assertNotEqual(nomatch, binary:match(Text, ~"tool.sourceInfo?.path === ME")),
         ?assertEqual(8#600, mode(Path)),
         ok = file:write_file(Path, ~"export default () => {}"),
         ok = shikisha_pi:install(),

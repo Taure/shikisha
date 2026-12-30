@@ -12,6 +12,13 @@
 -define(DIFF_MAX, 4194304).
 -define(DEPS_MS, 300000).
 -define(DEPS_MAX, 65536).
+-define(HARDENED, [
+    "--no-replace-objects",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false"
+]).
 -define(SYMREF, ~B"^ref: refs/heads/([A-Za-z0-9][A-Za-z0-9._/-]{0,200})\tHEAD$").
 
 -type tree() :: #{root := binary(), path := binary(), branch := binary() | none, base := binary()}.
@@ -26,7 +33,7 @@ diff(Cwd, Base) ->
         ran(
             shikisha_admission:output(
                 Git,
-                ["-C", chars(Cwd), "diff", "--no-color", "--no-ext-diff", chars(Base)],
+                ?HARDENED ++ ["-C", chars(Cwd), "diff", "--no-color", "--no-ext-diff", chars(Base)],
                 ?DIFF_MAX,
                 ?GIT_MS
             )
@@ -35,22 +42,48 @@ diff(Cwd, Base) ->
 
 %% Pushes a flow's own branch to origin, never with force: the only push a
 %% flow makes, on the operator's approval. What git said comes back when it
-%% fails.
+%% fails. The branch is pushed only as the reviewer's diff showed it (`diff/2`
+%% reads the files): checked out, with nothing tracked left uncommitted.
 -spec push(binary(), binary()) -> ok | {error, binary()}.
 push(Cwd, <<"flow/", _/binary>> = Branch) ->
     case git() of
         {ok, Git} ->
-            Args = ["-C", Cwd, "push", "--quiet", "--set-upstream", "origin", Branch],
-            case shikisha_admission:exited(Git, [chars(Arg) || Arg <- Args], ?PUSH_MAX, ?PUSH_MS) of
-                {ok, 0, _Out} -> ok;
-                {ok, _Status, Out} -> {error, Out};
-                undefined -> {error, ~"git push did not finish"}
+            case shown(Git, Cwd, Branch) of
+                ok ->
+                    Args = ["-C", Cwd, "push", "--quiet", "--set-upstream", "origin", Branch],
+                    Hardened = ?HARDENED ++ [chars(Arg) || Arg <- Args],
+                    case shikisha_admission:exited(Git, Hardened, ?PUSH_MAX, ?PUSH_MS) of
+                        {ok, 0, _Out} -> ok;
+                        {ok, _Status, Out} -> {error, Out};
+                        undefined -> {error, ~"git push did not finish"}
+                    end;
+                {error, Reason} ->
+                    {error, Reason}
             end;
         {error, _} ->
             {error, ~"git was not found"}
     end;
 push(_Cwd, _Branch) ->
     {error, ~"not a branch of a flow"}.
+
+%% Whether what was reviewed is what the branch holds: `HEAD` is the branch
+%% and no tracked file differs from it.
+shown(Git, Cwd, Branch) ->
+    Head = line(run(Git, ["-C", Cwd, "rev-parse", "--verify", "--quiet", ~"HEAD"], ?GIT_MS)),
+    Tip = line(
+        run(
+            Git,
+            ["-C", Cwd, "rev-parse", "--verify", "--quiet", <<"refs/heads/", Branch/binary>>],
+            ?GIT_MS
+        )
+    ),
+    Status = run(Git, ["-C", Cwd, "status", "--porcelain", "--untracked-files=no"], ?GIT_MS),
+    case {Head, Tip, Status} of
+        {{ok, Commit}, {ok, Commit}, <<>>} -> ok;
+        {{ok, _}, {ok, _}, <<>>} -> {error, ~"HEAD is not the flow's branch"};
+        {_, _, Out} when is_binary(Out), Out =/= <<>> -> {error, ~"changes are not committed"};
+        _ -> {error, ~"the flow's branch was not found"}
+    end.
 
 %% The subject of the newest commit in `Cwd`.
 -spec subject(binary()) -> {ok, binary()} | {error, term()}.
@@ -339,8 +372,10 @@ git() ->
         [] -> {error, no_git}
     end.
 
+%% Every git the daemon runs ignores replace refs, hooks and an fsmonitor,
+%% whatever a repository's settings say.
 run(Git, Args, Ms) ->
-    shikisha_admission:output(Git, [chars(Arg) || Arg <- Args], ?OUT_MAX, Ms).
+    shikisha_admission:output(Git, ?HARDENED ++ [chars(Arg) || Arg <- Args], ?OUT_MAX, Ms).
 
 chars(Arg) when is_list(Arg) -> Arg;
 chars(Arg) when is_binary(Arg) -> unicode:characters_to_list(Arg).

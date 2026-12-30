@@ -262,27 +262,39 @@ source() ->
     // Everything else, and those four outside it, is asked over RPC as a
     // `confirm` titled `shikisha-gate`, its message the call as JSON.
     //
-    // When shikisha gives `--shikisha-box`, `bash` runs in that box (bwrap,
-    // no network, only the working directory written), and the calls the
-    // operator's standing order names run without asking: `bash` in the box,
-    // and `edit` or `write` inside the working directory but for files that
-    // load by themselves later. Without the flag nothing runs unasked.
+    // When shikisha gives `--shikisha-box`, `bash`, `write` and `edit` run in
+    // that box (bwrap, no network, only the working directory written), and
+    // the calls the operator's standing order names run without asking:
+    // `bash`, and `edit` or `write` inside the working directory but for files
+    // that load by themselves later. Without the flag, or when those tools are
+    // not this file's own, nothing runs unasked. The three run one at a time,
+    // so that no call changes the directory while another is checked.
 
-    import { realpathSync } from "node:fs";
-    import { isAbsolute, relative, resolve, sep } from "node:path";
-    import { createBashTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+    import { spawn } from "node:child_process";
+    import { constants, realpathSync } from "node:fs";
+    import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+    import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+    import { fileURLToPath } from "node:url";
+    import { createBashTool, createEditTool, createWriteTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
     const LOOKING = new Set(["read", "grep", "find", "ls"]);
     const EDITING = new Set(["edit", "write"]);
-    const LOADED = [".pi", ".claude", ".vibe", ".opencode", ".git", ".envrc", ".mise.toml", ".tool-versions"];
+    const GATED = new Set(["bash", "edit", "write"]);
+    const LOADED = [
+    	".pi", ".claude", ".vibe", ".opencode", ".git", ".envrc", ".mise.toml", "mise.toml",
+    	".tool-versions", ".mcp.json", "opencode.json", "rebar.config.script", "_build",
+    ];
+    const ME = fileURLToPath(import.meta.url);
 
     type Box = { command: string[]; allow: string[]; cwd: string };
 
+    // The path with every link followed, as far as it exists.
     function real(path: string): string {
     	try {
     		return realpathSync(path);
     	} catch {
-    		return path;
+    		const parent = dirname(path);
+    		return parent === path ? path : join(real(parent), basename(path));
     	}
     }
 
@@ -315,11 +327,46 @@ source() ->
     	return undefined;
     }
 
+    // A file operation run by /bin/sh in the box, the path as its one
+    // argument. Exit status 2 is a path that names nothing.
+    function run(box: Box, script: string, path: string, input = ""): Promise<Buffer> {
+    	return new Promise((done, fail) => {
+    		const [bwrap, ...args] = box.command;
+    		const child = spawn(bwrap, [...args, "--", "/bin/sh", "-c", script, "sh", path]);
+    		const out: Buffer[] = [];
+    		const err: Buffer[] = [];
+    		child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
+    		child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
+    		child.on("error", fail);
+    		child.on("close", (status: number | null) => {
+    			if (status === 0) return done(Buffer.concat(out));
+    			const error = new Error(Buffer.concat(err).toString().trim() || `could not reach ${path}`);
+    			fail(Object.assign(error, { code: status === 2 ? "ENOENT" : "EACCES" }));
+    		});
+    		child.stdin.end(input);
+    	});
+    }
+
     export default function (pi: ExtensionAPI) {
     	let box: Box | undefined;
 
+    	const written = (path: string, content: string) =>
+    		box ? run(box, 'cat > "$1"', path, content).then(() => {}) : writeFile(path, content, "utf-8");
+    	const writing = {
+    		writeFile: written,
+    		mkdir: (dir: string) => (box ? run(box, 'mkdir -p -- "$1"', dir).then(() => {}) : mkdir(dir, { recursive: true }).then(() => {})),
+    	};
+    	const editing = {
+    		readFile: (path: string) => (box ? run(box, 'cat -- "$1"', path) : readFile(path)),
+    		writeFile: written,
+    		access: (path: string) =>
+    			box
+    				? run(box, 'test -e "$1" || exit 2; test -r "$1" && test -w "$1"', path).then(() => {})
+    				: access(path, constants.R_OK | constants.W_OK),
+    	};
+
     	pi.registerFlag("shikisha-box", {
-    		description: "The box shikisha runs bash in, and the calls it lets through there",
+    		description: "The box shikisha runs bash, write and edit in, and the calls it lets through there",
     		type: "string",
     		default: "",
     	});
@@ -329,18 +376,23 @@ source() ->
     		handler: async () => {},
     	});
 
-    	pi.registerTool(
-    		createBashTool(process.cwd(), {
+    	pi.registerTool({
+    		...createBashTool(process.cwd(), {
     			spawnHook: ({ command, cwd, env }) => ({
     				command: box ? [...box.command, "--", "/bin/bash", "-c", command].map(quoted).join(" ") : command,
     				cwd,
     				env,
     			}),
     		}),
-    	);
+    		executionMode: "sequential",
+    	});
+    	pi.registerTool({ ...createWriteTool(process.cwd(), { operations: writing }), executionMode: "sequential" });
+    	pi.registerTool({ ...createEditTool(process.cwd(), { operations: editing }), executionMode: "sequential" });
 
     	pi.on("session_start", () => {
-    		box = boxed(pi.getFlag("shikisha-box"));
+    		const ours = pi.getAllTools().filter((tool) => GATED.has(tool.name));
+    		const own = ours.length === GATED.size && ours.every((tool) => tool.sourceInfo?.path === ME);
+    		box = own ? boxed(pi.getFlag("shikisha-box")) : undefined;
     	});
 
     	pi.on("tool_call", async (event, ctx) => {

@@ -28,24 +28,38 @@ directory, so a box around the CLI has to let all of that in.
 ## Decision
 
 1. The box is around the commands, not the agent. pi runs as before; the
-   gate, shikisha's extension that pi loads, replaces pi's `bash` tool with
-   one that runs each command in `bwrap`. Only pi can be told this, so only
-   pi gets a box. The other agents keep asking.
+   gate, shikisha's extension that pi loads, replaces pi's `bash`, `write`
+   and `edit` tools with ones that run in `bwrap`: each command, and each
+   file a write or an edit reads or writes. Only pi can be told this, so
+   only pi gets a box. The other agents keep asking.
 
 2. The box is built from an allow list (`shikisha_sandbox:args/1`):
    - the system read only: `/usr`, `/etc` and the links into `/usr`; no
      `/mnt`, `/run`, `/var` or `/home` beyond what follows;
    - in an empty home, read only: the toolchains (`mise`, `~/.local/bin`),
      git's settings and the rebar3 cache;
-   - read and write: the session's directory and the git directories of its
-     worktree, with `config`, `config.worktree` and `hooks` read only, so
-     that nothing set there runs when the operator uses git outside;
+   - read and write: the session's directory, but for the files in it that
+     load by themselves (point 4), read only where they exist;
+   - of a worktree's git, read and write: its own git directory, the objects
+     and the refs and logs under `refs/heads/flow/`. The rest of the
+     repository is read only: its config, hooks, other branches, replace
+     refs, and the files that say where the git directories are (`.git`,
+     `gitdir`, `commondir`, `config.worktree`, made empty where missing). A
+     checkout's `.git` is read only whole, so an agent there cannot commit;
    - its own namespaces of every kind (`--unshare-all`): no network, so no
      model, no server on 127.0.0.1, no exfiltration; a private `/tmp`; a new
-     session; and it dies with the command.
-   `WSL_INTEROP` is unset, and the daemon checks once that the box works
-   and that the network and `/mnt` are not reachable from it. If `bwrap` is
-   missing or the check fails, there is no box, and the gate asks for
+     session; and it dies with the command;
+   - none of the daemon's environment but `PATH`, `HOME`, `LANG`, `LC_ALL`,
+     `TERM` and `USER` (`--clearenv`).
+
+   Paths are read with every link followed. A worktree's git directories
+   are taken only when its `.git` file, its own git directory and the
+   repository agree with one another, and a box never writes `/`, the home
+   directory or above it, or a toolchain it reads (`shikisha_sandbox:safe/1`):
+   a session cannot point its next box anywhere wider. The daemon checks
+   each box before it is given, that the network, `/mnt`, `/run/user` and
+   `WSL_INTEROP` are not reachable from it. If `bwrap` is missing, a path is
+   unsafe or the check fails, there is no box, and the gate asks for
    everything as before.
 
 3. A command in the box has no network. A build fetches its dependencies
@@ -55,18 +69,31 @@ directory, so a box around the CLI has to let all of that in.
 
 4. The operator may give a standing order: the gate runs `bash` in the box
    without asking, and edits inside the session's directory without asking,
-   but for files that load by themselves in a later session (`.pi/`,
-   `.claude/`, `.vibe/`, `.envrc`, `.mise.toml`, `.tool-versions`, `.git/`).
-   It is set in the config file, per kind (`bash`, `edit`), off by default,
-   and read from nowhere else. A read, write or edit outside the session's
-   directory, and every other tool, still asks.
+   but for files that load by themselves in a later session or another tool
+   (`.pi/`, `.claude/`, `.vibe/`, `.opencode/`, `.envrc`, `.mise.toml`,
+   `mise.toml`, `.tool-versions`, `.mcp.json`, `opencode.json`,
+   `rebar.config.script`, `_build/`, `.git/`). It is set in the config file,
+   per kind (`bash`, `edit`), off by default, and read from nowhere else. A
+   read, write or edit outside the session's directory, and every other
+   tool, still asks. An edit the operator allows still runs in the box, so
+   the files that load by themselves are the operator's to change.
 
 5. The daemon tells the gate the box and the order in pi's arguments, set
    when the CLI is spawned and worked out again on each restart; a reload
    of the config never widens a running session. The gate detects nothing
-   by itself: without the argument it asks for everything. pi keeps the
-   operator's own extensions (its model provider is one); an agent cannot
-   add one, since `~/.pi` is outside both its directory and the box.
+   by itself: without the argument it asks for everything, and so it does
+   when `bash`, `write` or `edit` is not its own (pi refuses a second
+   extension that registers one; the gate checks as well). The three run
+   one at a time, so that no command changes the directory while another
+   call is checked. pi keeps the operator's own extensions (its model
+   provider is one); an agent cannot add one, since `~/.pi` is outside both
+   its directory and the box.
+
+6. The daemon's own git ignores replace refs, hooks and an fsmonitor
+   (`--no-replace-objects`, `core.hooksPath=/dev/null`,
+   `core.fsmonitor=false`) whatever a repository says, and pushes a flow's
+   branch only when `HEAD` is that branch and no tracked file differs from
+   it: what is pushed is what the reviewer's diff showed.
 
 ## Consequences
 
@@ -74,11 +101,12 @@ directory, so a box around the CLI has to let all of that in.
   box. The rest is reviewed where it already is, in the diff at the gate.
 - A command that needs the network fails in the box; the agent has to say
   so, and the operator runs it or allows it outside.
-- The git directory of the repository is writable from the box: another
-  branch's refs could be moved. The daemon pushes only the flow's branch.
-  A clone per flow would close this and is the next step.
-- Untracked files are not in the diff. The gate of a build should show
-  them; until it does, the edit rule above keeps the known ones asking.
+- An agent in a box writes the objects of its repository and branches under
+  `flow/`, its own and other flows'. The daemon pushes only the flow's own
+  branch. A clone per flow would close this and is the next step.
+- Untracked and ignored files are not in the diff. The gate of a build
+  should show them; until it does, the box keeps the known ones read only.
+- A build whose author leaves tracked changes uncommitted is not pushed.
 - The rules "a driver never grants a request" and "only the operator
   answers" now read: only the operator answers, by hand or by a standing
   order in their config, and only for calls that stay in a box the daemon

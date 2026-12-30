@@ -1,36 +1,40 @@
 -module(shikisha_sandbox).
 -moduledoc """
 The box an agent's commands run in (`docs/adr/0001-sandbox.md`): `bwrap`
-on Linux, for pi, whose gate runs each `bash` call in it. The box is built
-from an allow list: the system and the toolchains to read, the session's
-directory and its git directories to write, and no network, no `/mnt`, no
-`/run` and no home beyond that.
+on Linux, for pi, whose gate runs each `bash`, `write` and `edit` call in
+it. The box is built from an allow list: the system and the toolchains to
+read, the session's directory and a flow's own git refs and objects to
+write, and no network, no `/mnt`, no `/run` and no home beyond that.
 
 `box/3` decides, when a session's CLI is spawned, whether it gets a box and
 which calls the operator's standing order lets through. `args/1` is pure.
 """.
 
--export([box/3, args/1, check/1, git/1, allowed/1]).
+-export([box/3, args/1, check/1, git/1, real/1, safe/1, allowed/1]).
 
--export_type([box/0, spec/0]).
+-export_type([box/0, spec/0, git/0]).
 
 -type box() :: #{command := [string()], allow := [binary()], cwd := string()}.
+-type git() :: none | {checkout, string()} | {worktree, string(), string(), string()}.
 -type spec() :: #{
     home := string(),
     cwd := string(),
-    git := [string()],
-    links := [{string(), string()}]
+    git := git(),
+    links := [{string(), string() | none}],
+    env := [{string(), string()}]
 }.
 
 -include_lib("kernel/include/file.hrl").
 
 -define(KINDS, [~"bash", ~"edit"]).
+-define(HOPS, 40).
 
 -doc """
 The box of a session, or `none`: the agent is not pi, the session conducts
 a flow, the config does not name pi under `sandbox`, the system is not
-Linux, `bwrap` is not found, or the box failed its check. Worked out each
-time the CLI is spawned, from the config as it is then.
+Linux, `bwrap` is not found, the directory is one a box must not write
+(`safe/1`), or the box failed its check. Worked out and checked each time
+the CLI is spawned, from the config and the directory as they are then.
 """.
 -spec box(shikisha_driver:agent(), binary(), shikisha_flow:id() | none) -> box() | none.
 box(pi, Cwd, none) ->
@@ -40,14 +44,15 @@ box(pi, Cwd, none) ->
         {unix, linux} ?= os:type(),
         {ok, Home} ?= home(),
         [$/ | _] = Bwrap ?= os:find_executable("bwrap"),
-        Dir = [$/ | _] ?= unicode:characters_to_list(Cwd),
-        Spec = #{home => Home, cwd => Dir, git => git(Dir), links => links()},
-        ok ?= checked(Bwrap, Spec#{cwd := "/tmp", git := []}),
-        #{
-            command => [Bwrap | args(Spec)],
-            allow => allowed(maps:get(allow, Config, [])),
-            cwd => Dir
-        }
+        [$/ | _] = Given ?= unicode:characters_to_list(Cwd),
+        {ok, Dir} ?= real(Given),
+        Git = git(Dir),
+        Spec = #{home => Home, cwd => Dir, git => Git, links => links(), env => env(Home)},
+        ok ?= safe(Spec),
+        ok = prepared(Git),
+        Command = [Bwrap | args(Spec)],
+        ok ?= check(Command),
+        #{command => Command, allow => allowed(maps:get(allow, Config, [])), cwd => Dir}
     else
         _ -> none
     end;
@@ -70,31 +75,62 @@ allowed(_Kinds) ->
 -doc """
 The arguments of `bwrap` before the command, in the order it mounts them:
 a later mount covers an earlier one, so what is read only inside what is
-written comes after it.
+written comes after it. The environment is the spec's and nothing else.
 """.
 -spec args(spec()) -> [string()].
-args(#{home := Home, cwd := Cwd, git := Git, links := Links}) ->
+args(#{home := Home, cwd := Cwd, git := Git, links := Links, env := Env}) ->
     ["--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc"] ++
         [Arg || {Path, Target} <- Links, Arg <- system(Path, Target)] ++
         ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", Home] ++
         [Arg || Path <- tools(), Arg <- ro(join(Home, Path))] ++
         rw(Cwd) ++
-        [Arg || Dir <- Git, Arg <- rw(Dir)] ++
-        [Arg || Dir <- Git, Name <- guarded(), Arg <- ro(join(Dir, Name))] ++
-        [
-            "--unshare-all",
-            "--new-session",
-            "--die-with-parent",
-            "--unsetenv",
-            "WSL_INTEROP",
-            "--setenv",
-            "REBAR_OFFLINE",
-            "1",
-            "--chdir",
-            Cwd
-        ].
+        [Arg || Name <- loaded(), Arg <- ro(join(Cwd, Name))] ++
+        repository(Git) ++
+        ["--clearenv"] ++
+        [Arg || {Name, Value} <- Env, Arg <- ["--setenv", Name, Value]] ++
+        ["--unshare-all", "--new-session", "--die-with-parent", "--chdir", Cwd].
+
+%% A checkout's `.git` is read only: its index and `HEAD` sit beside its
+%% config and hooks, so it cannot be written in part. A worktree writes its
+%% own git directory, the objects and the refs of flows; the rest of the
+%% repository, and the files that say where its git directories are, stay
+%% read only.
+-spec repository(git()) -> [string()].
+repository(none) ->
+    [];
+repository({checkout, Dot}) ->
+    ro(Dot);
+repository({worktree, Dot, Own, Common} = Git) ->
+    ro(Dot) ++
+        ro(Common) ++
+        [Arg || Path <- written(Git), Arg <- rw(Path)] ++
+        [Arg || Name <- pointers(), Arg <- ro(join(Own, Name))].
+
+%% What a worktree's commands write: the objects, the refs of flows and
+%% their logs, and its own git directory, which lies under the repository's
+%% and so comes last.
+-spec written(git()) -> [string()].
+written({worktree, _Dot, Own, Common}) ->
+    [join(Common, Path) || Path <- ["objects", "refs/heads/flow", "logs/refs/heads/flow"]] ++
+        [Own];
+written(_Git) ->
+    [].
+
+pointers() ->
+    ["gitdir", "commondir", "config.worktree"].
+
+%% git reads a worktree's `config.worktree` when the repository asks for
+%% it. It is made empty where it is missing, so that it can be mounted read
+%% only and the agent cannot write it.
+-spec prepared(git()) -> ok.
+prepared({worktree, _Dot, Own, _Common}) ->
+    _ = file:write_file(join(Own, "config.worktree"), <<>>, [exclusive]),
+    ok;
+prepared(_Git) ->
+    ok.
 
 -spec join(string(), string()) -> string().
+join("/", Name) -> [$/ | Name];
 join(Dir, Name) -> Dir ++ "/" ++ Name.
 
 %% In the user's home, read only: the toolchains, git's own settings and the
@@ -110,10 +146,32 @@ tools() ->
         ".cache/rebar3"
     ].
 
-%% What runs when the operator uses git outside the box: the settings
-%% (`core.hooksPath`, `core.fsmonitor`) and the hooks.
-guarded() ->
-    ["config", "config.worktree", "hooks"].
+%% Files in the session's directory that a tool loads and runs by itself
+%% later, outside the box. Read only where they exist.
+loaded() ->
+    [
+        ".pi",
+        ".claude",
+        ".vibe",
+        ".opencode",
+        ".envrc",
+        ".mise.toml",
+        "mise.toml",
+        ".tool-versions",
+        ".mcp.json",
+        "opencode.json",
+        "rebar.config.script"
+    ].
+
+%% What the box's commands see of the daemon's environment.
+-spec env(string()) -> [{string(), string()}].
+env(Home) ->
+    [{"HOME", Home}, {"REBAR_OFFLINE", "1"}] ++
+        [
+            {Name, Value}
+         || Name <- ["PATH", "LANG", "LC_ALL", "TERM", "USER"],
+            [_ | _] = Value <- [os:getenv(Name)]
+        ].
 
 -spec ro(string()) -> [string()].
 ro(Path) -> ["--ro-bind-try", Path, Path].
@@ -138,20 +196,34 @@ target(Path) ->
 
 home() ->
     case os:getenv("HOME") of
-        [$/ | _] = Home -> {ok, Home};
+        [$/ | _] = Home -> real(Home);
         _ -> error
     end.
 
-%% The check runs once a daemon, the first time a box is wanted.
-checked(Bwrap, Spec) ->
-    case persistent_term:get({?MODULE, checked}, unknown) of
-        unknown ->
-            Result = check([Bwrap | args(Spec)]),
-            persistent_term:put({?MODULE, checked}, Result),
-            Result;
-        Known ->
-            Known
+-doc """
+Whether a box may write what the spec names: never `/`, the home directory
+or a directory above it, and never a toolchain the box reads or a directory
+above one, so that a `.git` file a session points elsewhere cannot widen
+the next box beyond its own repository.
+""".
+-spec safe(spec()) -> ok | {error, unsafe}.
+safe(#{home := Home, cwd := Cwd, git := Git}) ->
+    Read = [join(Home, Path) || Path <- tools()],
+    Unsafe = [
+        Path
+     || Path <- [Cwd | written(Git)],
+        Path =:= "/" orelse within(Home, Path) orelse
+            [Tool || Tool <- Read, within(Tool, Path) orelse within(Path, Tool)] =/= []
+    ],
+    case Unsafe of
+        [] -> ok;
+        _ -> {error, unsafe}
     end.
+
+%% Whether `Path` is `Dir` or under it.
+-spec within(string(), string()) -> boolean().
+within(Path, "/") -> lists:prefix("/", Path);
+within(Path, Dir) -> Path =:= Dir orelse lists:prefix(Dir ++ "/", Path).
 
 -doc """
 Whether a box keeps out what it must: in it there is no network but
@@ -175,29 +247,47 @@ check([Bwrap | Args]) ->
     end.
 
 -doc """
-The git directories a session in `Dir` writes: for a worktree its own and
-the repository's, read from the `.git` file without running `git`; for a
-checkout its `.git`. None outside a repository.
+The git directories of a session in `Dir`, which must be a real path, read
+without running `git`. A worktree's are taken only when its `.git` file,
+its own git directory and the repository's agree with one another: the own
+directory is `worktrees/NAME` in a `.git` directory and points back at the
+`.git` file. Anything else is no repository.
 """.
--spec git(string()) -> [string()].
+-spec git(string()) -> git().
 git(Dir) ->
     Dot = join(Dir, ".git"),
     case file:read_link_info(Dot) of
-        {ok, #file_info{type = directory}} -> [Dot];
+        {ok, #file_info{type = directory}} -> {checkout, Dot};
         {ok, #file_info{type = regular}} -> worktree(Dot);
-        _ -> []
+        _ -> none
     end.
 
 worktree(Dot) ->
     maybe
         {ok, Bin} ?= file:read_file(Dot),
-        {ok, Own} ?= absolute(after_prefix(Bin)),
-        {ok, Common} ?= file:read_file(join(Own, "commondir")),
-        {ok, Shared} ?= absolute(Common, Own),
-        [Own, Shared]
+        {ok, Given} ?= absolute(after_prefix(Bin)),
+        {ok, Own} ?= real(Given),
+        {ok, Common} ?= pointed(join(Own, "commondir"), Own),
+        ".git" ?= last(Common),
+        true ?= Own =:= join(join(Common, "worktrees"), last(Own)),
+        {ok, Dot} ?= pointed(join(Own, "gitdir"), Own),
+        {worktree, Dot, Own, Common}
     else
-        _ -> []
+        _ -> none
     end.
+
+%% The real path a git file names, relative to `Base` unless absolute.
+pointed(File, Base) ->
+    maybe
+        {ok, Bin} ?= file:read_file(File),
+        [_ | _] = Path ?= unicode:characters_to_list(string:trim(Bin)),
+        real(absolute_in(Path, Base))
+    else
+        _ -> error
+    end.
+
+absolute_in([$/ | _] = Path, _Base) -> Path;
+absolute_in(Path, Base) -> join(Base, Path).
 
 after_prefix(<<"gitdir: ", Rest/binary>>) -> Rest;
 after_prefix(_) -> <<>>.
@@ -208,16 +298,56 @@ absolute(Bin) ->
         _ -> error
     end.
 
-absolute(Bin, Base) ->
-    case unicode:characters_to_list(string:trim(Bin)) of
-        [_ | _] = Path -> {ok, normal(filename:absname(Path, Base))};
+-doc """
+The path with every link followed and `.` and `..` taken away, as the
+kernel reads it, or `error` when part of it is missing. A link to an
+absolute path starts again from `/`.
+""".
+-spec real(string()) -> {ok, string()} | error.
+real([$/ | _] = Path) -> walk(parts(Path), "/", 0);
+real(_Path) -> error.
+
+walk(_Parts, _At, Hops) when Hops > ?HOPS -> error;
+walk([], At, _Hops) ->
+    {ok, At};
+walk(["." | Rest], At, Hops) ->
+    walk(Rest, At, Hops);
+walk([".." | Rest], At, Hops) ->
+    walk(Rest, up(At), Hops);
+walk([Part | Rest], At, Hops) ->
+    Next = join(At, Part),
+    case file:read_link(Next) of
+        {ok, [$/ | _] = Target} -> walk(parts(Target) ++ Rest, "/", Hops + 1);
+        {ok, [_ | _] = Target} -> walk(parts(Target) ++ Rest, At, Hops + 1);
+        {error, einval} -> walk(Rest, Next, Hops);
         _ -> error
     end.
 
-normal(Path) ->
-    filename:join(normal(filename:split(Path), [])).
+-spec parts(string()) -> [string()].
+parts(Path) ->
+    parts(Path, [], []).
 
-normal([], Acc) -> lists:reverse(Acc);
-normal([".." | Rest], [_ | Acc]) -> normal(Rest, Acc);
-normal(["." | Rest], Acc) -> normal(Rest, Acc);
-normal([Part | Rest], Acc) -> normal(Rest, [Part | Acc]).
+parts([], [], Acc) -> lists:reverse(Acc);
+parts([], Part, Acc) -> lists:reverse([lists:reverse(Part) | Acc]);
+parts([$/ | Rest], [], Acc) -> parts(Rest, [], Acc);
+parts([$/ | Rest], Part, Acc) -> parts(Rest, [], [lists:reverse(Part) | Acc]);
+parts([Char | Rest], Part, Acc) -> parts(Rest, [Char | Part], Acc).
+
+-spec last(string()) -> string().
+last(Path) ->
+    final(parts(Path)).
+
+-spec final([string()]) -> string().
+final([]) -> "/";
+final([Part]) -> Part;
+final([_ | Rest]) -> final(Rest).
+
+-spec up(string()) -> string().
+up(Path) ->
+    case lists:reverse(parts(Path)) of
+        [_ | [_ | _] = Parts] -> rooted(lists:reverse(Parts));
+        _ -> "/"
+    end.
+
+rooted([]) -> [];
+rooted([Part | Rest]) -> [$/ | Part] ++ rooted(Rest).

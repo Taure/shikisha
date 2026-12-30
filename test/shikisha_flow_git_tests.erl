@@ -201,3 +201,31 @@ deps_skipped_test() ->
         application:unset_env(shikisha, sandbox),
         file:del_dir_r(Dir)
     end.
+
+%% A flow's branch is pushed only as the reviewer's diff showed it: checked
+%% out, nothing tracked uncommitted. Without a remote the push itself fails
+%% after those checks.
+shown_test() ->
+    Repo = repo(),
+    try
+        _ = commit(Repo, "flow/1", ~"work\n"),
+        ok = file:write_file(filename:join(Repo, "README"), ~"changed\n"),
+        ?assertEqual(
+            {error, ~"changes are not committed"}, shikisha_flow_git:push(Repo, ~"flow/1")
+        ),
+        _ = sh(["git -C ", Repo, " checkout -q -- README"]),
+        _ = sh(["git -C ", Repo, " checkout -q main"]),
+        ?assertEqual(
+            {error, ~"HEAD is not the flow's branch"}, shikisha_flow_git:push(Repo, ~"flow/1")
+        ),
+        ?assertEqual(
+            {error, ~"the flow's branch was not found"}, shikisha_flow_git:push(Repo, ~"flow/2")
+        ),
+        _ = sh(["git -C ", Repo, " checkout -q flow/1"]),
+        ok = file:write_file(filename:join(Repo, "untracked"), ~"x\n"),
+        {error, Pushed} = shikisha_flow_git:push(Repo, ~"flow/1"),
+        ?assertEqual(nomatch, binary:match(Pushed, ~"committed")),
+        ?assertNotEqual(nomatch, binary:match(Pushed, ~"origin"))
+    after
+        rm(Repo)
+    end.
