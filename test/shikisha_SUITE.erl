@@ -73,6 +73,7 @@
     pi_stop_kills/1,
     invalid_agent/1,
     flow_accept/1,
+    notify/1,
     flow_revise/1,
     flow_back/1,
     flow_nudge/1,
@@ -167,6 +168,7 @@ all() ->
         pi_stop_kills,
         invalid_agent,
         flow_accept,
+        notify,
         flow_revise,
         flow_back,
         flow_nudge,
@@ -1201,6 +1203,35 @@ info(Id) ->
 
 %% A plan flow in a repository of its own: opencode writes, vibe reviews,
 %% and the review accepts.
+%% A flow that comes to its gate is told to the operator by the command the
+%% `notify` setting names, with a title and a body as its last arguments.
+notify(Config) ->
+    Out = filename:join(config(priv_dir, Config), "notified"),
+    Script = filename:join(config(priv_dir, Config), "notify.sh"),
+    ok = file:write_file(Script, [
+        "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$1\" \"$2\" \"$3\" >> ", Out, "\n"
+    ]),
+    ok = file:change_mode(Script, 8#755),
+    ok = application:set_env(shikisha, notify, [Script, "-x"]),
+    try
+        Repo = repo(Config, "notify"),
+        {ok, Flow} = shikisha:start_flow(#{cwd => Repo, task => ~"add x"}),
+        _ = flow(Flow, at_gate),
+        Gate = iolist_to_binary(
+            io_lib:format("-x|shikisha: flow ~b is at its gate|/", [Flow])
+        ),
+        until(fun() ->
+            case file:read_file(Out) of
+                {ok, Told} -> binary:match(Told, Gate) =/= nomatch;
+                {error, _} -> false
+            end
+        end),
+        ok = shikisha:decide(Flow, {reject, ~"done"})
+    after
+        application:unset_env(shikisha, notify)
+    end,
+    until(fun() -> shikisha:sessions() =:= [] end).
+
 flow_accept(Config) ->
     Repo = repo(Config, "accept"),
     {ok, Flow} = shikisha:start_flow(#{cwd => Repo, task => ~"add x"}),

@@ -14,6 +14,7 @@
     rings/3,
     called/2,
     waiting/1,
+    entries/1,
     frame/3,
     paint/1,
     transcript/3,
@@ -60,7 +61,11 @@
 -type waits_key() ::
     {request, id()} | {turn, id()} | {gate, pos_integer()} | {slot, pos_integer()}.
 -type waiting() :: #{
-    key := waits_key(), text := binary(), where := binary(), files => [binary()]
+    key := waits_key(),
+    text := binary(),
+    where := binary(),
+    files => [binary()],
+    kind => landing | build | task | conduct | plan
 }.
 %% A search of the log. `at` counts matching lines from the newest one. `seek/3`
 %% fills in how many there are and which log line `at` is, and scrolls to it
@@ -176,7 +181,9 @@
 %% line, and the lines from there on.
 -type kept() :: {id(), non_neg_integer(), [entry()]} | none.
 
--export_type([ui/0, scroll/0, kept/0, entry/0, key/0, action/0, view/0, sgr/0, span/0, line/0]).
+-export_type([
+    ui/0, scroll/0, kept/0, entry/0, key/0, action/0, view/0, sgr/0, span/0, line/0, waiting/0
+]).
 
 %% Control characters, the line separators, and the bidi controls that can
 %% reorder what is shown. Each is written as a blank.
@@ -428,10 +435,13 @@ boxed(#{pick := Pick} = Ui, View) ->
         end,
     Ui#{inbox := Entries, pick := Picked}.
 
-%% Requests and finished turns, the oldest first, then the flows at their
-%% gate and those waiting for a session. A request of a flow's session says
+%% What waits on the operator in a daemon's `status`: requests and finished
+%% turns, the oldest first, then the flows at their gate and those waiting
+%% for a session. A request of a flow's session says
 %% whose it is; a turn a flow's session finished is the flow's to read, not
 %% the operator's. What a daemon sends is matched field by field.
+-spec entries(#{sessions := [shikisha_session:info()], flows => [term()], atom() => term()}) ->
+    [waiting()].
 entries(#{sessions := Sessions} = View) ->
     Flows = flows(View),
     Roles = roles(Flows),

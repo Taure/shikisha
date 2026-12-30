@@ -364,6 +364,30 @@ lines, `styled/1` the same lines as `{Styles, Text}` spans. A session
 started with `args` is not saved for the next daemon: the arguments are not
 in the sessions file, and without them it would come back as another session.
 
+## Notifications
+
+The console shows what waits on you only while it is open. With `notify`
+in `~/.config/shikisha/config.json`, the daemon also runs a command each
+time a permission request or a flow's gate comes to wait, with a title and
+a body as its last two arguments: a program by its full path, without a
+shell, at most once a second. They say what waits and in which directory,
+never what an agent wrote, since a notification can show on a locked
+screen. The daemon reads the file only when no one else may write it.
+
+```json
+{"notify": ["/usr/bin/notify-send", "-a", "shikisha"]}
+```
+
+On WSL, [scripts/notify-wsl](scripts/notify-wsl) shows a Windows toast:
+
+```json
+{"notify": ["/home/you/.local/bin/notify-wsl"]}
+```
+
+`shikisha waiting` prints what waits, one entry a line, as the console's
+inbox (`w`) holds it, and `shikisha waiting --count` how many, for a status
+line.
+
 ## Daemon
 
 The first `shikisha` starts the daemon detached from the terminal. Sessions

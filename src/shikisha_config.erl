@@ -15,7 +15,8 @@
     families := [{binary(), binary()}],
     flows := #{key() => pair()},
     conductor := role() | none,
-    sandbox := sandbox()
+    sandbox := sandbox(),
+    notify := [string()] | none
 }.
 %% The agents whose commands run in a box, and the calls a standing order
 %% lets through there (`docs/adr/0001-sandbox.md`).
@@ -24,6 +25,8 @@
 -export_type([size/0, key/0, role/0, pair/0, config/0]).
 
 -define(FILE_MAX, 65536).
+-define(NOTIFY_ARGS, 16).
+-define(NOTIFY_BYTES, 4096).
 -define(ROLES, #{author => opencode, reviewer => vibe}).
 -define(AGENT_FAMILIES, #{
     claude => ~"claude", opencode => ~"kimi", vibe => ~"mistral", pi => ~"pi"
@@ -102,8 +105,15 @@ read(Path) ->
     case file:read_link_info(Path) of
         {error, enoent} ->
             none;
+        {ok, #file_info{type = regular, size = Size, mode = Mode, uid = Owner}} when
+            Size =< ?FILE_MAX, is_integer(Mode), Mode band 8#022 =:= 0
+        ->
+            case shikisha_server:me() of
+                Me when Me =:= undefined; Me =:= Owner -> file:read_file(Path);
+                _ -> {error, not_owned}
+            end;
         {ok, #file_info{type = regular, size = Size}} when Size =< ?FILE_MAX ->
-            file:read_file(Path);
+            {error, shared};
         {ok, #file_info{type = regular}} ->
             {error, too_big};
         {ok, _} ->
@@ -139,14 +149,41 @@ decoded(Json) ->
                     error -> {none, [~"conductor"]}
                 end
         end,
+    {Notify, Unheard} =
+        case notify(maps:get(~"notify", Json, null)) of
+            {ok, Command} -> {Command, []};
+            error -> {none, [~"notify"]}
+        end,
     Config = #{
         models => models(maps:get(~"models", Json, #{})),
         families => Families,
         flows => Flows,
         conductor => Conductor,
-        sandbox => sandbox(maps:get(~"sandbox", Json, #{}))
+        sandbox => sandbox(maps:get(~"sandbox", Json, #{})),
+        notify => Notify
     },
-    {ok, Config, Skipped ++ Unled}.
+    {ok, Config, Skipped ++ Unled ++ Unheard}.
+
+%% The command that tells the operator what waits: a program by its full
+%% path and its fixed arguments, text all of it.
+notify(null) ->
+    {ok, none};
+notify([<<"/", _/binary>> | _] = Words) when length(Words) =< ?NOTIFY_ARGS ->
+    case
+        [
+            Chars
+         || Word <- Words, word(Word), Chars <- [unicode:characters_to_list(Word)], is_list(Chars)
+        ]
+    of
+        Command when length(Command) =:= length(Words) -> {ok, Command};
+        _ -> error
+    end;
+notify(_Json) ->
+    error.
+
+word(Word) ->
+    is_binary(Word) andalso Word =/= <<>> andalso byte_size(Word) =< ?NOTIFY_BYTES andalso
+        shikisha_proto:valid(Word) andalso binary:match(Word, <<0>>) =:= nomatch.
 
 models(#{} = Json) ->
     #{
@@ -218,9 +255,14 @@ take(#{
     families := Families,
     flows := Flows,
     conductor := Conductor,
-    sandbox := Sandbox
+    sandbox := Sandbox,
+    notify := Notify
 }) ->
     ok = application:set_env(shikisha, sandbox, Sandbox),
+    case Notify of
+        none -> application:unset_env(shikisha, notify);
+        _ -> application:set_env(shikisha, notify, Notify)
+    end,
     Named =
         [
             {Agent, Model}
