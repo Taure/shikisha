@@ -69,6 +69,21 @@ decode_test() ->
     ?assertMatch({ok, #{flows := #{}, conductor := none}, []}, shikisha_config:decode(~"{}")),
     ?assertMatch({ok, _, [~"conductor"]}, shikisha_config:decode(~"{\"conductor\": \"gpt\"}")).
 
+sandbox_test() ->
+    ?assertMatch(
+        {ok, #{sandbox := #{agents := [], allow := []}}, []}, shikisha_config:decode(~"{}")
+    ),
+    {ok, #{sandbox := Sandbox}, []} = shikisha_config:decode(
+        ~"""
+        {"sandbox": {"agents": ["pi", "nobody", 3], "allow": ["edit", "bash", "everything"]}}
+        """
+    ),
+    ?assertEqual(#{agents => [pi], allow => [~"bash", ~"edit"]}, Sandbox),
+    ?assertMatch(
+        {ok, #{sandbox := #{agents := [], allow := []}}, []},
+        shikisha_config:decode(~"{\"sandbox\": {\"agents\": \"pi\", \"allow\": true}}")
+    ).
+
 %% What the file sets takes effect, and a model it names in a pair may be
 %% given to that agent as well as those it lists.
 take_test() ->

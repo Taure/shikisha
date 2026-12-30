@@ -14,8 +14,12 @@
     models := #{shikisha_driver:agent() => [binary()]},
     families := [{binary(), binary()}],
     flows := #{key() => pair()},
-    conductor := role() | none
+    conductor := role() | none,
+    sandbox := sandbox()
 }.
+%% The agents whose commands run in a box, and the calls a standing order
+%% lets through there (`docs/adr/0001-sandbox.md`).
+-type sandbox() :: #{agents := [shikisha_driver:agent()], allow := [binary()]}.
 
 -export_type([size/0, key/0, role/0, pair/0, config/0]).
 
@@ -139,7 +143,8 @@ decoded(Json) ->
         models => models(maps:get(~"models", Json, #{})),
         families => Families,
         flows => Flows,
-        conductor => Conductor
+        conductor => Conductor,
+        sandbox => sandbox(maps:get(~"sandbox", Json, #{}))
     },
     {ok, Config, Skipped ++ Unled}.
 
@@ -152,6 +157,18 @@ models(#{} = Json) ->
     };
 models(_Json) ->
     #{}.
+
+sandbox(#{} = Json) ->
+    Agents =
+        case maps:get(~"agents", Json, []) of
+            Names when is_list(Names) ->
+                lists:usort([Agent || Name <- Names, {ok, Agent} <- [shikisha_driver:agent(Name)]]);
+            _ ->
+                []
+        end,
+    #{agents => Agents, allow => shikisha_sandbox:allowed(maps:get(~"allow", Json, []))};
+sandbox(_Json) ->
+    #{agents => [], allow => []}.
 
 families(#{} = Json) ->
     [
@@ -196,7 +213,14 @@ pair(_Json, _Families) ->
 %% The settings take effect: the models the file names may be given, as
 %% well as those listed for each agent.
 -spec take(config()) -> ok.
-take(#{models := Models, families := Families, flows := Flows, conductor := Conductor}) ->
+take(#{
+    models := Models,
+    families := Families,
+    flows := Flows,
+    conductor := Conductor,
+    sandbox := Sandbox
+}) ->
+    ok = application:set_env(shikisha, sandbox, Sandbox),
     Named =
         [
             {Agent, Model}

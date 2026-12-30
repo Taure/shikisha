@@ -731,7 +731,8 @@ start(
         model => shikisha_driver:model(Agent, asked(Data)),
         mode => Wanted,
         args => Args,
-        mcp => shikisha_mcp:servers(Conductor)
+        mcp => shikisha_mcp:servers(Conductor),
+        box => shikisha_sandbox:box(Agent, Cwd, Conductor)
     }.
 
 %% A title is one line of text, the first of what was given.

@@ -1,7 +1,7 @@
 -module(shikisha_flow_git).
 
 -export([worktree/2, snapshot/2, moved/3, standing/1, repository/2, place/2, diff/2, name/2]).
--export([push/2, subject/1]).
+-export([push/2, subject/1, deps/1]).
 
 -define(GIT, ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"]).
 -define(OUT_MAX, 65536).
@@ -10,6 +10,15 @@
 -define(PUSH_MS, 60000).
 -define(PUSH_MAX, 16384).
 -define(DIFF_MAX, 4194304).
+-define(DEPS_MS, 300000).
+-define(DEPS_MAX, 65536).
+-define(HARDENED, [
+    "--no-replace-objects",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false"
+]).
 -define(SYMREF, ~B"^ref: refs/heads/([A-Za-z0-9][A-Za-z0-9._/-]{0,200})\tHEAD$").
 
 -type tree() :: #{root := binary(), path := binary(), branch := binary() | none, base := binary()}.
@@ -24,7 +33,7 @@ diff(Cwd, Base) ->
         ran(
             shikisha_admission:output(
                 Git,
-                ["-C", chars(Cwd), "diff", "--no-color", "--no-ext-diff", chars(Base)],
+                ?HARDENED ++ ["-C", chars(Cwd), "diff", "--no-color", "--no-ext-diff", chars(Base)],
                 ?DIFF_MAX,
                 ?GIT_MS
             )
@@ -33,22 +42,48 @@ diff(Cwd, Base) ->
 
 %% Pushes a flow's own branch to origin, never with force: the only push a
 %% flow makes, on the operator's approval. What git said comes back when it
-%% fails.
+%% fails. The branch is pushed only as the reviewer's diff showed it (`diff/2`
+%% reads the files): checked out, with nothing tracked left uncommitted.
 -spec push(binary(), binary()) -> ok | {error, binary()}.
 push(Cwd, <<"flow/", _/binary>> = Branch) ->
     case git() of
         {ok, Git} ->
-            Args = ["-C", Cwd, "push", "--quiet", "--set-upstream", "origin", Branch],
-            case shikisha_admission:exited(Git, [chars(Arg) || Arg <- Args], ?PUSH_MAX, ?PUSH_MS) of
-                {ok, 0, _Out} -> ok;
-                {ok, _Status, Out} -> {error, Out};
-                undefined -> {error, ~"git push did not finish"}
+            case shown(Git, Cwd, Branch) of
+                ok ->
+                    Args = ["-C", Cwd, "push", "--quiet", "--set-upstream", "origin", Branch],
+                    Hardened = ?HARDENED ++ [chars(Arg) || Arg <- Args],
+                    case shikisha_admission:exited(Git, Hardened, ?PUSH_MAX, ?PUSH_MS) of
+                        {ok, 0, _Out} -> ok;
+                        {ok, _Status, Out} -> {error, Out};
+                        undefined -> {error, ~"git push did not finish"}
+                    end;
+                {error, Reason} ->
+                    {error, Reason}
             end;
         {error, _} ->
             {error, ~"git was not found"}
     end;
 push(_Cwd, _Branch) ->
     {error, ~"not a branch of a flow"}.
+
+%% Whether what was reviewed is what the branch holds: `HEAD` is the branch
+%% and no tracked file differs from it.
+shown(Git, Cwd, Branch) ->
+    Head = line(run(Git, ["-C", Cwd, "rev-parse", "--verify", "--quiet", ~"HEAD"], ?GIT_MS)),
+    Tip = line(
+        run(
+            Git,
+            ["-C", Cwd, "rev-parse", "--verify", "--quiet", <<"refs/heads/", Branch/binary>>],
+            ?GIT_MS
+        )
+    ),
+    Status = run(Git, ["-C", Cwd, "status", "--porcelain", "--untracked-files=no"], ?GIT_MS),
+    case {Head, Tip, Status} of
+        {{ok, Commit}, {ok, Commit}, <<>>} -> ok;
+        {{ok, _}, {ok, _}, <<>>} -> {error, ~"HEAD is not the flow's branch"};
+        {_, _, Out} when is_binary(Out), Out =/= <<>> -> {error, ~"changes are not committed"};
+        _ -> {error, ~"the flow's branch was not found"}
+    end.
 
 %% The subject of the newest commit in `Cwd`.
 -spec subject(binary()) -> {ok, binary()} | {error, term()}.
@@ -71,9 +106,38 @@ worktree(Cwd, Id) ->
         {Path, Branch} = name(Root, Id),
         Add = ["-C", Root, "worktree", "add", "--quiet", "-b", Branch, Path, Base],
         {ok, _} ?= ran(run(Git, Add, ?GIT_MS)),
+        _ = deps(Path),
         {ok, #{root => Root, path => Path, branch => Branch, base => Base}}
     else
         {error, Reason} -> {error, Reason}
+    end.
+
+%% A build's dependencies, fetched before its author starts, where commands
+%% run in a box without the network (`docs/adr/0001-sandbox.md`): for a
+%% rebar3 project, `get-deps` for the default and the test profile, run in
+%% the new worktree, which holds the repository as it came from the remote.
+%% A failure is left for the author to see.
+-spec deps(binary()) -> fetched | skipped | failed.
+deps(Path) ->
+    Boxed =
+        case application:get_env(shikisha, sandbox) of
+            {ok, #{agents := [_ | _]}} -> true;
+            _ -> false
+        end,
+    Config = filename:join(Path, ~"rebar.config"),
+    case {Boxed andalso filelib:is_regular(Config), os:find_executable("rebar3")} of
+        {true, [$/ | _] = Rebar} ->
+            Dir = chars(Path),
+            Runs = [
+                shikisha_admission:exited(Rebar, Args, ?DEPS_MAX, ?DEPS_MS, Dir)
+             || Args <- [["get-deps"], ["as", "test", "get-deps"]]
+            ],
+            case [ok || {ok, 0, _} <- Runs] of
+                [ok, ok] -> fetched;
+                _ -> failed
+            end;
+        _ ->
+            skipped
     end.
 
 %% A worktree to read, for a plan: beside the repository, on no branch, at
@@ -308,8 +372,10 @@ git() ->
         [] -> {error, no_git}
     end.
 
+%% Every git the daemon runs ignores replace refs, hooks and an fsmonitor,
+%% whatever a repository's settings say.
 run(Git, Args, Ms) ->
-    shikisha_admission:output(Git, [chars(Arg) || Arg <- Args], ?OUT_MAX, Ms).
+    shikisha_admission:output(Git, ?HARDENED ++ [chars(Arg) || Arg <- Args], ?OUT_MAX, Ms).
 
 chars(Arg) when is_list(Arg) -> Arg;
 chars(Arg) when is_binary(Arg) -> unicode:characters_to_list(Arg).
