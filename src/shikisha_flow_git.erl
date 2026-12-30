@@ -1,7 +1,7 @@
 -module(shikisha_flow_git).
 
--export([worktree/2, snapshot/2, moved/3, standing/1, repository/2, place/2, diff/2, name/2]).
--export([push/2, subject/1, deps/1]).
+-export([worktree/2, snapshot/2, moved/3, standing/1, repository/2, place/2, diff/3, name/2]).
+-export([push/3, subject/1, deps/1, commit/2, head/1, origin/1]).
 
 -define(GIT, ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"]).
 -define(OUT_MAX, 65536).
@@ -11,13 +11,16 @@
 -define(PUSH_MAX, 16384).
 -define(DIFF_MAX, 4194304).
 -define(DEPS_MS, 300000).
+-define(ADD_MS, 120000).
 -define(DEPS_MAX, 65536).
 -define(HARDENED, [
     "--no-replace-objects",
     "-c",
     "core.hooksPath=/dev/null",
     "-c",
-    "core.fsmonitor=false"
+    "core.fsmonitor=false",
+    "-c",
+    "diff.ignoreSubmodules=all"
 ]).
 -define(SYMREF, ~B"^ref: refs/heads/([A-Za-z0-9][A-Za-z0-9._/-]{0,200})\tHEAD$").
 
@@ -25,10 +28,10 @@
 
 -export_type([tree/0]).
 
-%% What the branch in `Cwd` changed since `Base`, committed or not, as
-%% text whatever an untracked `.gitattributes` says.
--spec diff(binary(), binary()) -> {ok, binary()} | {error, term()}.
-diff(Cwd, Base) ->
+%% What the commit `Head` changed since `Base`, as text whatever a
+%% `.gitattributes` says. Only commits are read, never the worktree.
+-spec diff(binary(), binary(), binary()) -> {ok, binary()} | {error, term()}.
+diff(Cwd, Base, Head) ->
     maybe
         {ok, Git} ?= git(),
         ran(
@@ -43,7 +46,9 @@ diff(Cwd, Base) ->
                         "--no-ext-diff",
                         "--text",
                         "--no-textconv",
-                        chars(Base)
+                        "--ignore-submodules=all",
+                        chars(Base),
+                        chars(Head)
                     ],
                 ?DIFF_MAX,
                 ?GIT_MS
@@ -53,13 +58,14 @@ diff(Cwd, Base) ->
 
 %% Pushes a flow's own branch to origin, never with force: the only push a
 %% flow makes, on the operator's approval. What git said comes back when it
-%% fails. The branch is pushed only as the reviewer's diff showed it (`diff/2`
-%% reads the files): checked out, with nothing tracked left uncommitted.
--spec push(binary(), binary()) -> ok | {error, binary()}.
-push(Cwd, <<"flow/", _/binary>> = Branch) ->
+%% fails. The branch is pushed only as the gate's diff showed it: at the
+%% commit `Shown` the diff was made of, checked out, with nothing tracked
+%% left uncommitted and no gitlink staged.
+-spec push(binary(), binary(), binary()) -> ok | {error, binary()}.
+push(Cwd, <<"flow/", _/binary>> = Branch, Shown) ->
     case git() of
         {ok, Git} ->
-            case shown(Git, Cwd, Branch) of
+            case shown(Git, Cwd, Branch, Shown) of
                 ok ->
                     Args = ["-C", Cwd, "push", "--quiet", "--set-upstream", "origin", Branch],
                     Hardened = ?HARDENED ++ [chars(Arg) || Arg <- Args],
@@ -74,12 +80,30 @@ push(Cwd, <<"flow/", _/binary>> = Branch) ->
         {error, _} ->
             {error, ~"git was not found"}
     end;
-push(_Cwd, _Branch) ->
+push(_Cwd, _Branch, _Shown) ->
     {error, ~"not a branch of a flow"}.
 
-%% Whether what was reviewed is what the branch holds: `HEAD` is the branch
-%% and no tracked file differs from it.
-shown(Git, Cwd, Branch) ->
+%% The commit `HEAD` is in `Cwd`.
+-spec head(binary()) -> {ok, binary()} | {error, term()}.
+head(Cwd) ->
+    maybe
+        {ok, Git} ?= git(),
+        line(run(Git, ["-C", Cwd, "rev-parse", "--verify", "--quiet", ~"HEAD"], ?GIT_MS))
+    end.
+
+%% The URL of `origin` as configured, before any `insteadOf` rewrites it.
+-spec origin(binary()) -> {ok, binary()} | {error, term()}.
+origin(Cwd) ->
+    maybe
+        {ok, Git} ?= git(),
+        line(run(Git, ["-C", Cwd, "config", "--get", "remote.origin.url"], ?GIT_MS))
+    end.
+
+%% Whether what was shown is what the branch holds: `HEAD` is the branch at
+%% `Shown`, no tracked file differs from it, and the index holds nothing
+%% else, a gitlink included. Comparing the index to `HEAD` runs nothing in
+%% a nested repository.
+shown(Git, Cwd, Branch, Shown) ->
     Head = line(run(Git, ["-C", Cwd, "rev-parse", "--verify", "--quiet", ~"HEAD"], ?GIT_MS)),
     Tip = line(
         run(
@@ -88,13 +112,111 @@ shown(Git, Cwd, Branch) ->
             ?GIT_MS
         )
     ),
-    Status = run(Git, ["-C", Cwd, "status", "--porcelain", "--untracked-files=no"], ?GIT_MS),
+    Status = run(
+        Git,
+        ["-C", Cwd, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"],
+        ?GIT_MS
+    ),
     case {Head, Tip, Status} of
-        {{ok, Commit}, {ok, Commit}, <<>>} -> ok;
-        {{ok, _}, {ok, _}, <<>>} -> {error, ~"HEAD is not the flow's branch"};
+        {{ok, Shown}, {ok, Shown}, <<>>} ->
+            staged(Git, Cwd);
+        {{ok, Commit}, {ok, Commit}, <<>>} ->
+            {error, ~"the branch moved after its diff was shown"};
+        {{ok, _}, {ok, _}, <<>>} ->
+            {error, ~"HEAD is not the flow's branch"};
         {_, _, Out} when is_binary(Out), Out =/= <<>> -> {error, ~"changes are not committed"};
-        _ -> {error, ~"the flow's branch was not found"}
+        _ ->
+            {error, ~"the flow's branch was not found"}
     end.
+
+staged(Git, Cwd) ->
+    Cached = ["-C", Cwd, "diff", "--cached", "--quiet", "--ignore-submodules=none", "HEAD"],
+    case exited(Git, Cached, ?GIT_MS) of
+        {ok, 0, _} -> ok;
+        _ -> {error, ~"the index differs from the commit shown"}
+    end.
+
+%% Commits what an author left in `Cwd`, everything git does not ignore,
+%% with `Message`: authors whose commands run in a box cannot write the
+%% repository (`docs/adr/0001-sandbox.md`). Hooks do not run. A worktree
+%% that holds another repository is not committed: to see whether a
+%% gitlink is dirty, git runs in it with that repository's own settings.
+-spec commit(binary(), binary()) -> committed | unchanged | {error, binary()}.
+commit(Cwd, Message) ->
+    case git() of
+        {ok, Git} -> committed(Git, Cwd, Message);
+        {error, _} -> {error, ~"git was not found"}
+    end.
+
+%% Whatever fails after `add` takes the index back to `HEAD`, so that no
+%% gitlink it staged is left there.
+committed(Git, Cwd, Message) ->
+    case unlinked(Git, Cwd) of
+        ok -> undone(Git, Cwd, staged(Git, Cwd, Message));
+        {error, _} = Failed -> undone(Git, Cwd, Failed)
+    end.
+
+staged(Git, Cwd, Message) ->
+    maybe
+        ok ?= added(Git, Cwd),
+        ok ?= unlinked(Git, Cwd),
+        Cached = ["-C", Cwd, "diff", "--cached", "--quiet", "--ignore-submodules=all"],
+        {ok, 1, _} ?= exited(Git, Cached, ?GIT_MS),
+        Commit = ["-C", Cwd, "commit", "--quiet", "--no-verify", "-m", Message],
+        {ok, 0, _} ?= exited(Git, Commit, ?GIT_MS),
+        committed
+    else
+        {ok, 0, _} -> unchanged;
+        {ok, _, Out} -> {error, Out};
+        {error, Reason} -> {error, Reason};
+        undefined -> {error, ~"git did not finish"}
+    end.
+
+%% `git add` is given time for a large tree. One that is stopped leaves its
+%% lock, which only the daemon can have taken and the box cannot remove.
+added(Git, Cwd) ->
+    case exited(Git, ["-C", Cwd, "add", "--all"], ?ADD_MS) of
+        {ok, 0, _} ->
+            ok;
+        {ok, _, Out} ->
+            {error, Out};
+        undefined ->
+            {error, ~"git add did not finish"}
+    end.
+
+undone(Git, Cwd, {error, _} = Failed) ->
+    unlock(Git, Cwd),
+    _ = run(Git, ["-C", Cwd, "read-tree", "HEAD"], ?GIT_MS),
+    unlock(Git, Cwd),
+    Failed;
+undone(_Git, _Cwd, Done) ->
+    Done.
+
+unlock(Git, Cwd) ->
+    case line(run(Git, ["-C", Cwd, "rev-parse", "--absolute-git-dir"], ?GIT_MS)) of
+        {ok, Dir} ->
+            _ = file:delete(filename:join(Dir, ~"index.lock")),
+            ok;
+        {error, _} ->
+            ok
+    end.
+
+%% No gitlink in the index.
+unlinked(Git, Cwd) ->
+    case run(Git, ["-C", Cwd, "ls-files", "--stage", "-z"], ?GIT_MS, ?DIFF_MAX) of
+        Out when is_binary(Out) ->
+            case [Entry || <<"160000 ", _/binary>> = Entry <- binary:split(Out, <<0>>, [global])] of
+                [] ->
+                    ok;
+                [_ | _] ->
+                    {error, ~"the worktree holds another git repository"}
+            end;
+        undefined ->
+            {error, ~"git ls-files did not finish"}
+    end.
+
+exited(Git, Args, Ms) ->
+    shikisha_admission:exited(Git, ?HARDENED ++ [chars(Arg) || Arg <- Args], ?PUSH_MAX, Ms).
 
 %% The subject of the newest commit in `Cwd`.
 -spec subject(binary()) -> {ok, binary()} | {error, term()}.
@@ -252,7 +374,7 @@ standing(Cwd) ->
     maybe
         {ok, Git} ?= git(),
         {ok, Branch} ?= line(run(Git, ["-C", Cwd, "rev-parse", "--abbrev-ref", "HEAD"], ?GIT_MS)),
-        Status = run(Git, ["-C", Cwd, "status", "--porcelain"], ?GIT_MS),
+        Status = run(Git, ["-C", Cwd, "status", "--porcelain", "--ignore-submodules=all"], ?GIT_MS),
         true ?= is_binary(Status),
         Dirty =
             case string:trim(Status) of
@@ -386,7 +508,10 @@ git() ->
 %% Every git the daemon runs ignores replace refs, hooks and an fsmonitor,
 %% whatever a repository's settings say.
 run(Git, Args, Ms) ->
-    shikisha_admission:output(Git, ?HARDENED ++ [chars(Arg) || Arg <- Args], ?OUT_MAX, Ms).
+    run(Git, Args, Ms, ?OUT_MAX).
+
+run(Git, Args, Ms, Max) ->
+    shikisha_admission:output(Git, ?HARDENED ++ [chars(Arg) || Arg <- Args], Max, Ms).
 
 chars(Arg) when is_list(Arg) -> Arg;
 chars(Arg) when is_binary(Arg) -> unicode:characters_to_list(Arg).

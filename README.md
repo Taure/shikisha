@@ -231,11 +231,12 @@ shikisha fetches, makes a git worktree beside the repository on a branch
 `flow/<stamp>` from the remote's default branch as the fetch found it (from
 `main` without a remote, never from the branch you have checked out; a
 failed fetch stops the flow), and the author implements
-the plan there, commits and runs the checks. The reviewer reads the report
+the plan there and runs the checks, and shikisha commits what it leaves.
+The reviewer reads the report
 and the diff, which shikisha writes for it, so it runs nothing. Approve at
 the gate and shikisha itself pushes the branch and opens the pull request
 with `gh`, titled from the author's `PR:` line; its URL is the eleventh
-field of `shikisha flows`. An author that committed nothing stops at the
+field of `shikisha flows`. An author that changed nothing stops at the
 gate as `no_changes`, and approving that ends the flow without a pull
 request. The worktree stays for you
 to remove. `flow build DIR TEXT` builds from a text instead of a plan.

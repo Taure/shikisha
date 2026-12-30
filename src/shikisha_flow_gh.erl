@@ -1,6 +1,6 @@
 -module(shikisha_flow_gh).
 
--export([pr/1, checks/1, state/1, merge/1, open/4, opened/1, classify/1, command/0]).
+-export([pr/1, repo/1, checks/1, state/1, merge/1, open/4, opened/1, classify/1, command/0]).
 
 -define(GH_MS, 30000).
 -define(MERGE_MS, 60000).
@@ -8,6 +8,10 @@
 -define(NAME_BYTES, 200).
 -define(PR,
     ~B"^https://github\.com/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_.][A-Za-z0-9_.-]{0,99}/pull/[1-9][0-9]{0,9}\z"
+).
+
+-define(REPO,
+    ~B"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_.][A-Za-z0-9_.-]{0,99}?)(?:\.git)?/?\z"
 ).
 
 -type checks() :: none | pending | pass | {fail, [binary()]}.
@@ -48,6 +52,24 @@ checks(Url) ->
             end;
         {error, Reason} ->
             {error, Reason}
+    end.
+
+%% The `owner/name` of a repository of github.com, from the URL of a remote.
+-spec repo(binary()) -> {ok, binary()} | error.
+repo(Url) ->
+    case re:run(Url, ?REPO, [{capture, all_but_first, binary}]) of
+        {match, [Repo]} when is_binary(Repo) -> named_repo(Repo);
+        _ -> error
+    end.
+
+named_repo(Repo) ->
+    [_Owner, Name] = binary:split(Repo, ~"/"),
+    Bad =
+        lists:member(Name, [~".", ~".."]) orelse
+            binary:longest_common_suffix([Name, ~".git"]) =:= 4,
+    case Bad of
+        true -> error;
+        false -> {ok, Repo}
     end.
 
 %% Checks that failed or were cancelled fail the pull request; any still
@@ -136,19 +158,21 @@ merge(Url) ->
         {error, _Reason} -> {error, ~"gh could not be run"}
     end.
 
-%% Opens the pull request of a flow's branch, from the worktree so that gh
-%% reads its repository, and answers its URL. A pull request that is
+%% Opens the pull request of a flow's branch in the repository `Repo`
+%% (`owner/name`), from `/` so that gh runs no git in a worktree, and
+%% answers its URL. A pull request that is
 %% already open for the branch is that one.
 -spec open(binary(), binary(), binary(), binary()) -> {ok, binary()} | {error, binary()}.
-open(Dir, <<"flow/", _/binary>> = Branch, Title, Body) ->
+open(Repo, <<"flow/", _/binary>> = Branch, Title, Body) ->
     Args = [
         ~"pr",
         ~"create",
+        <<"--repo=", Repo/binary>>,
         <<"--head=", Branch/binary>>,
         <<"--title=", Title/binary>>,
         <<"--body-file=", Body/binary>>
     ],
-    case gh(Args, ?MERGE_MS, Dir) of
+    case gh(Args, ?MERGE_MS) of
         {ok, _Status, Out} ->
             case opened(Out) of
                 {ok, Url} -> {ok, Url};
@@ -157,7 +181,7 @@ open(Dir, <<"flow/", _/binary>> = Branch, Title, Body) ->
         {error, _Reason} ->
             {error, ~"gh could not be run"}
     end;
-open(_Dir, _Branch, _Title, _Body) ->
+open(_Repo, _Branch, _Title, _Body) ->
     {error, ~"not a branch of a flow"}.
 
 %% The last line of what gh printed that is a pull request's URL.

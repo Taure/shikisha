@@ -1364,6 +1364,7 @@ flow_build(Config) ->
     Origin = git_repo(Config, "origin"),
     Clone = bin(filename:join(config(priv_dir, Config), "clone")),
     _ = sh(["git clone -q ", Origin, " ", Clone]),
+    github(Clone, Origin),
     {ok, Flow} = shikisha:start_flow(#{kind => build, cwd => Clone, task => ~"add x"}),
     #{
         kind := build,
@@ -1403,6 +1404,7 @@ flow_task(Config) ->
     Origin = git_repo(Config, "task-origin"),
     Clone = bin(filename:join(config(priv_dir, Config), "task-clone")),
     _ = sh(["git clone -q ", Origin, " ", Clone]),
+    github(Clone, Origin),
     {error, invalid_agent} = shikisha:start_flow(#{
         kind => task, cwd => Clone, task => ~"x", author => ~"nobody"
     }),
@@ -1461,6 +1463,7 @@ flow_ship(Config) ->
     Origin = git_repo(Config, "ship-origin"),
     Clone = bin(filename:join(config(priv_dir, Config), "ship-clone")),
     _ = sh(["git clone -q ", Origin, " ", Clone]),
+    github(Clone, Origin),
     {ok, Still} = shikisha:start_flow(#{kind => build, cwd => Clone, task => ~"change nothing"}),
     #{reason := no_changes, files := [~"report-1.md"], branch := Unused} = flow(Still, at_gate),
     ok = shikisha:decide(Still, approve),
@@ -1481,7 +1484,7 @@ flow_ship(Config) ->
     #{reason := no_checks, pr := ~"https://github.com/o/r/pull/1"} = flow(Flow, at_gate),
     {ok, Created} = file:read_file(filename:join(Gh, "created")),
     [_, Second] = binary:split(Created, ~"\n", [global, trim_all]),
-    ?assertMatch(<<"pr create --head=flow/", _/binary>>, Second),
+    ?assertMatch(<<"pr create --repo=o/r --head=flow/", _/binary>>, Second),
     ?assertNotEqual(nomatch, binary:match(Second, ~" --title=feat: add x --body-file=")),
     ok = shikisha:decide(Flow, {reject, ~"done"}),
     until(fun() -> shikisha:sessions() =:= [] end).
@@ -1503,6 +1506,7 @@ flow_land(Config) ->
     Origin = git_repo(Config, "land-origin"),
     Clone = bin(filename:join(config(priv_dir, Config), "land-clone")),
     _ = sh(["git clone -q ", Origin, " ", Clone]),
+    github(Clone, Origin),
     {ok, Flow} = shikisha:start_flow(#{kind => task, cwd => Clone, task => ~"land it"}),
     _ = flow(Flow, at_gate),
     ok = shikisha:decide(Flow, approve),
@@ -1524,7 +1528,11 @@ flow_land(Config) ->
     ok = shikisha:decide(Flow, {back, ~"fix ct"}),
     until(fun() -> authoring(shikisha:flow(Flow)) end),
     #{sessions := #{author := Fixer}} = shikisha:flow(Flow),
-    until(fun() -> said(Fixer, ~"push the branch to origin: the pull request follows it") end),
+    until(fun() -> said(Fixer, ~"and pushes the branch, and the pull request follows it") end),
+    %% The fix comes to the gate with its diff, and is pushed on approve.
+    #{round := 2, reason := ready, files := Fixed} = flow(Flow, at_gate),
+    ?assert(lists:member(~"diff-2.md", Fixed)),
+    ok = shikisha:decide(Flow, approve),
     #{round := 2, reason := green} = flow(Flow, at_gate),
     Write("merge_fails", ~""),
     ok = shikisha:decide(Flow, merge),
@@ -1542,6 +1550,8 @@ flow_land(Config) ->
     #{reason := no_checks} = flow(Quiet, at_gate),
     Write("view.json", ~"{\"state\":\"MERGED\",\"mergeable\":\"UNKNOWN\"}"),
     ok = shikisha:decide(Quiet, {back, ~"again"}),
+    #{reason := ready} = flow(Quiet, at_gate),
+    ok = shikisha:decide(Quiet, approve),
     #{reason := merged} = flow(Quiet, done),
     Write("checks_broken", ~""),
     {ok, Blind} = shikisha:start_flow(#{kind => task, cwd => Clone, task => ~"land it"}),
@@ -1561,6 +1571,7 @@ flow_plan_fresh(Config) ->
     Origin = git_repo(Config, "fresh-origin"),
     Clone = bin(filename:join(config(priv_dir, Config), "fresh-clone")),
     _ = sh(["git clone -q ", Origin, " ", Clone]),
+    github(Clone, Origin),
     Newest = commit(Origin, "main", "newer"),
     _ = commit(Clone, "feature", "mine"),
     {ok, Plan} = shikisha:start_flow(#{cwd => Clone, task => ~"add x"}),
@@ -1804,6 +1815,14 @@ flow_build_refused(_Config) ->
 
 git_repo(Config, Name) ->
     init_repo(filename:join(config(priv_dir, Config), Name)).
+
+%% A clone whose origin reads as a repository of github.com, as gh is told
+%% it by name, while git reaches the local one.
+github(Clone, Origin) ->
+    Url = "https://github.com/o/r",
+    _ = sh(["git -C ", Clone, " remote set-url origin ", Url]),
+    _ = sh(["git -C ", Clone, " config url.", Origin, ".insteadOf ", Url]),
+    ok.
 
 init_repo(Repo) ->
     ok = filelib:ensure_path(Repo),

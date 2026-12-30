@@ -24,7 +24,7 @@ console is a client that attaches over a unix socket and can detach.
   permission request, and sends no prompt until pi lists the gate.
 - `shikisha_sandbox`: the box pi's commands run in (`docs/adr/0001-sandbox.md`):
   `bwrap` built from an allow list, no network, only the session's directory
-  and a flow's git refs written. `box/3` decides at each spawn whether a
+  written and the repository read only. `box/3` decides at each spawn whether a
   session gets one and what the operator's standing order lets through;
   `check/1` proves for each box that the network, `/mnt` and the host's
   sockets stay out.
@@ -294,17 +294,27 @@ console is a client that attaches over a unix socket and can detach.
   only after the operator's `approve`: `git push` of a branch named
   `flow/` and nothing else, never with force, then `gh pr create` with the
   title read from the reports (never one that starts with `-`) and the body
-  in `pr.md`. An author that committed nothing gets a `no_changes` gate and
-  no pull request. Keep `branch_test_`, `opened_test_` and `flow_ship`
+  in `pr.md`. The flow, not the author, commits what an author leaves
+  when its step ends (`shikisha_flow_git:commit/2`, hooks off), never
+  with a gitlink in the index: git runs a nested repository's own settings
+  to see whether it is dirty; a failed commit takes the index back to
+  `HEAD`. A send-back of an open pull request comes to the gate with its
+  diff and is pushed only on approve. The gate's diff is of commits, and
+  the push only of the commit it showed (`push/3`); no diff, or a
+  `commit_failed` gate, cannot be approved. `gh pr create` runs from `/`
+  with `--repo`. An author that
+  changed nothing gets a `no_changes` gate and no pull request. Keep
+  `branch_test_`, `opened_test_`, `commit_test`, `nested_test`,
+  `gitlink_test`, `flood_test`, `shown_test`, `flow_ship` and `flow_land`
   passing.
 - A box is an allow list, never `--ro-bind / /`: no `/mnt` (`cmd.exe` on
   WSL), `/run` or `/var` (docker and session-bus sockets), home only for the
   toolchains, git's settings and the rebar3 cache, read only,
-  `--unshare-all`, so no network, and `--clearenv`. Of a repository a box
-  writes only the objects, the refs under `refs/heads/flow/` and a
-  worktree's own git directory; its config, hooks, other refs and the files
-  that say where the git directories are stay read only, and so do the
-  files of the session's directory that load by themselves. Every path is
+  `--unshare-all`, so no network, and `--clearenv`. A box writes nothing
+  of a repository, a checkout's `.git` or a worktree's repository: git
+  trusts a loose object whose content does not match its name. The files
+  of the session's directory that load by themselves stay read only too.
+  Every path is
   read with its links followed (`real/1`), a worktree's git directories
   only when they agree with one another (`git/1`), and nothing above home
   or a toolchain, nor what holds a socket, is written (`safe/1`): what a
@@ -313,9 +323,7 @@ console is a client that attaches over a unix socket and can detach.
   and never with `-try`. The directory is the top of a repository with no
   other one under it. Each box is checked before it is given. Keep
   `safe_test`, `git_test`, `written_test`, `mounted_test_` and the live
-  `worktree_test_` passing. The box writes shared objects (ADR 0001), so
-  no config turns it on yet. A
-  conductor never gets one: its MCP server needs the socket. A build
+  `worktree_test_` passing. A conductor never gets one: its MCP server needs the socket. A build
   fetches its dependencies (`shikisha_flow_git:deps/1`) before its author
   starts, outside the box, from the worktree as it came from the remote.
 - The daemon's git ignores replace refs, hooks and an fsmonitor

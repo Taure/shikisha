@@ -24,7 +24,7 @@ Three flows to start with:
 | Flow | Steps | Ends with |
 | --- | --- | --- |
 | `plan` | author writes `plan.md`, reviewer answers with a review | an accepted plan at the gate |
-| `build` | author implements a plan, commits and runs the repo's pre-push checks; reviewer reviews the diff; shikisha pushes and opens the PR | a PR at the gate |
+| `build` | author implements a plan and runs the repo's pre-push checks; shikisha commits; reviewer reviews the diff; shikisha pushes and opens the PR | a PR at the gate |
 | `task` | a build without the reviewer: the author's report and the diff go straight to the gate | a PR at the gate |
 | `review` | reviewer only, on a branch or a PR | the review at the gate |
 
@@ -301,24 +301,37 @@ with its output.
 The flow's files are in `.shikisha/flows/` of the worktree:
 
     plan.md          the approved plan, copied from the plan flow
-    report-1.md      what the author did, its commits and checks
-    diff-1.md        `git diff <base>`, written by the flow
+    report-1.md      what the author did and its checks
+    diff-1.md        `git diff <base> <head>`, written by the flow
     review-1.md
     pr.md            the pull request's body, written by the flow
     push-1.md        what a failed push or `gh pr create` said
+    commit-1.md      what a failed commit said
 
-The author commits and runs the repository's checks, and does not push.
-Its report starts with a line `PR: <title>`, a conventional commit. An
-author that committed nothing goes to the gate as `no_changes`, without a
+The author runs the repository's checks and neither commits nor pushes:
+its commands may run in a box that cannot write the repository
+(`docs/adr/0001-sandbox.md`). Its report starts with a line `PR: <title>`,
+a conventional commit. When its step ends the flow commits everything git
+does not ignore in the worktree with that title, hooks off; a commit that
+fails writes `commit-N.md` and goes to the gate as `commit_failed`. An
+author that changed nothing goes to the gate as `no_changes`, without a
 review: approving ends the flow `done` with no pull request, as a question
 that reading answered should. The reviewer reads the report and the diff
 and runs nothing, so a reviewer in a mode that asks is never stopped by a
-request. `REVISE` asks the author to fix, commit and report again.
+request. `REVISE` asks the author to fix and report again. Sent back after
+its pull request is open, the author fixes the worktree, the flow commits
+it and comes to the gate as `ready` with the new diff, and approving pushes
+the branch again. A worktree that holds another git repository is not
+committed. A failed commit cannot be approved, and neither can a gate whose
+diff could not be made: send it back or reject it.
 
 Approving at the gate moves the flow to `pushing`, where the daemon itself,
 not an agent, runs `git push --set-upstream origin flow/<stamp>` from the
-worktree and then `gh pr create --head=flow/<stamp> --title=... --body-file=pr.md`
-there. Only a branch named `flow/` is pushed, and never with force. The
+worktree and then `gh pr create --repo=<owner>/<name> --head=flow/<stamp>
+--title=... --body-file=pr.md` from `/`, the repository read from origin's
+URL, which has to be one of github.com. Only a branch named `flow/` is
+pushed, never with force, and only at the commit whose diff the gate
+showed. The
 title is the last `PR:` line of the reports (one that starts with `-` is
 not taken), else the last commit's subject, else the first line of the
 task; the body is the reports. The URL `gh` prints is taken only through

@@ -2,9 +2,9 @@
 -moduledoc """
 The box an agent's commands run in (`docs/adr/0001-sandbox.md`): `bwrap`
 on Linux, for pi, whose gate runs each `bash`, `write` and `edit` call in
-it. The box is built from an allow list: the system and the toolchains to
-read, the session's directory and a flow's own git refs and objects to
-write, and no network, no `/mnt`, no `/run` and no home beyond that.
+it. The box is built from an allow list: the system, the toolchains and
+the repository to read, the session's directory to write, and no network,
+no `/mnt`, no `/run` and no home beyond that.
 
 `box/3` decides, when a session's CLI is spawned, whether it gets a box and
 which calls the operator's standing order lets through. `args/1` is pure.
@@ -66,8 +66,6 @@ box(pi, Cwd, none) ->
             guarded => guarded(Home)
         },
         ok ?= safe(Spec),
-        ok = prepared(Git),
-        ok ?= held(Git),
         Command = [Bwrap | args(Spec)],
         ok ?= check(Command),
         #{command => Command, allow => allowed(maps:get(allow, Config, [])), cwd => Dir}
@@ -113,49 +111,17 @@ args(#{home := Home, cwd := Cwd, git := Git, links := Links, env := Env, loaded 
         [Arg || {Name, Value} <- Env, Arg <- ["--setenv", Name, Value]] ++
         ["--unshare-all", "--new-session", "--die-with-parent", "--chdir", Cwd].
 
-%% A checkout's `.git` is read only: its index and `HEAD` sit beside its
-%% config and hooks, so it cannot be written in part. A worktree writes its
-%% own git directory, the objects and the refs of flows; the rest of the
-%% repository, and the files that say where its git directories are, stay
-%% read only.
+%% The repository is read only: a box writes no object, ref, setting or
+%% hook, and the flow commits what the author leaves (`docs/adr/0001-sandbox.md`).
+%% A worktree's `.git` file sits in the directory the box writes, so it is
+%% mounted over itself.
 -spec repository(git()) -> [string()].
 repository(none) ->
     [];
 repository({checkout, Dot}) ->
     fixed(Dot);
-repository({worktree, Dot, Own, Common} = Git) ->
-    fixed(Dot) ++
-        ro(Common) ++
-        [Arg || Path <- written(Git), Arg <- rw(Path)] ++
-        [Arg || Name <- pointers(), Arg <- fixed(join(Own, Name))].
-
-%% What a worktree's commands write: the objects, the refs of flows and
-%% their logs, and its own git directory, which lies under the repository's
-%% and so comes last.
--spec written(git()) -> [string()].
-written({worktree, _Dot, Own, Common}) ->
-    [join(Common, Path) || Path <- ["objects", "refs/heads/flow", "logs/refs/heads/flow"]] ++
-        [Own];
-written(_Git) ->
-    [].
-
-pointers() ->
-    ["gitdir", "commondir", "config.worktree"].
-
-%% git reads a worktree's `config.worktree` when the repository asks for
-%% it. It is made empty where it is missing, so that it can be mounted read
-%% only and the agent cannot write it.
-%% The files a worktree's box mounts from its own git directory, which the
-%% box writes, are files and not links.
--spec held(git()) -> ok | {error, unsafe}.
-held({worktree, Dot, Own, _Common}) ->
-    Files = [Dot | [join(Own, Name) || Name <- pointers()]],
-    case [File || File <- Files, kind(File) =/= regular] of
-        [] -> ok;
-        _ -> {error, unsafe}
-    end;
-held(_Git) ->
-    ok.
+repository({worktree, Dot, _Own, Common}) ->
+    fixed(Dot) ++ ro(Common).
 
 kind(Path) ->
     case file:read_link_info(Path) of
@@ -211,13 +177,6 @@ below([{Dir, Depth} | Rest], Seen) ->
         {error, _} ->
             error
     end.
-
--spec prepared(git()) -> ok.
-prepared({worktree, _Dot, Own, _Common}) ->
-    _ = file:write_file(join(Own, "config.worktree"), <<>>, [exclusive]),
-    ok;
-prepared(_Git) ->
-    ok.
 
 -spec join(string(), string()) -> string().
 join("/", Name) -> [$/ | Name];
@@ -321,18 +280,17 @@ home() ->
     end.
 
 -doc """
-Whether a box may write what the spec names: never `/`, the home directory
-or a directory above it, never a toolchain the box reads, and never a
-guarded path (`guarded/1`), nor a directory above or below one of those,
-so that a `.git` file a session points elsewhere cannot widen the next box
-beyond its own repository.
+Whether a box may write the session's directory: never `/`, the home
+directory or a directory above it, never a toolchain the box reads, and
+never a guarded path (`guarded/1`), nor a directory above or below one of
+those.
 """.
 -spec safe(spec()) -> ok | {error, unsafe}.
-safe(#{home := Home, cwd := Cwd, git := Git, guarded := Guarded}) ->
+safe(#{home := Home, cwd := Cwd, guarded := Guarded}) ->
     Kept = [join(Home, Path) || Path <- tools()] ++ Guarded,
     Unsafe = [
         Path
-     || Path <- [Cwd | written(Git)],
+     || Path <- [Cwd],
         Path =:= "/" orelse within(Home, Path) orelse
             [Other || Other <- Kept, within(Other, Path) orelse within(Path, Other)] =/= []
     ],

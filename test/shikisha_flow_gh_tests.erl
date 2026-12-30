@@ -52,8 +52,27 @@ opened_test_() ->
 branch_test_() ->
     [
         ?_assertMatch({error, _}, shikisha_flow_gh:open(~"/tmp", ~"main", ~"t", ~"/tmp/b")),
-        ?_assertMatch({error, _}, shikisha_flow_git:push(~"/tmp", ~"main")),
-        ?_assertMatch({error, _}, shikisha_flow_git:push(~"/tmp", ~"--force"))
+        ?_assertMatch({error, _}, shikisha_flow_git:push(~"/tmp", ~"main", ~"HEAD")),
+        ?_assertMatch({error, _}, shikisha_flow_git:push(~"/tmp", ~"--force", ~"HEAD"))
+    ].
+
+repo_test_() ->
+    [
+        ?_assertEqual({ok, ~"o/r"}, shikisha_flow_gh:repo(~"https://github.com/o/r")),
+        ?_assertEqual({ok, ~"o/r"}, shikisha_flow_gh:repo(~"https://github.com/o/r.git")),
+        ?_assertEqual(
+            {ok, ~"Taure/shi.ki"}, shikisha_flow_gh:repo(~"git@github.com:Taure/shi.ki.git")
+        ),
+        ?_assertEqual({ok, ~"o/r"}, shikisha_flow_gh:repo(~"ssh://git@github.com/o/r.git")),
+        ?_assertEqual(error, shikisha_flow_gh:repo(~"https://example.com/o/r")),
+        ?_assertEqual(error, shikisha_flow_gh:repo(~"https://github.com/o/r/x")),
+        ?_assertEqual(error, shikisha_flow_gh:repo(~"https://github.com/-o/r")),
+        ?_assertEqual(error, shikisha_flow_gh:repo(~"/srv/origin")),
+        ?_assertEqual(error, shikisha_flow_gh:repo(~"https://github.com/o/..")),
+        ?_assertEqual(error, shikisha_flow_gh:repo(~"https://github.com/o/.")),
+        ?_assertEqual(error, shikisha_flow_gh:repo(~"https://github.com/o/.git")),
+        ?_assertEqual(error, shikisha_flow_gh:repo(~"https://github.com/o/b.git.git")),
+        ?_assertEqual(error, shikisha_flow_gh:repo(~"https://github.com/o/r\n"))
     ].
 
 classify_test_() ->

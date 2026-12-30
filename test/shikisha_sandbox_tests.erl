@@ -50,21 +50,15 @@ written_test() ->
     Tree = "/home/u/ai/r-flow-1",
     ?assert(pair(["--bind-try", Tree, Tree], Args)),
     ?assertNot(pair(["--bind-try", Common, Common], Args)),
+    %% The repository is read only whole: no object, ref, setting or hook
+    %% is written, and its own git directory with it.
     Read = index(["--ro-bind-try", Common, Common], Args),
     ?assert(Read > index(["--bind-try", Tree, Tree], Args)),
     [
-        ?assert(index(["--bind-try", Path, Path], Args) > Read)
-     || Path <- [
-            Common ++ "/objects",
-            Common ++ "/refs/heads/flow",
-            Common ++ "/logs/refs/heads/flow",
-            Own
-        ]
+        ?assertNot(lists:member(Path, Args))
+     || Path <- [Common ++ "/objects", Common ++ "/refs/heads/flow", Own]
     ],
-    [
-        ?assert(index(["--ro-bind", Path, Path], Args) > index(["--bind-try", Own, Own], Args))
-     || Path <- [Own ++ "/gitdir", Own ++ "/commondir", Own ++ "/config.worktree"]
-    ],
+    ?assertEqual(1, length([bind || "--bind-try" <- Args])),
     ?assert(index(["--ro-bind", Tree ++ "/.git"], Args) > index(["--bind-try", Tree], Args)),
     %% Only the files that load by themselves and were there are mounted,
     %% and never with `-try`: a link planted later is never followed.
@@ -103,14 +97,6 @@ safe_test() ->
             "/home/u/.pi",
             "/run/user",
             "/run/user/1000/x"
-        ]
-    ],
-    [
-        ?assertEqual({error, unsafe}, shikisha_sandbox:safe((spec())#{git := Git}))
-     || Git <- [
-            {worktree, "/x/.git", "/home", "/a/.git"},
-            {worktree, "/x/.git", "/home/u", "/home/u/.git"},
-            {worktree, "/x/.git", "/a/.git/worktrees/b", "/home/u/.local/bin/.git"}
         ]
     ].
 
@@ -195,10 +181,6 @@ mounted() ->
         ok = file:make_symlink("../..", Tree ++ "/.claude"),
         ?assertEqual(none, boxed(Tree)),
         ok = file:delete(Tree ++ "/.claude"),
-        ok = file:delete(Own ++ "/config.worktree"),
-        ok = file:make_symlink("/etc/hostname", Own ++ "/config.worktree"),
-        ?assertEqual(none, boxed(Tree)),
-        ok = file:delete(Own ++ "/config.worktree"),
         ?assertMatch(#{command := _}, boxed(Tree)),
         %% Another repository under the directory.
         ok = filelib:ensure_path(Tree ++ "/sub/.git"),
@@ -298,9 +280,7 @@ worktree_test_() ->
     end.
 
 worktree(Bwrap, Git) ->
-    Made = tmp(),
-    ok = file:make_dir(Made),
-    {ok, Dir} = shikisha_sandbox:real(Made),
+    Dir = tmp(),
     Repo = Dir ++ "/r",
     Tree = Dir ++ "/r-flow-1",
     try
@@ -322,15 +302,18 @@ worktree(Bwrap, Git) ->
                 Boxed = fun(Script) ->
                     shikisha_admission:output(Bwrap, Args ++ ["--", "/bin/sh", "-c", Script])
                 end,
-                Commit =
-                    "git -c user.name=t -c user.email=t@example.com commit --quiet "
-                    "--allow-empty -m work && echo committed",
-                ?assertEqual(~"committed\n", Boxed(Commit)),
+                %% git reads the repository and writes nothing of it: the
+                %% flow commits what the author leaves.
+                ?assertEqual(~"read\n", Boxed("git log --oneline -1 >/dev/null && echo read")),
                 [
                     ?assertEqual(
                         ~"refused\n", Boxed("{ " ++ Script ++ "; } 2>/dev/null || echo refused")
                     )
                  || Script <- [
+                        "git -c user.name=t -c user.email=t@example.com commit --quiet "
+                        "--allow-empty -m work",
+                        "git update-ref refs/heads/flow/1 HEAD~0",
+                        "echo x > ../r/.git/objects/x",
                         "git update-ref refs/heads/main HEAD",
                         "git update-ref refs/replace/x HEAD",
                         "echo x >> ../r/.git/config",
@@ -354,7 +337,7 @@ worktree(Bwrap, Git) ->
                 ),
                 {ok, Main} = file:read_file(Repo ++ "/.git/refs/heads/main"),
                 {ok, Flow} = file:read_file(Repo ++ "/.git/refs/heads/flow/1"),
-                ?assertNotEqual(Main, Flow)
+                ?assertEqual(Main, Flow)
         end
     after
         application:unset_env(shikisha, sandbox),
@@ -367,8 +350,12 @@ target(Path) ->
         _ -> none
     end.
 
+%% A new directory under /tmp by its real path: on macOS /tmp is a link.
 tmp() ->
-    "/tmp/" ++ name().
+    Made = "/tmp/" ++ name(),
+    ok = file:make_dir(Made),
+    {ok, Dir} = shikisha_sandbox:real(Made),
+    Dir.
 
 name() ->
     "shikisha-box-" ++ integer_to_list(erlang:unique_integer([positive])).
