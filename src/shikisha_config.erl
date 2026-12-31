@@ -16,6 +16,8 @@
         | invalid_model
         | invalid_mode
         | {invalid_key, binary()}
+        | missing_key
+        | invalid_entry
         | same_family
     }.
 -type invalid() :: #{key() | conductor => [problem()]}.
@@ -374,8 +376,8 @@ flows(_Json, _Families) ->
 %% A pair whose two models are of one family is no pair: a review by the
 %% model that wrote the work is no review.
 pair(#{} = Json, Families) ->
-    Author = entry(author, maps:get(~"author", Json, missing)),
-    Reviewer = entry(reviewer, maps:get(~"reviewer", Json, missing)),
+    Author = pair_entry(author, maps:find(~"author", Json)),
+    Reviewer = pair_entry(reviewer, maps:find(~"reviewer", Json)),
     Invalid = [
         {Role, Reason}
      || {Role, {error, Reason}} <- [{author, Author}, {reviewer, Reviewer}]
@@ -390,7 +392,12 @@ pair(#{} = Json, Families) ->
             {error, Invalid}
     end;
 pair(_Json, _Families) ->
-    {error, [{author, invalid_agent}, {reviewer, invalid_agent}]}.
+    {error, [{pair, invalid_entry}]}.
+
+pair_entry(_Role, error) ->
+    {error, missing_key};
+pair_entry(Role, {ok, Given}) ->
+    entry(Role, Given).
 
 %% The settings take effect: the models the file names may be given, as
 %% well as those listed for each agent.
@@ -449,11 +456,13 @@ allow(Agent, Given, Models) ->
 %% exactly `agent`, optional `model` and optional `mode`. A name from a peer or
 %% a file is matched against the closed set of agents.
 -spec role(term()) -> {ok, role()} | error.
-role(Value) ->
-    case entry(author, Value) of
+role(Name) when is_atom(Name); is_binary(Name) ->
+    case entry(author, Name) of
         {ok, Role} -> {ok, Role};
         {error, _Reason} -> error
-    end.
+    end;
+role(_Name) ->
+    error.
 
 %% One role checked for the place it fills. A reviewer must be able to ask
 %% before it changes anything; a conductor may use a classifier mode.
@@ -476,9 +485,13 @@ entry(Role, #{} = Json) ->
                     error -> absent;
                     {ok, Given} -> {present, Given}
                 end,
-            Agent = maps:get(~"agent", Json, missing),
-            Model = maps:get(~"model", Json, <<>>),
-            check(Role, Agent, Model, Mode)
+            case maps:find(~"agent", Json) of
+                error ->
+                    {error, missing_key};
+                {ok, Agent} ->
+                    Model = maps:get(~"model", Json, <<>>),
+                    check(Role, Agent, Model, Mode)
+            end
     end;
 entry(_Role, _Value) ->
     {error, invalid_agent}.
@@ -536,11 +549,15 @@ mode(Role, Agent, {present, Chosen}) when is_binary(Chosen) ->
 mode(_Role, _Agent, {present, _Chosen}) ->
     {error, invalid_mode}.
 
-asks(reviewer, claude, ~"default") -> true;
-asks(reviewer, vibe, ~"ask") -> true;
-asks(reviewer, pi, ~"ask") -> true;
-asks(reviewer, _Agent, _Chosen) -> false;
-asks(_Role, _Agent, _Chosen) -> true.
+asks(Role, Agent, Chosen) when Role =:= author; Role =:= reviewer ->
+    asking(Agent, Chosen);
+asks(conduct, _Agent, _Chosen) ->
+    true.
+
+asking(claude, ~"default") -> true;
+asking(vibe, ~"ask") -> true;
+asking(pi, ~"ask") -> true;
+asking(_Agent, _Chosen) -> false.
 
 role_map(Agent, Model, absent) ->
     #{agent => Agent, model => Model};

@@ -203,6 +203,8 @@ call(Pid, Request, Ms) ->
         | invalid_model
         | invalid_mode
         | invalid_key
+        | missing_key
+        | invalid_entry
         | invalid_size
         | same_family}.
 roles(#{kind := conduct}) ->
@@ -218,7 +220,7 @@ roles(#{kind := conduct}) ->
 roles(Opts) ->
     maybe
         {ok, Key} ?= key(Opts),
-        {ok, Pair} ?= configured(shikisha_config:pair(Key)),
+        Pair = shikisha_config:pair(Key),
         {ok, Author} ?= given(author, Opts, Pair),
         {ok, Reviewer} ?= given(reviewer, Opts, Pair),
         ok ?= listed(Author),
@@ -230,11 +232,6 @@ roles(Opts) ->
         end
     end.
 
-configured({error, Reasons}) ->
-    {error, refused(Reasons)};
-configured(#{author := _, reviewer := _} = Pair) ->
-    {ok, Pair}.
-
 refused([{_Role, Reason} | _]) ->
     refused_reason(Reason);
 refused(_Reasons) ->
@@ -244,6 +241,8 @@ refused_reason({invalid_key, _Key}) -> invalid_key;
 refused_reason(invalid_agent) -> invalid_agent;
 refused_reason(invalid_model) -> invalid_model;
 refused_reason(invalid_mode) -> invalid_mode;
+refused_reason(missing_key) -> missing_key;
+refused_reason(invalid_entry) -> invalid_entry;
 refused_reason(same_family) -> same_family;
 refused_reason(_Reason) -> invalid_agent.
 
@@ -270,8 +269,13 @@ given(Role, Opts, Pair) ->
                 error -> {error, invalid_agent}
             end;
         #{} ->
-            {ok, maps:get(Role, Pair)}
+            configured_given(Role, Pair)
     end.
+
+configured_given(_Role, {error, Reasons}) ->
+    {error, refused(Reasons)};
+configured_given(Role, #{author := _, reviewer := _} = Pair) ->
+    {ok, maps:get(Role, Pair)}.
 
 listed(#{model := <<>>}) ->
     ok;

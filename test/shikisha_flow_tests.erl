@@ -97,7 +97,7 @@ configured_roles_test() ->
                 ~"reviewer" => ~"vibe"
             },
             ~"large" => #{
-                ~"author" => #{~"agent" => ~"claude", ~"mode" => ~"auto"},
+                ~"author" => #{~"agent" => ~"claude", ~"mode" => ~"default"},
                 ~"reviewer" => #{~"agent" => ~"vibe", ~"mode" => ~"ask"}
             }
         },
@@ -111,12 +111,28 @@ configured_roles_test() ->
             shikisha_flow:roles(#{kind => build, size => small})
         ),
         ?assertEqual(
+            {ok, #{
+                author => #{agent => opencode, model => <<>>},
+                reviewer => #{agent => vibe, model => <<>>}
+            }},
+            shikisha_flow:roles(#{
+                kind => build,
+                size => small,
+                author => ~"opencode",
+                reviewer => ~"vibe"
+            })
+        ),
+        ?assertEqual(
+            {error, invalid_mode},
+            shikisha_flow:roles(#{kind => build, size => small, author => ~"opencode"})
+        ),
+        ?assertEqual(
             {error, same_family},
             shikisha_flow:roles(#{kind => build, size => medium})
         ),
         ?assertEqual(
             {ok, #{
-                author => #{agent => claude, model => <<>>, mode => ~"auto"},
+                author => #{agent => claude, model => <<>>, mode => ~"default"},
                 reviewer => #{agent => vibe, model => <<>>, mode => ~"ask"}
             }},
             shikisha_flow:roles(#{kind => build, size => large})

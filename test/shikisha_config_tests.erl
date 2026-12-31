@@ -17,6 +17,7 @@ role_test_() ->
         ?_assertEqual(error, shikisha_config:role(~"opencode:--yolo")),
         ?_assertEqual(error, shikisha_config:role(~"opencode:a b")),
         ?_assertEqual(error, shikisha_config:role(shikisha_acp)),
+        ?_assertEqual(error, shikisha_config:role(#{~"agent" => ~"vibe"})),
         ?_assertEqual(error, shikisha_config:role(7))
     ].
 
@@ -471,7 +472,7 @@ object_roles_test() ->
                 ~"reviewer" => #{~"agent" => ~"opencode", ~"model" => ?DEEP}
             },
             ~"small" => #{
-                ~"author" => #{~"agent" => ~"claude", ~"mode" => ~"auto"},
+                ~"author" => #{~"agent" => ~"claude", ~"mode" => ~"default"},
                 ~"reviewer" => #{~"agent" => ~"vibe", ~"mode" => ~"ask"}
             },
             ~"large" => #{
@@ -494,7 +495,7 @@ object_roles_test() ->
     ),
     ?assertEqual(
         #{
-            author => #{agent => claude, model => <<>>, mode => ~"auto"},
+            author => #{agent => claude, model => <<>>, mode => ~"default"},
             reviewer => #{agent => vibe, model => <<>>, mode => ~"ask"}
         },
         maps:get(small, Flows)
@@ -566,6 +567,31 @@ invalid_roles_test() ->
         #{small => [{author, invalid_model}]},
         Invalid(Small(#{~"agent" => ~"vibe", ~"model" => ~"a b"}, ~"opencode"))
     ),
+    ?assertEqual(
+        #{small => [{author, missing_key}]},
+        Invalid(Small(#{~"model" => ~"mistral-medium"}, ~"opencode"))
+    ),
+    ?assertEqual(
+        #{small => [{author, missing_key}]},
+        Invalid(#{~"flows" => #{~"small" => #{~"reviewer" => ~"vibe"}}})
+    ),
+    ?assertEqual(
+        #{small => [{reviewer, missing_key}]},
+        Invalid(#{~"flows" => #{~"small" => #{~"author" => ~"opencode"}}})
+    ),
+    ?assertEqual(
+        #{small => [{pair, invalid_entry}]},
+        Invalid(#{~"flows" => #{~"small" => ~"oops"}})
+    ),
+    _ = [
+        ?assertEqual(#{small => [{author, invalid_mode}]}, Invalid(AuthorRefused))
+     || AuthorRefused <- [
+            Small(Mode(~"vibe", ~"smart-approve"), ~"opencode"),
+            Small(Mode(~"claude", ~"auto"), ~"opencode"),
+            Small(Mode(~"claude", ~"acceptEdits"), ~"opencode"),
+            Small(Mode(~"claude", ~"plan"), ~"opencode")
+        ]
+    ],
     Refused = [
         {~"vibe", ~"accept-edits"},
         {~"vibe", ~"smart-approve"},
@@ -678,7 +704,7 @@ config_env_test() ->
                 ~"reviewer" => ~"vibe"
             },
             ~"large" => #{
-                ~"author" => #{~"agent" => ~"claude", ~"mode" => ~"auto"},
+                ~"author" => #{~"agent" => ~"claude", ~"mode" => ~"default"},
                 ~"reviewer" => #{~"agent" => ~"vibe", ~"mode" => ~"ask"}
             }
         },
@@ -701,7 +727,7 @@ config_env_test() ->
         ?assertEqual({error, [{pair, same_family}]}, shikisha_config:pair(medium)),
         ?assertMatch(
             #{
-                author := #{agent := claude, mode := ~"auto"},
+                author := #{agent := claude, mode := ~"default"},
                 reviewer := #{agent := vibe, mode := ~"ask"}
             },
             shikisha_config:pair(large)
