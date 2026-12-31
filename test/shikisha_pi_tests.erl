@@ -330,6 +330,96 @@ errors_test() ->
         Events
     ).
 
+quota_test() ->
+    Positive = [
+        ~"Daily quota exceeded",
+        ~"Weekly budget exhausted",
+        ~"Monthly allowance depleted",
+        ~"Monthly usage limit reached",
+        ~"You are out of credits for this month"
+    ],
+    lists:foreach(
+        fun(Message) ->
+            {Events, _, _} = feed([provider_error(Message), settled(false)], busy()),
+            ?assertMatch(#{ok := false, quota := true, reason := Message}, only_result(Events))
+        end,
+        Positive
+    ),
+    Negative = [
+        ~"429 slow down",
+        ~"rate limit exceeded",
+        ~"daily rate limit exceeded",
+        ~"token refresh failed: 429 monthly quota exceeded",
+        ~"OAuth monthly allowance exhausted",
+        ~"API key monthly quota exceeded",
+        ~"insufficient_quota: billing limit reached",
+        ~"quota exceeded",
+        ~"monthly quota available"
+    ],
+    lists:foreach(
+        fun(Message) ->
+            {Events, _, _} = feed([provider_error(Message), settled(false)], busy()),
+            ?assertNot(maps:is_key(quota, only_result(Events)))
+        end,
+        Negative
+    ).
+
+quota_retry_test() ->
+    Message = ~"Daily quota exceeded",
+    {Events, _, _} = feed(
+        [
+            provider_error(Message),
+            #{type => auto_retry_start, errorMessage => Message},
+            #{type => auto_retry_end, success => false, finalError => Message},
+            settled(false)
+        ],
+        busy()
+    ),
+    ?assertMatch(#{ok := false, quota := true}, only_result(Events)),
+
+    {Recovered, _, _} = feed(
+        [
+            provider_error(Message),
+            #{type => auto_retry_start, errorMessage => Message},
+            #{type => auto_retry_end, success => true},
+            settled(false)
+        ],
+        busy()
+    ),
+    RecoveredResult = only_result(Recovered),
+    ?assertMatch(#{ok := true, reason := ~"end_turn"}, RecoveredResult),
+    ?assertNot(maps:is_key(quota, RecoveredResult)),
+
+    {Answered, _, _} = feed(
+        [
+            provider_error(Message),
+            #{type => message_end, message => assistant([text(~"recovered")], 1, 0)},
+            settled(false)
+        ],
+        busy()
+    ),
+    ?assertMatch(#{ok := false, quota := true, reason := Message}, only_result(Answered)),
+
+    {Cancelled, _, _} = feed([provider_error(Message), settled(true)], busy()),
+    CancelledResult = only_result(Cancelled),
+    ?assertMatch(#{ok := false, reason := ~"cancelled"}, CancelledResult),
+    ?assertNot(maps:is_key(quota, CancelledResult)).
+
+prompt_quota_test() ->
+    Refused = fun(Message) ->
+        #{
+            id => ~"3",
+            type => response,
+            command => prompt,
+            success => false,
+            error => Message
+        }
+    end,
+    {Events, _, _} = feed([Refused(~"Weekly budget exhausted")], busy()),
+    ?assertMatch(#{ok := false, quota := true}, only_result(Events)),
+    {Limited, _, _} = feed([Refused(~"429 slow down")], busy()),
+    ?assertNot(maps:is_key(quota, only_result(Limited))).
+
 %% A prompt sent while a run is at work waits for its end.
 queued_test() ->
     {Out, Busy} = shikisha_pi:user(~"next", busy()),
@@ -443,6 +533,19 @@ mode_test() ->
     State = busy(),
     ?assertEqual({[], State}, shikisha_pi:mode(~"yolo", State)),
     ?assertEqual(State, shikisha_pi:code_change(State)).
+
+provider_error(Message) ->
+    #{
+        type => message_end,
+        message => (assistant([], 0, 0))#{stopReason => error, errorMessage => Message}
+    }.
+
+settled(Aborted) ->
+    #{type => agent_settled, aborted => Aborted}.
+
+only_result(Events) ->
+    [Result] = [R || {result, R} <- Events],
+    Result.
 
 %% A session of pi that has said what it is in and has a prompt at work.
 busy() ->

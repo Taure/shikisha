@@ -1050,6 +1050,79 @@ landing_gate_test() ->
     ?assertMatch({_, []}, shikisha_screen:key({char, $M}, OnPlan, [])),
     ?assertMatch({_, []}, shikisha_screen:key({char, $m}, OnPlan, [])).
 
+%% A degraded fallback can be read and rejected, never approved, built,
+%% merged, resized or sent back. This holds in the inbox and the file view,
+%% even when an old pull request or proposal is still attached.
+degraded_gate_test() ->
+    Marked = (flow(4, at_gate))#{
+        kind := conduct,
+        reason := manual_review,
+        fallback => quota,
+        pr := ~"https://github.com/o/r/pull/1",
+        proposal => #{kind => build, title => ~"add x"},
+        files := [~"review-1.md"]
+    },
+    View = (view([], []))#{flows => [Marked]},
+    Ui = (shikisha_screen:seek(ui(), View, {200, 24}))#{mode := inbox},
+    [#{kind := manual, text := Text}] = maps:get(inbox, Ui),
+    ?assertNotEqual(nomatch, binary:match(Text, ~"needs manual review and shipping")),
+    ?assertEqual(nomatch, binary:match(Text, ~"proposes")),
+    ?assertEqual(
+        ~" enter reads · x reject · esc",
+        text(lists:last(shikisha_screen:frame(Ui, View, {200, 24})))
+    ),
+    Blocked = [
+        {char, $a},
+        {char, $M},
+        {char, $b},
+        {char, $1},
+        {char, $2},
+        {char, $3},
+        {char, $s}
+    ],
+    _ = [?assertEqual({Ui, []}, shikisha_screen:key(Key, Ui, [])) || Key <- Blocked],
+    ?assertMatch(
+        {#{mode := {input, {flow_reject, 4}, ~""}}, []},
+        shikisha_screen:key({char, $x}, Ui, [])
+    ),
+    {Open, []} = shikisha_screen:key(enter, Ui, []),
+    Read = shikisha_screen:seek(Open, View, {200, 24}),
+    ?assertEqual(
+        ~" x reject · tab file · esc",
+        text(lists:last(shikisha_screen:frame(Read, View, {200, 24})))
+    ),
+    _ = [?assertEqual({Read, []}, shikisha_screen:key(Key, Read, [])) || Key <- Blocked],
+    Direct = Read#{inbox := [], pick := none},
+    ?assertEqual(
+        ~" x reject · tab file · esc",
+        text(lists:last(shikisha_screen:frame(Direct, View, {200, 24})))
+    ),
+    _ = [?assertEqual({Direct, []}, shikisha_screen:key(Key, Direct, [])) || Key <- Blocked],
+    _ = [
+        ?assertMatch(
+            [#{kind := manual}],
+            maps:get(
+                inbox,
+                shikisha_screen:seek(
+                    ui(),
+                    (view([], []))#{flows => [(flow(9, at_gate))#{reason := Reason}]},
+                    {80, 24}
+                )
+            )
+        )
+     || Reason <- [quota_exhausted, stale_report, manual_review]
+    ],
+    OrdinaryView = (view([], []))#{flows => [flow(8, at_gate)]},
+    Ordinary = (shikisha_screen:seek(ui(), OrdinaryView, {200, 24}))#{mode := inbox},
+    {Back, []} = shikisha_screen:key({char, $s}, Ordinary, []),
+    Typed = type([{paste, ~"more tests"}], Back),
+    ChangedView = (view([], []))#{flows => [(flow(8, at_gate))#{fallback => quota}]},
+    Changed = shikisha_screen:seek(Typed, ChangedView, {200, 24}),
+    ?assertMatch(
+        {#{mode := inbox, note := ~"a degraded fallback needs manual review"}, []},
+        shikisha_screen:key(enter, Changed, [])
+    ).
+
 %% `1`, `2` and `3` set the size a plan at its gate is built at; a gate
 %% says the size and the models its build runs.
 gate_size_test() ->

@@ -40,6 +40,8 @@
     round := pos_integer(),
     rounds := pos_integer(),
     reason := atom(),
+    fallback := none | quota,
+    fallback_seen := binary() | none,
     agents := #{author := shikisha_driver:agent(), reviewer := shikisha_driver:agent()},
     models := #{author := binary(), reviewer := binary()},
     modes := #{author => binary(), reviewer => binary()},
@@ -100,7 +102,11 @@
     at_capacity,
     low_memory,
     proposed,
-    closed
+    closed,
+    quota,
+    quota_exhausted,
+    stale_report,
+    manual_review
 ]).
 %% What a conductor last heard a flow it started was at.
 -define(CHILD_STATES, [
@@ -214,7 +220,8 @@ entry(#{~"id" := Id} = Json) when is_integer(Id), Id > 0, Id =< ?COUNT_MAX ->
         {ok, Author} = shikisha_driver:agent(maps:get(~"author", maps:get(~"agents", Json))),
         {ok, Reviewer} = shikisha_driver:agent(maps:get(~"reviewer", maps:get(~"agents", Json))),
         Agents = #{author => Author, reviewer => Reviewer},
-        Models = models(maps:get(~"models", Json, #{}), Author, Reviewer),
+        Fallback = fallback(maps:get(~"fallback", Json, null)),
+        Models = models(maps:get(~"models", Json, #{}), Author, Reviewer, Fallback),
         Entry = #{
             id => Id,
             kind => Kind,
@@ -226,6 +233,8 @@ entry(#{~"id" := Id} = Json) when is_integer(Id), Id > 0, Id =< ?COUNT_MAX ->
             round => bounded(maps:get(~"round", Json)),
             rounds => bounded(maps:get(~"rounds", Json)),
             reason => named(maps:get(~"reason", Json), ?REASONS),
+            fallback => Fallback,
+            fallback_seen => fallback_seen(maps:get(~"fallback_seen", Json, null)),
             agents => Agents,
             models => Models,
             modes => modes(Json, Kind, Agents, Models),
@@ -255,11 +264,17 @@ entry(_Json) ->
     error.
 
 %% A model no longer listed for its agent is left out: the role runs the
-%% agent's own. A file from before flows had models names none.
-models(Json, Author, Reviewer) when is_map(Json) ->
+%% agent's own. A marked quota fallback keeps both exact pins instead, so
+%% restore can validate them rather than silently running another model.
+models(Json, Author, Reviewer, none) when is_map(Json) ->
     #{
         author => shikisha_driver:model(Author, maps:get(~"author", Json, <<>>)),
         reviewer => shikisha_driver:model(Reviewer, maps:get(~"reviewer", Json, <<>>))
+    };
+models(Json, _Author, _Reviewer, quota) when is_map(Json) ->
+    #{
+        author => text(maps:get(~"author", Json, <<>>)),
+        reviewer => text(maps:get(~"reviewer", Json, <<>>))
     }.
 
 modes(#{~"modes" := Json}, Kind, Agents, Models) when is_map(Json) ->
@@ -288,6 +303,13 @@ checked_mode(Role, Kind, Agents, Models, Chosen) ->
     Model = maps:get(Role, Models),
     {ok, _Role} = shikisha_config:check(Placement, Agent, Model, {present, Chosen}),
     ok.
+
+fallback(null) -> none;
+fallback(~"quota") -> quota.
+
+fallback_seen(null) -> none;
+fallback_seen(<<>>) -> <<>>;
+fallback_seen(Text) -> matched(Text, ?SHA).
 
 proposal(null) ->
     none;

@@ -304,7 +304,7 @@ result(prompt, Result, State) ->
             #{~"stopReason" := Stop} when is_binary(Stop) -> Stop;
             _ -> ~""
         end,
-    ended(Reason =:= ~"end_turn", Reason, tokens(Result), State).
+    ended(Reason =:= ~"end_turn", Reason, tokens(Result), State, false).
 
 %% The tokens a turn took, as the agent counts them in the prompt's answer:
 %% its total where it gives one, otherwise what it read and wrote.
@@ -323,7 +323,7 @@ tokens(_Result) ->
 %% take it up the next time it is asked, once it is signed in again.
 -spec failed(call(), term(), state()) -> step().
 failed(prompt, Error, State) ->
-    ended(false, reason(Error), 0, State);
+    ended(false, reason(Error), 0, State, quota(Error));
 failed({session, How}, #{~"code" := Code}, State) when
     How =/= new, (Code =:= ?NOT_FOUND orelse Code =:= ?NO_METHOD)
 ->
@@ -356,17 +356,22 @@ failed(_Opening, Error, State) ->
         State#{session := undefined, queued := [], busy := false}
     }.
 
-ended(Ok, Reason, Tokens, State) ->
+ended(Ok, Reason, Tokens, State, Quota) ->
     {Said, #{queued := Queued} = Quiet} = said(State#{busy := false, asked := #{}, tools := #{}}),
+    Result = #{
+        ok => Ok,
+        cost => spent(State),
+        turns => 1,
+        queued => length(Queued),
+        reason => Reason,
+        tokens => Tokens
+    },
     Ended =
-        {result, #{
-            ok => Ok,
-            cost => spent(State),
-            turns => 1,
-            queued => length(Queued),
-            reason => Reason,
-            tokens => Tokens
-        }},
+        {result,
+            case Quota of
+                true -> Result#{quota => true};
+                false -> Result
+            end},
     {Out, Sent} = sent(Quiet),
     {Said ++ [Ended], Out, Sent}.
 
@@ -500,6 +505,11 @@ reason(#{~"message" := Message}) when is_binary(Message), Message =/= ~"" ->
     shikisha_proto:brief(Message);
 reason(_Error) ->
     ~"error".
+
+quota(#{~"code" := -31001, ~"data" := #{~"reason" := ~"usage_limit"}}) ->
+    true;
+quota(_Error) ->
+    false.
 
 because(Message) ->
     #{~"message" => Message}.

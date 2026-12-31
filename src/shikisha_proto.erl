@@ -27,7 +27,8 @@
     turns := non_neg_integer(),
     queued := non_neg_integer(),
     reason := binary(),
-    tokens => non_neg_integer()
+    tokens => non_neg_integer(),
+    quota => boolean()
 }.
 -type event() ::
     {init, binary(), binary(), binary()}

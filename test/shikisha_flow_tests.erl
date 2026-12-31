@@ -863,6 +863,175 @@ dir_test() ->
         rm(Dir)
     end.
 
+manual_outward_test_() ->
+    Events = [
+        {shipping, {timeout, poll}, poll},
+        {pushing, internal, push},
+        {pushing, info, {pushed, ok}},
+        {landing, internal, land},
+        {landing, info, {landed, {error, stopped}}},
+        {merging, info, {merged, ok}}
+    ],
+    Manual = [{quota, none}, {none, quota_exhausted}, {none, stale_report}, {none, manual_review}],
+    [
+        ?_assertMatch(
+            {next_state, at_gate, #{reason := manual_review, sessions := #{}, step := none}, _},
+            manual_outward(State, Type, Content, Fallback, Reason)
+        )
+     || {State, Type, Content} <- Events, {Fallback, Reason} <- Manual
+    ].
+
+manual_outward(State, Type, Content, Fallback, Reason) ->
+    Base = manual_event_data(Fallback, Reason),
+    Expected = Base#{reason => manual_review},
+    Data = Base#{kept => shikisha_flow:saved(at_gate, Expected)},
+    shikisha_flow:handle_event(Type, Content, State, Data).
+
+manual_gate_event_test() ->
+    Data = manual_event_data(none, quota_exhausted),
+    From = {self(), make_ref()},
+    ?assertEqual(
+        keep_state_and_data,
+        shikisha_flow:handle_event(internal, {order, approve, ~"nightly"}, at_gate, Data)
+    ),
+    ?assertEqual(
+        keep_state_and_data,
+        shikisha_flow:handle_event({timeout, order}, {merge, ~"nightly"}, at_gate, Data)
+    ),
+    ?assertMatch(
+        {keep_state_and_data, [{reply, From, {error, manual_review}}]},
+        shikisha_flow:handle_event({call, From}, {decide, approve}, at_gate, Data)
+    ).
+
+marked_working_event_test() ->
+    Marked = manual_event_data(quota, none),
+    ?assertEqual(
+        keep_state_and_data,
+        shikisha_flow:handle_event(info, unrelated, authoring, Marked)
+    ),
+    ReasonOnly = manual_event_data(none, quota_exhausted),
+    Expected = ReasonOnly#{reason => manual_review},
+    Data = ReasonOnly#{kept => shikisha_flow:saved(at_gate, Expected)},
+    ?assertMatch(
+        {next_state, at_gate, #{reason := manual_review}, _},
+        shikisha_flow:handle_event(info, unrelated, authoring, Data)
+    ),
+    ?assertEqual(
+        keep_state_and_data,
+        shikisha_flow:handle_event(info, unrelated, done, manual_event_data(none, manual_review))
+    ).
+
+marked_terminal_event_test_() ->
+    Data = (manual_event_data(quota, rejected))#{
+        kind => conduct,
+        sessions => #{author => 11}
+    },
+    [
+        ?_assertEqual(
+            keep_state_and_data,
+            shikisha_flow:handle_event(info, {shikisha, 11, gone}, State, Data)
+        )
+     || State <- [done, rejected, failed]
+    ].
+
+manual_event_data(Fallback, Reason) ->
+    #{
+        id => 7,
+        home => <<>>,
+        sessions => #{},
+        step => none,
+        held => none,
+        order => held,
+        reason => Reason,
+        fallback => Fallback,
+        files => [],
+        kept => none
+    }.
+
+restore_fallback_test_() ->
+    Working = restore_fallback(),
+    Closed = (restore_fallback())#{
+        reason => quota_exhausted,
+        fallback_seen => none,
+        sessions => #{},
+        step => none
+    },
+    [
+        ?_assertMatch(
+            {ok, authoring, _},
+            shikisha_flow:code_change(old, authoring, Working, none)
+        ),
+        ?_assertMatch(
+            {ok, reviewing, _},
+            shikisha_flow:code_change(
+                old,
+                reviewing,
+                Working#{
+                    sessions => #{author => 11, reviewer => 12},
+                    step => #{role => reviewer, session => 12}
+                },
+                none
+            )
+        ),
+        ?_assertMatch(
+            {ok, at_gate, _},
+            shikisha_flow:code_change(old, at_gate, Closed, none)
+        ),
+        ?_assertMatch(
+            {ok, at_gate, #{reason := manual_review, sessions := #{}, step := none}},
+            shikisha_flow:code_change(
+                old,
+                at_gate,
+                Closed#{
+                    models := #{author => ~"mistral-5-0-nano", reviewer => ~"mistral-5-0-flash"}
+                },
+                none
+            )
+        ),
+        ?_assertMatch(
+            {ok, at_gate, #{reason := manual_review, order := held}},
+            shikisha_flow:code_change(old, pushing, Closed, none)
+        ),
+        ?_assertMatch(
+            {ok, at_gate, #{reason := manual_review}},
+            shikisha_flow:code_change(
+                old, authoring, Working#{fallback_seen := none, sessions := #{}, step := none}, none
+            )
+        ),
+        ?_assertMatch(
+            {ok, at_gate, #{reason := manual_review, fallback := none}},
+            shikisha_flow:code_change(
+                old,
+                authoring,
+                (restore_fallback())#{
+                    fallback => none,
+                    reason => quota_exhausted,
+                    sessions => #{},
+                    step => none
+                },
+                none
+            )
+        )
+    ].
+
+restore_fallback() ->
+    #{
+        id => 7,
+        home => <<>>,
+        dir => <<>>,
+        kept => none,
+        reason => none,
+        fallback => quota,
+        fallback_seen => binary:copy(~"a", 64),
+        agents => #{author => vibe, reviewer => vibe},
+        models => #{author => ~"mistral-5-0-flash", reviewer => ~"mistral-5-0-flash"},
+        sessions => #{author => 11},
+        step => #{role => author, session => 11},
+        held => none,
+        order => held,
+        spent => #{}
+    }.
+
 tmp() ->
     Dir = filename:join(
         filename:basedir(user_cache, "shikisha-tests"),

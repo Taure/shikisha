@@ -75,10 +75,10 @@ handle(#{~"type" := ~"get_state", ~"id" := Id}) ->
     respond(Id, get_state, #{
         sessionId => Session, messageCount => Count, model => #{provider => Provider, id => Model}
     });
-handle(#{~"type" := ~"set_model", ~"id" := Id, ~"provider" := ~"fake", ~"modelId" := Model}) when
+handle(#{~"type" := ~"set_model", ~"id" := Id, ~"provider" := Provider, ~"modelId" := Model}) when
     Model =/= ~"nope"
 ->
-    put(model, <<"fake/", Model/binary>>),
+    put(model, <<Provider/binary, "/", Model/binary>>),
     respond(Id, set_model, #{id => Model});
 handle(#{~"type" := ~"set_model", ~"id" := Id, ~"provider" := Provider, ~"modelId" := Model}) ->
     refuse(Id, set_model, <<"Model not found: ", Provider/binary, "/", Model/binary>>);
@@ -136,7 +136,20 @@ prompt(~"perm") ->
 prompt(~"model?") ->
     say(get(model)),
     settle(false);
+prompt(~"quota") ->
+    provider_error(~"Daily quota exceeded"),
+    settle(false);
 prompt(Message) ->
+    case binary:match(Message, ~"BERGET_QUOTA") of
+        nomatch ->
+            answer(Message);
+        _ ->
+            timer:sleep(250),
+            provider_error(~"Daily quota exceeded"),
+            settle(false)
+    end.
+
+answer(Message) ->
     say(<<"echo: ", Message/binary>>),
     settle(false).
 
@@ -157,6 +170,18 @@ say(Text) ->
             content => [#{type => text, text => Text}],
             usage => #{totalTokens => 40, cost => #{total => 0.01}},
             stopReason => stop
+        }
+    }).
+
+provider_error(Text) ->
+    emit(#{
+        type => message_end,
+        message => #{
+            role => assistant,
+            content => [],
+            usage => #{totalTokens => 0, cost => #{total => 0}},
+            stopReason => error,
+            errorMessage => Text
         }
     }).
 

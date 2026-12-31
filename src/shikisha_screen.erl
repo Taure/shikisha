@@ -65,7 +65,7 @@
     text := binary(),
     where := binary(),
     files => [binary()],
-    kind => landing | build | task | conduct | plan
+    kind => landing | build | task | conduct | plan | manual
 }.
 %% A search of the log. `at` counts matching lines from the newest one. `seek/3`
 %% fills in how many there are and which log line `at` is, and scrolls to it
@@ -481,10 +481,17 @@ entries(#{sessions := Sessions} = View) ->
 repo_of(#{kind := conduct, proposal := #{repo := Repo}}, _Cwd) when is_binary(Repo) -> Repo;
 repo_of(_Info, Cwd) -> Cwd.
 
-%% A flow whose pull request is open is at its gate to be merged, whatever
-%% its kind.
+%% A degraded fallback is never merged or approved from the screen, even when
+%% an earlier pull request is still attached to it.
+landed(#{fallback := quota}) ->
+    manual;
+landed(#{reason := Reason}) when
+    Reason =:= quota_exhausted; Reason =:= stale_report; Reason =:= manual_review
+->
+    manual;
 landed(#{pr := Pr}) when is_binary(Pr) -> landing;
-landed(Info) -> gated(maps:get(kind, Info, plan)).
+landed(Info) ->
+    gated(maps:get(kind, Info, plan)).
 
 gated(build) -> build;
 gated(task) -> task;
@@ -538,6 +545,12 @@ slot(#{id := Id} = Info) ->
 names(#{files := Files}) when is_list(Files) -> [Name || Name <- Files, is_binary(Name)];
 names(_Info) -> [].
 
+gate(#{id := Id, fallback := quota} = Info) ->
+    manual_gate(Id, Info);
+gate(#{id := Id, reason := Reason} = Info) when
+    Reason =:= quota_exhausted; Reason =:= stale_report; Reason =:= manual_review
+->
+    manual_gate(Id, Info);
 gate(#{id := Id, kind := conduct, proposal := #{kind := Kind, title := Title}} = Info) when
     is_atom(Kind), is_binary(Title)
 ->
@@ -574,6 +587,15 @@ gate(#{id := Id} = Info) ->
     format("flow ~b at its gate: ~ts, ~ts, round ~b~ts~ts", [
         Id, Kind, Reason, Round, spent(Info), pulled(Info)
     ]).
+
+manual_gate(Id, Info) ->
+    Reason =
+        case maps:get(reason, Info, none) of
+            quota_exhausted -> ~"provider quota is exhausted";
+            stale_report -> ~"the fallback left its report unchanged";
+            _ -> ~"Mistral wrote and reviewed it, so review is degraded"
+        end,
+    format("flow ~b needs manual review and shipping: ~ts~ts", [Id, Reason, pulled(Info)]).
 
 pulled(#{pr := Pr}) when is_binary(Pr) -> [~" · ", Pr];
 pulled(Info) -> pairing(Info).
@@ -1264,9 +1286,21 @@ submit({flow_task, Dir}, Text, Ui) ->
 submit({flow_reject, Id}, Text, Ui) ->
     {Ui#{mode := inbox}, [{decide, Id, {reject, Text}}]};
 submit({flow_back, Id}, Text, Ui) ->
-    case string:trim(Text) of
-        <<>> -> {Ui#{mode := {input, {flow_back, Id}, Text}, note := ~"say what to change"}, []};
-        _ -> {Ui#{mode := inbox}, [{decide, Id, {back, Text}}]}
+    case kind(Id, Ui) of
+        manual ->
+            {Ui#{mode := inbox, note := ~"a degraded fallback needs manual review"}, []};
+        none ->
+            {Ui#{mode := inbox, note := ~"that gate changed, read it again"}, []};
+        _ ->
+            case string:trim(Text) of
+                <<>> ->
+                    {
+                        Ui#{mode := {input, {flow_back, Id}, Text}, note := ~"say what to change"},
+                        []
+                    };
+                _ ->
+                    {Ui#{mode := inbox}, [{decide, Id, {back, Text}}]}
+            end
     end;
 submit({prompt, Dir, _Mode}, Text, #{agent := conductor} = Ui) ->
     Opts = #{kind => conduct, cwd => Dir},
@@ -1467,7 +1501,7 @@ inbox_gate({char, Digit}, Id, Ui) when Digit >= $1, Digit =< $3 ->
 inbox_gate({char, $x}, Id, Ui) ->
     {Ui#{mode := {input, {flow_reject, Id}, ~""}}, []};
 inbox_gate({char, $s}, Id, Ui) ->
-    {Ui#{mode := {input, {flow_back, Id}, ~""}}, []};
+    sent_back(Id, Ui);
 inbox_gate(_Key, _Id, Ui) ->
     {Ui, []}.
 
@@ -1476,8 +1510,10 @@ inbox_gate(_Key, _Id, Ui) ->
 %% switches a session's mode in the list, does nothing here.
 approved(Id, Ui) ->
     case kind(Id, Ui) of
-        landing -> {Ui, []};
-        _ -> {Ui, [{decide, Id, approve}]}
+        Kind when Kind =:= plan; Kind =:= build; Kind =:= task; Kind =:= conduct ->
+            {Ui, [{decide, Id, approve}]};
+        _ ->
+            {Ui, []}
     end.
 
 merged(Id, Ui) ->
@@ -1499,11 +1535,24 @@ built(Id, Ui) ->
 resized(Id, Digit, Ui) ->
     Size = lists:nth(Digit - $0, shikisha_config:sizes()),
     case kind(Id, Ui) of
-        build -> {Ui, []};
-        task -> {Ui, []};
-        landing -> {Ui, []};
-        none -> {Ui, []};
-        _ -> {Ui, [{decide, Id, {size, Size}}]}
+        Kind when Kind =:= plan; Kind =:= conduct ->
+            {Ui, [{decide, Id, {size, Size}}]};
+        _ ->
+            {Ui, []}
+    end.
+
+sent_back(Id, Ui) ->
+    case kind(Id, Ui) of
+        Kind when
+            Kind =:= plan;
+            Kind =:= build;
+            Kind =:= task;
+            Kind =:= conduct;
+            Kind =:= landing
+        ->
+            {Ui#{mode := {input, {flow_back, Id}, ~""}}, []};
+        _ ->
+            {Ui, []}
     end.
 
 kind(Id, #{inbox := Entries}) ->
@@ -1551,7 +1600,7 @@ flow_view({char, Digit}, Id, _Name, _Scroll, Ui) when Digit >= $1, Digit =< $3 -
 flow_view({char, $x}, Id, _Name, _Scroll, Ui) ->
     {Ui#{mode := {input, {flow_reject, Id}, ~""}}, []};
 flow_view({char, $s}, Id, _Name, _Scroll, Ui) ->
-    {Ui#{mode := {input, {flow_back, Id}, ~""}}, []};
+    sent_back(Id, Ui);
 flow_view(Key, _Id, _Name, _Scroll, Ui) when
     Key =:= esc; Key =:= stop; Key =:= {char, $q}; Key =:= {char, $w}
 ->
@@ -2264,6 +2313,10 @@ footer(#{mode := {flow, _, _, _}, note := Note}, _Chosen, _Cols) when Note =/= ~
     [{[yellow], <<" ", Note/binary>>}];
 footer(#{mode := {flow, Id, _, _}} = Ui, _Chosen, _Cols) ->
     case kind(Id, Ui) of
+        manual ->
+            manual_flow_footer();
+        none ->
+            manual_flow_footer();
         plan ->
             [
                 {
@@ -2282,6 +2335,10 @@ footer(#{mode := inbox, note := Note}, _Chosen, _Cols) when Note =/= ~"" ->
     [{[yellow], <<" ", Note/binary>>}];
 footer(#{mode := inbox, pick := {gate, Id}} = Ui, _Chosen, _Cols) when is_integer(Id) ->
     case kind(Id, Ui) of
+        manual ->
+            manual_gate_footer();
+        none ->
+            manual_gate_footer();
         plan ->
             [
                 {
@@ -2330,6 +2387,12 @@ footer(_Ui, [#{held := true, pending := []}], _Cols) ->
     [{[bold, yellow], ~" this session spent its budget · C renews it and lets it go on"}];
 footer(_Ui, _Chosen, _Cols) ->
     [{[dim], <<" ", ?HINTS/binary>>}].
+
+manual_gate_footer() ->
+    [{[bold, yellow], ~" enter reads · x reject · esc"}].
+
+manual_flow_footer() ->
+    [{[bold, yellow], ~" x reject · tab file · esc"}].
 
 gate_footer() ->
     [

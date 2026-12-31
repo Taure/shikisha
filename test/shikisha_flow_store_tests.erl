@@ -35,8 +35,21 @@ round_trip_test() ->
         pr := ~"https://github.com/o/r/pull/1"
     },
     Pushing = (entry(5))#{state := pushing, reason := approved, step := none, shown := ~"89abcdef"},
+    Fallback = (entry(6))#{
+        state := at_gate,
+        reason := quota_exhausted,
+        fallback := quota,
+        agents := #{author => vibe, reviewer => vibe},
+        models := #{
+            author => ~"mistral-5-0-flash",
+            reviewer => ~"mistral-5-0-flash"
+        },
+        step := none,
+        sessions := #{}
+    },
     Entries = [
         Pushing,
+        Fallback,
         entry(2),
         (entry(1))#{step := none, from := 5, base := none, branch := none},
         Task,
@@ -64,6 +77,7 @@ models_test() ->
     Decode = fun(Json) -> shikisha_flow_store:decode(file([Json])) end,
     Old = maps:without([~"models", ~"size"], good(1)),
     ?assertMatch([#{models := #{author := <<>>, reviewer := <<>>}, size := none}], Decode(Old)),
+    ?assertMatch([#{fallback := none}], Decode(maps:remove(~"fallback", good(1)))),
     Given = (good(1))#{~"models" => #{~"author" => ~"berget/glm", ~"reviewer" => ~"mistral-large"}},
     ?assertMatch([#{models := #{author := <<>>, reviewer := <<>>}}], Decode(Given)),
     ok = application:set_env(shikisha, models, #{opencode => [~"berget/glm"]}),
@@ -72,6 +86,26 @@ models_test() ->
     after
         application:unset_env(shikisha, models)
     end,
+    Marked = (good(1))#{
+        ~"fallback" => ~"quota",
+        ~"agents" => #{~"author" => ~"vibe", ~"reviewer" => ~"vibe"},
+        ~"models" => #{
+            ~"author" => ~"mistral-5-0-flash",
+            ~"reviewer" => ~"mistral-5-0-flash"
+        }
+    },
+    ?assertMatch(
+        [
+            #{
+                fallback := quota,
+                models := #{
+                    author := ~"mistral-5-0-flash",
+                    reviewer := ~"mistral-5-0-flash"
+                }
+            }
+        ],
+        Decode(Marked)
+    ),
     ?assertMatch([#{size := large}], Decode((good(1))#{~"size" => ~"large"})),
     ?assertEqual([], Decode((good(1))#{~"size" => ~"huge"})).
 
@@ -143,6 +177,24 @@ shrinking_modes_test() ->
         ?assertEqual([], Decode(Author)),
         ?assertEqual([], Decode(Reviewer))
     end).
+fallback_seen_test() ->
+    Decode = fun(Json) -> shikisha_flow_store:decode(file([Json])) end,
+    ?assertMatch(
+        [#{fallback_seen := none}], Decode(maps:remove(~"fallback_seen", good(1)))
+    ),
+    ?assertMatch([#{fallback_seen := <<>>}], Decode((good(1))#{~"fallback_seen" => ~""})),
+    Sha = binary:copy(~"ab", 32),
+    Working = (entry(7))#{
+        fallback := quota,
+        fallback_seen => Sha,
+        agents := #{author => vibe, reviewer => vibe},
+        models := #{author => ~"mistral-5-0-flash", reviewer => ~"mistral-5-0-flash"},
+        sessions := #{reviewer => 4}
+    },
+    ?assertEqual(
+        [Working],
+        shikisha_flow_store:decode(iolist_to_binary(shikisha_flow_store:encode([Working])))
+    ).
 
 %% A conductor keeps what it last read, what it proposed and the flows it
 %% started. A file from before conductors has none of it, and one from
@@ -195,6 +247,10 @@ refused_test_() ->
         {kind, ~"deploy"},
         {state, ~"done"},
         {reason, ~"rm -rf"},
+        {fallback, ~"yes"},
+        {fallback_seen, ~"yes"},
+        {fallback_seen, binary:copy(~"g", 64)},
+        {fallback_seen, false},
         {cwd, ~"relative/dir"},
         {task, binary:copy(~"a", 65537)},
         {round, 0},
@@ -278,6 +334,8 @@ entry(Id) ->
         round => 2,
         rounds => 3,
         reason => none,
+        fallback => none,
+        fallback_seen => none,
         agents => #{author => opencode, reviewer => vibe},
         models => #{author => <<>>, reviewer => <<>>},
         modes => #{},

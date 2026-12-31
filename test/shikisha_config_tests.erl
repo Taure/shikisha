@@ -354,7 +354,8 @@ take_test() ->
                 author => <<"opencode:", ?DEEP/binary>>, reviewer => ~"vibe:mistral-medium-latest"
             }
         },
-        conductor => ~"vibe:mistral-small"
+        conductor => ~"vibe:mistral-small",
+        fallback => ~"vibe:mistral-5-0-flash"
     }),
     {ok, Config, []} = shikisha_config:decode(iolist_to_binary(Json)),
     ok = application:set_env(shikisha, models, #{opencode => [?KIMI]}),
@@ -363,7 +364,12 @@ take_test() ->
         ?assertEqual({ok, []}, application:get_env(shikisha, mcp_servers)),
         ?assertEqual([?KIMI, ?DEEP], shikisha_driver:models(opencode)),
         ?assertEqual(
-            [~"mistral-large-4-0", ~"mistral-medium-latest", ~"mistral-small"],
+            [
+                ~"mistral-large-4-0",
+                ~"mistral-medium-latest",
+                ~"mistral-small",
+                ~"mistral-5-0-flash"
+            ],
             shikisha_driver:models(vibe)
         ),
         #{author := GivenAuthor} = shikisha_config:pair(small),
@@ -375,16 +381,47 @@ take_test() ->
             },
             shikisha_config:pair(large)
         ),
-        ?assertEqual(#{agent => vibe, model => ~"mistral-small"}, shikisha_config:conductor())
+        ?assertEqual(#{agent => vibe, model => ~"mistral-small"}, shikisha_config:conductor()),
+        ?assertEqual(
+            #{agent => vibe, model => ~"mistral-5-0-flash"}, shikisha_config:fallback()
+        )
     after
         _ = [
             application:unset_env(shikisha, Key)
          || Key <- [
-                models, model_families, flow_pairs, flow_invalid, conductor, mcp_servers
+                models,
+                model_families,
+                flow_pairs,
+                flow_invalid,
+                conductor,
+                flow_fallback,
+                mcp_servers
             ]
         ]
     end,
-    ?assertEqual(#{agent => vibe, model => <<>>}, shikisha_config:conductor()).
+    ?assertEqual(#{agent => vibe, model => <<>>}, shikisha_config:conductor()),
+    ?assertEqual(none, shikisha_config:fallback()).
+
+%% Only the exact all-role Vibe pin is a fallback. Any other role is skipped.
+fallback_decode_test() ->
+    Decode = fun(Role) ->
+        shikisha_config:decode(iolist_to_binary(json:encode(#{fallback => Role})))
+    end,
+    ?assertMatch({ok, #{fallback := none}, []}, shikisha_config:decode(~"{}")),
+    ?assertMatch(
+        {ok, #{fallback := #{agent := vibe, model := ~"mistral-5-0-flash"}}, []},
+        Decode(~"vibe:mistral-5-0-flash")
+    ),
+    _ = [
+        ?assertMatch({ok, #{fallback := none}, [~"fallback"]}, Decode(Role))
+     || Role <- [
+            ~"vibe:mistral-5-0-nano",
+            ~"vibe:mistral-large-4-0",
+            ~"pi:mistral-5-0-flash",
+            ~"vibe",
+            #{~"agent" => ~"vibe", ~"model" => ~"mistral-5-0-flash"}
+        ]
+    ].
 
 %% The decoded list is stored in `mcp_servers` fail-closed: `take/1` always
 %% sets it, even to [], and a config that is gone revokes it.
@@ -414,6 +451,7 @@ mcp_storage_test() ->
                 flow_pairs,
                 flow_invalid,
                 conductor,
+                flow_fallback,
                 sandbox,
                 orders,
                 notify,
@@ -456,7 +494,13 @@ load_test() ->
         _ = [
             application:unset_env(shikisha, Key)
          || Key <- [
-                models, model_families, flow_pairs, flow_invalid, conductor, mcp_servers
+                models,
+                model_families,
+                flow_pairs,
+                flow_invalid,
+                conductor,
+                flow_fallback,
+                mcp_servers
             ]
         ],
         file:del_dir_r(Dir)
@@ -893,6 +937,7 @@ config_env_test() ->
                 flow_pairs,
                 flow_invalid,
                 conductor,
+                flow_fallback,
                 sandbox,
                 orders,
                 notify,

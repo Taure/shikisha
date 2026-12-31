@@ -317,6 +317,10 @@ prompt(~"refuse") ->
     done(refusal);
 prompt(~"broken") ->
     refuse(turn(), -32603, ~"Internal error");
+prompt(~"quota") ->
+    refuse(turn(), -31001, ~"You're out of Vibe allowance.", #{reason => ~"usage_limit"});
+prompt(~"limited") ->
+    refuse(turn(), -31001, ~"Rate limit exceeded");
 prompt(Text) ->
     ok = flow(Text),
     update(#{sessionUpdate => agent_thought_chunk, content => text(~"hm")}),
@@ -482,7 +486,7 @@ options() ->
 %% `fake-late` is refused the first time it is asked for, as an agent does
 %% before it has loaded its list of models.
 models() ->
-    [~"fake-default", ~"fake-small", ~"fake-large", ~"fake-late"].
+    [~"fake-default", ~"fake-small", ~"fake-large", ~"fake-late", ~"mistral-5-0-flash"].
 
 options(Model) ->
     [
@@ -559,6 +563,11 @@ reply(Id, Result) ->
 
 refuse(Id, Code, Message) ->
     emit(#{jsonrpc => ~"2.0", id => Id, error => #{code => Code, message => Message}}).
+
+refuse(Id, Code, Message, Data) ->
+    emit(
+        #{jsonrpc => ~"2.0", id => Id, error => #{code => Code, message => Message, data => Data}}
+    ).
 
 emit(Json) ->
     io:put_chars([json:encode(Json), $\n]).

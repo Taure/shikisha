@@ -74,6 +74,25 @@ queue_test() ->
         Last
     ).
 
+quota_test() ->
+    Usage = failure(3, -31001, ~"You're out of Vibe allowance.", #{reason => ~"usage_limit"}),
+    {[{result, Exhausted}], [], _} = feed(Usage, busy()),
+    ?assertMatch(
+        #{ok := false, quota := true, reason := ~"You're out of Vibe allowance."}, Exhausted
+    ),
+
+    Rate = failure(3, -31001, ~"Rate limit exceeded", #{reason => ~"rate_limit"}),
+    {[{result, Limited}], [], _} = feed(Rate, busy()),
+    ?assertNot(maps:is_key(quota, Limited)),
+
+    Bare = failure(3, -31001, ~"You're out of Vibe allowance."),
+    {[{result, Unstructured}], [], _} = feed(Bare, busy()),
+    ?assertNot(maps:is_key(quota, Unstructured)),
+
+    Other = failure(3, -32000, ~"You're out of Vibe allowance.", #{reason => ~"usage_limit"}),
+    {[{result, WrongCode}], [], _} = feed(Other, busy()),
+    ?assertNot(maps:is_key(quota, WrongCode)).
+
 %% The tokens of a turn are the agent's total where it gives one, otherwise
 %% what it read and wrote.
 tokens_test() ->
@@ -1064,6 +1083,9 @@ failure(Id, Message) ->
 
 failure(Id, Code, Message) ->
     #{jsonrpc => ~"2.0", id => Id, error => #{code => Code, message => Message}}.
+
+failure(Id, Code, Message, Data) ->
+    #{jsonrpc => ~"2.0", id => Id, error => #{code => Code, message => Message, data => Data}}.
 
 options(Model) ->
     [#{id => ~"model", category => ~"model", type => ~"select", currentValue => Model}].

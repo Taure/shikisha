@@ -29,7 +29,8 @@
     tokens := non_neg_integer(),
     owner => pos_integer(),
     conductor => pos_integer(),
-    inputs => binary()
+    inputs => binary(),
+    quota => true
 }.
 
 -export_type([entry/0]).
@@ -165,7 +166,8 @@ entry(Agent, Id, Cwd, Json) ->
                 cost => amount(maps:get(~"cost", Json, 0)),
                 tokens => shikisha_proto:count(maps:get(~"tokens", Json, 0))
             },
-            {ok, maps:merge(Entry, maps:merge(flows(Json), inputs(Json)))};
+            Optional = maps:merge(maps:merge(flows(Json), inputs(Json)), quota(Json)),
+            {ok, maps:merge(Entry, Optional)};
         false ->
             error
     end.
@@ -191,6 +193,10 @@ inputs(#{~"inputs" := Inputs}) when is_binary(Inputs), byte_size(Inputs) =< ?PAT
     end;
 inputs(#{}) ->
     #{}.
+
+quota(#{~"quota" := true}) -> #{quota => true};
+quota(#{~"quota" := _Bad}) -> error(bad_quota);
+quota(#{}) -> #{}.
 
 %% The session id of claude and of pi becomes an argument and is matched as
 %% one.

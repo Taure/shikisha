@@ -268,3 +268,15 @@ flows_test() ->
         ?assertEqual([entry()], decode([(entry())#{owner => Bad, conductor => Bad}]))
      || Bad <- [0, -1, 1 bsl 40, ~"4", 4.0, null]
     ].
+
+%% Only an explicit quota marker survives the sessions file. A malformed
+%% marker invalidates the file rather than restoring the session as ordinary.
+quota_test() ->
+    Marked = (entry())#{quota => true},
+    ?assertEqual(
+        [Marked], shikisha_store:decode(iolist_to_binary(shikisha_store:encode([Marked])))
+    ),
+    [
+        ?assertEqual([], decode([(entry())#{quota => Bad}]))
+     || Bad <- [false, ~"true", 1, 0, null, #{}, []]
+    ].

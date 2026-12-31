@@ -73,6 +73,10 @@
     pi_stop_kills/1,
     invalid_agent/1,
     flow_accept/1,
+    flow_fallback_author/1,
+    flow_fallback_reviewer/1,
+    flow_fallback_conductor/1,
+    flow_fallback_build/1,
     notify/1,
     flow_revise/1,
     flow_back/1,
@@ -169,6 +173,10 @@ all() ->
         pi_stop_kills,
         invalid_agent,
         flow_accept,
+        flow_fallback_author,
+        flow_fallback_reviewer,
+        flow_fallback_conductor,
+        flow_fallback_build,
         notify,
         flow_revise,
         flow_back,
@@ -237,10 +245,12 @@ end_per_testcase(_Case, _Config) ->
     ok = application:unset_env(shikisha, flow_rounds),
     ok = application:unset_env(shikisha, models),
     ok = application:unset_env(shikisha, flow_pairs),
+    ok = application:unset_env(shikisha, flow_fallback),
     ok = application:unset_env(shikisha, conductor),
     ok = application:unset_env(shikisha, flow_land_ms),
     ok = application:unset_env(shikisha, orders),
     ok = application:unset_env(shikisha, order_veto_ms),
+    ok = application:unset_env(shikisha, notify),
     _ = [shikisha:stop_session(Id) || #{id := Id} <- shikisha:sessions()],
     until(fun() -> shikisha:sessions() =:= [] end).
 
@@ -721,7 +731,13 @@ acp_echo(_Config) ->
     ),
     ok = shikisha:send(Id, ~"big"),
     until(fun() -> maps:get(turns, info(Id)) =:= 4 end),
-    ?assert(lists:any(fun(Line) when is_binary(Line) -> byte_size(Line) > 1000 end, log(Id))).
+    ?assert(lists:any(fun(Line) when is_binary(Line) -> byte_size(Line) > 1000 end, log(Id))),
+    {ok, Quota} = shikisha:start_session(#{agent => vibe, prompt => ~"quota"}),
+    #{ended := quota} = state(Quota, idle),
+    ?assertEqual(#{quota => true}, maps:with([quota], entry(Quota))),
+    ok = shikisha:send(Quota, ~"limited"),
+    #{ended := ran} = state(Quota, idle),
+    ?assertEqual(#{}, maps:with([quota], entry(Quota))).
 
 acp_allow(_Config) ->
     {ok, Id} = shikisha:start_session(#{agent => opencode, prompt => ~"perm"}),
@@ -1057,7 +1073,13 @@ pi_echo(Config) ->
     ?assertEqual([~"> hi", ~"echo: hi", ~"✓ done"], log(Id)),
     {ok, Text} = file:read_file(filename:join(config(priv_dir, Config), "pi-gate.ts")),
     ?assertNotEqual(nomatch, binary:match(Text, ~"ctx.ui.confirm")),
-    ?assertEqual({error, invalid_mode}, start(#{agent => pi, mode => ~"yolo"})).
+    ?assertEqual({error, invalid_mode}, start(#{agent => pi, mode => ~"yolo"})),
+    {ok, Quota} = shikisha:start_session(#{agent => pi, prompt => ~"quota"}),
+    #{ended := quota} = state(Quota, idle),
+    ?assertEqual(#{quota => true}, maps:with([quota], entry(Quota))),
+    ok = shikisha:send(Quota, ~"hi"),
+    #{ended := ran} = state(Quota, idle),
+    ?assertEqual(#{}, maps:with([quota], entry(Quota))).
 
 %% The gate's question is a request the operator answers by its name.
 pi_allow(_Config) ->
@@ -1210,6 +1232,10 @@ said(Id, Words) ->
 info(Id) ->
     shikisha:info(Id).
 
+entry(Id) ->
+    {ok, Pid} = shikisha_fleet:pid(Id),
+    shikisha_session:request(Pid, entry).
+
 %% A plan flow in a repository of its own: opencode writes, vibe reviews,
 %% and the review accepts.
 %% A flow that comes to its gate is told to the operator by the command the
@@ -1276,6 +1302,342 @@ flow_accept(Config) ->
     ?assertEqual(#{}, Closed),
     until(fun() -> shikisha:sessions() =:= [] end),
     {error, ended} = shikisha:decide(Flow, approve).
+
+%% Berget quota during authoring hands the same plan to the pinned Vibe
+%% fallback. Both roles then use one model family, so the gate is manual.
+flow_fallback_author(Config) ->
+    Berget = ~"berget/zai-org/GLM-5.3-Flash",
+    Mistral = ~"mistral-5-0-flash",
+    ok = application:set_env(shikisha, models, #{pi => [Berget], vibe => [Mistral]}),
+    ok = application:set_env(shikisha, flow_fallback, #{agent => vibe, model => Mistral}),
+    Out = filename:join(config(priv_dir, Config), "fallback-notified"),
+    Script = filename:join(config(priv_dir, Config), "fallback-notify.sh"),
+    ok = file:write_file(Script, [
+        "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$1\" \"$2\" \"$3\" >> ", Out, "\n"
+    ]),
+    ok = file:change_mode(Script, 8#755),
+    ok = application:set_env(shikisha, notify, [Script, "-x"]),
+    Repo = repo(Config, "fallback-author"),
+    %% The inherited reviewer mode is valid for Claude but not for Vibe.
+    %% The handoff clears it instead of refusing the fallback as invalid_mode.
+    {ok, Flow} = shikisha:start_flow(#{
+        cwd => Repo,
+        task => ~"add x BERGET_QUOTA",
+        author => <<"pi:", Berget/binary>>,
+        reviewer => #{~"agent" => ~"claude", ~"mode" => ~"default"}
+    }),
+    Before = flow(Flow, authoring),
+    #{
+        cwd := Tree,
+        dir := Dir,
+        home := Home,
+        author := pi,
+        reviewer := claude,
+        models := #{author := Berget, reviewer := <<>>},
+        sessions := #{author := Old}
+    } = Before,
+    #{agent := pi, model := Berget, cwd := Tree} = info(Old),
+    After = flow(Flow, at_gate),
+    #{
+        reason := manual_review,
+        fallback := quota,
+        author := vibe,
+        reviewer := vibe,
+        models := #{author := Mistral, reviewer := Mistral},
+        sessions := #{},
+        cwd := Tree,
+        dir := Dir,
+        home := Home,
+        order := held
+    } = After,
+    Steps = [Event || #{~"event" := ~"step"} = Event <- events(Home)],
+    [
+        #{
+            ~"role" := ~"author",
+            ~"agent" := ~"pi",
+            ~"model" := Berget,
+            ~"session" := Old
+        },
+        #{
+            ~"role" := ~"author",
+            ~"agent" := ~"vibe",
+            ~"model" := Mistral,
+            ~"session" := New
+        },
+        #{~"role" := ~"reviewer", ~"agent" := ~"vibe", ~"model" := Mistral}
+    ] = Steps,
+    ?assertNotEqual(Old, New),
+    until(fun() ->
+        case sys:get_state(shikisha_flows) of
+            #{saved := Saved} when is_map(Saved) ->
+                case maps:get(Flow, Saved, none) of
+                    #{
+                        state := at_gate,
+                        reason := manual_review,
+                        fallback := quota,
+                        fallback_seen := Seen,
+                        agents := #{author := vibe, reviewer := vibe},
+                        models := #{author := Mistral, reviewer := Mistral},
+                        modes := #{},
+                        sessions := #{}
+                    } when is_binary(Seen) ->
+                        true;
+                    _ ->
+                        false
+                end;
+            _ ->
+                false
+        end
+    end),
+    #{id := Flow} =
+        Entry =
+        case sys:get_state(shikisha_flows) of
+            #{saved := SavedNow} when is_map(SavedNow) ->
+                case maps:get(Flow, SavedNow, none) of
+                    #{id := Flow} = SavedEntry ->
+                        shikisha_flow:saved(at_gate, SavedEntry);
+                    _ ->
+                        none
+                end;
+            _ ->
+                none
+        end,
+    Working = Entry#{
+        state => authoring,
+        reason => none,
+        sessions => #{author => Old},
+        step => #{
+            role => author,
+            session => Old,
+            turns => 0,
+            file => bin(filename:join(Dir, ~"plan-1.md")),
+            nudged => false,
+            prompt => ~"add x"
+        }
+    },
+    [Decoded] = shikisha_flow_store:decode(
+        iolist_to_binary(shikisha_flow_store:encode([Working]))
+    ),
+    {ok, authoring, Resumed, [_ | _]} = shikisha_flow:init({Flow, #{resume => Decoded}}),
+    ?assertEqual(quota, maps:get(fallback, Resumed)),
+    Invalid = Decoded#{
+        state => at_gate,
+        reason => manual_review,
+        sessions => #{},
+        step => none,
+        models => #{author => ~"mistral-5-0-nano", reviewer => Mistral},
+        home => <<>>,
+        dir => <<>>
+    },
+    {ok, at_gate, Refused, []} = shikisha_flow:init({Flow, #{resume => Invalid}}),
+    ?assertEqual(manual_review, maps:get(reason, Refused)),
+    Gate = iolist_to_binary(
+        io_lib:format("-x|shikisha: flow ~b is at its gate|/", [Flow])
+    ),
+    until(fun() ->
+        case file:read_file(Out) of
+            {ok, Told} -> binary:match(Told, Gate) =/= nomatch;
+            {error, _} -> false
+        end
+    end),
+    ?assertEqual({error, manual_review}, shikisha:decide(Flow, approve)),
+    ?assertEqual({error, manual_review}, shikisha:decide(Flow, {back, ~"again"})),
+    ok = shikisha:decide(Flow, {reject, ~"done"}),
+    #{reason := rejected} = flow(Flow, rejected),
+    until(fun() -> shikisha:sessions() =:= [] end).
+
+%% Berget quota during review keeps the Vibe author and its plan. Only the
+%% reviewer changes provider, and the same-family review is held for Daniel.
+flow_fallback_reviewer(Config) ->
+    Berget = ~"berget/zai-org/GLM-5.3-Flash",
+    Mistral = ~"mistral-5-0-flash",
+    ok = application:set_env(shikisha, models, #{pi => [Berget], vibe => [Mistral]}),
+    ok = application:set_env(shikisha, flow_fallback, #{agent => vibe, model => Mistral}),
+    Repo = repo(Config, "fallback-reviewer"),
+    {ok, Flow} = shikisha:start_flow(#{
+        cwd => Repo,
+        task => ~"add x BERGET_QUOTA",
+        author => <<"vibe:", Mistral/binary>>,
+        reviewer => <<"pi:", Berget/binary>>
+    }),
+    Before = flow(Flow, reviewing),
+    #{
+        cwd := Tree,
+        dir := Dir,
+        home := Home,
+        author := vibe,
+        reviewer := pi,
+        models := #{author := Mistral, reviewer := Berget},
+        sessions := #{author := Author, reviewer := Old}
+    } = Before,
+    After = flow(Flow, at_gate),
+    #{
+        reason := manual_review,
+        fallback := quota,
+        author := vibe,
+        reviewer := vibe,
+        models := #{author := Mistral, reviewer := Mistral},
+        sessions := #{},
+        cwd := Tree,
+        dir := Dir,
+        home := Home,
+        order := held
+    } = After,
+    Steps = [Event || #{~"event" := ~"step"} = Event <- events(Home)],
+    [
+        #{~"role" := ~"author", ~"agent" := ~"vibe", ~"model" := Mistral, ~"session" := Author},
+        #{~"role" := ~"reviewer", ~"agent" := ~"pi", ~"model" := Berget, ~"session" := Old},
+        #{~"role" := ~"reviewer", ~"agent" := ~"vibe", ~"model" := Mistral, ~"session" := New}
+    ] = Steps,
+    ?assertNotEqual(Old, New),
+    {ok, ~"a plan\n"} = file:read_file(filename:join(Dir, "plan-1.md")),
+    {ok, Review} = file:read_file(filename:join(Dir, "review-1.md")),
+    accept = shikisha_flow:verdict(Review),
+    ?assertEqual({error, manual_review}, shikisha:decide(Flow, approve)),
+    ?assertEqual({error, manual_review}, shikisha:decide(Flow, {back, ~"again"})),
+    ok = shikisha:decide(Flow, {reject, ~"done"}),
+    #{reason := rejected} = flow(Flow, rejected),
+    until(fun() -> shikisha:sessions() =:= [] end).
+
+%% A conductor whose Berget quota ends hands its own proposal turn to Vibe.
+%% The degraded proposal cannot be approved into a child flow.
+flow_fallback_conductor(Config) ->
+    Berget = ~"berget/zai-org/GLM-5.3-Flash",
+    Mistral = ~"mistral-5-0-flash",
+    ok = application:set_env(shikisha, models, #{pi => [Berget], vibe => [Mistral]}),
+    ok = application:set_env(shikisha, flow_fallback, #{agent => vibe, model => Mistral}),
+    ok = application:set_env(shikisha, conductor, #{agent => pi, model => Berget}),
+    Repo = git_repo(Config, "fallback-conductor"),
+    {ok, Flow} = shikisha:start_flow(#{
+        kind => conduct, cwd => Repo, task => ~"propose BERGET_QUOTA"
+    }),
+    Before = flow(Flow, talking),
+    #{
+        cwd := Tree,
+        dir := Dir,
+        home := Home,
+        author := pi,
+        reviewer := pi,
+        models := #{author := Berget, reviewer := Berget},
+        sessions := #{author := Old}
+    } = Before,
+    After = flow(Flow, at_gate),
+    #{
+        reason := manual_review,
+        fallback := quota,
+        author := vibe,
+        reviewer := vibe,
+        models := #{author := Mistral, reviewer := Mistral},
+        sessions := #{},
+        cwd := Tree,
+        dir := Dir,
+        home := Home,
+        order := held,
+        proposal := #{kind := build, size := small, title := ~"add x"}
+    } = After,
+    Steps = [Event || #{~"event" := ~"step"} = Event <- events(Home)],
+    [
+        #{~"role" := ~"author", ~"agent" := ~"pi", ~"model" := Berget, ~"session" := Old},
+        #{~"role" := ~"author", ~"agent" := ~"vibe", ~"model" := Mistral, ~"session" := New}
+    ] = Steps,
+    ?assertNotEqual(Old, New),
+    {ok, Proposal} = file:read_file(filename:join(Dir, "proposal.md")),
+    ?assertNotEqual(nomatch, binary:match(Proposal, ~"KIND: build\n")),
+    ?assertEqual({error, manual_review}, shikisha:decide(Flow, approve)),
+    ?assertEqual({error, manual_review}, shikisha:decide(Flow, {back, ~"again"})),
+    ?assertEqual(
+        [],
+        [Id || #{id := Id, parent := Parent} <- shikisha:flows(), Parent =:= Flow]
+    ),
+    ok = shikisha:decide(Flow, {reject, ~"done"}),
+    #{reason := rejected} = flow(Flow, rejected),
+    until(fun() -> shikisha:sessions() =:= [] end).
+
+%% A build failover keeps its worktree, branch, base and local commit. The
+%% degraded gate cannot push, open a pull request, or call gh at all.
+flow_fallback_build(Config) ->
+    Berget = ~"berget/zai-org/GLM-5.3-Flash",
+    Mistral = ~"mistral-5-0-flash",
+    ok = application:set_env(shikisha, models, #{pi => [Berget], vibe => [Mistral]}),
+    ok = application:set_env(shikisha, flow_fallback, #{agent => vibe, model => Mistral}),
+    Called = filename:join(config(priv_dir, Config), "fallback-build-gh-called"),
+    Gh = filename:join(config(priv_dir, Config), "fallback-build-gh"),
+    ok = file:write_file(Gh, ["#!/bin/sh\nprintf 'called\\n' >> ", Called, "\nexit 97\n"]),
+    ok = file:change_mode(Gh, 8#755),
+    with(gh_cmd, [Gh], fun() ->
+        Origin = git_repo(Config, "fallback-build-origin"),
+        Clone = bin(filename:join(config(priv_dir, Config), "fallback-build-clone")),
+        _ = sh(["git clone -q ", Origin, " ", Clone]),
+        github(Clone, Origin),
+        {ok, Flow} = shikisha:start_flow(#{
+            kind => build,
+            cwd => Clone,
+            task => ~"add x BERGET_QUOTA",
+            author => <<"pi:", Berget/binary>>,
+            reviewer => <<"vibe:", Mistral/binary>>
+        }),
+        Before = flow(Flow, authoring),
+        #{
+            cwd := Tree,
+            dir := Dir,
+            home := Home,
+            branch := Branch,
+            base := Base,
+            author := pi,
+            reviewer := vibe,
+            models := #{author := Berget, reviewer := Mistral},
+            sessions := #{author := Old}
+        } = Before,
+        BaseHead = git(Tree, "rev-parse HEAD"),
+        After = flow(Flow, at_gate),
+        #{
+            reason := manual_review,
+            fallback := quota,
+            author := vibe,
+            reviewer := vibe,
+            models := #{author := Mistral, reviewer := Mistral},
+            sessions := #{},
+            cwd := Tree,
+            dir := Dir,
+            home := Home,
+            branch := Branch,
+            base := Base,
+            order := held,
+            files := Files
+        } = After,
+        Steps = [Event || #{~"event" := ~"step"} = Event <- events(Home)],
+        [
+            #{~"role" := ~"author", ~"agent" := ~"pi", ~"model" := Berget, ~"session" := Old},
+            #{~"role" := ~"author", ~"agent" := ~"vibe", ~"model" := Mistral},
+            #{~"role" := ~"reviewer", ~"agent" := ~"vibe", ~"model" := Mistral}
+        ] = Steps,
+        {ok, ~"PR: feat: add x\na plan\n"} = file:read_file(filename:join(Dir, "report-1.md")),
+        {ok, Review} = file:read_file(filename:join(Dir, "review-1.md")),
+        accept = shikisha_flow:verdict(Review),
+        {ok, _} = file:read_file(filename:join(Home, "diff-1.md")),
+        ?assert(lists:member(~"report-1.md", Files)),
+        ?assert(lists:member(~"diff-1.md", Files)),
+        ?assert(lists:member(~"review-1.md", Files)),
+        ?assertNot(lists:member(~"pr.md", Files)),
+        Head = git(Tree, "rev-parse HEAD"),
+        ?assertNotEqual(BaseHead, Head),
+        ?assertEqual(BaseHead, git(Tree, "rev-parse HEAD~1")),
+        ?assertEqual(Branch, git(Tree, "rev-parse --abbrev-ref HEAD")),
+        ?assertEqual(<<>>, git(Tree, "status --porcelain")),
+        ?assertMatch(
+            <<"fatal", _/binary>>,
+            git(Origin, ["rev-parse --verify --quiet ", Branch, " || echo fatal"])
+        ),
+        ?assertNot(filelib:is_file(Called)),
+        ?assertEqual({error, manual_review}, shikisha:decide(Flow, approve)),
+        ?assertEqual({error, manual_review}, shikisha:decide(Flow, {back, ~"again"})),
+        ?assertNot(filelib:is_file(Called)),
+        ok = shikisha:decide(Flow, {reject, ~"done"}),
+        #{reason := rejected} = flow(Flow, rejected),
+        ?assertEqual(Head, git(Tree, "rev-parse HEAD")),
+        ?assertNot(filelib:is_file(Called)),
+        until(fun() -> shikisha:sessions() =:= [] end)
+    end).
 
 flow_revise(Config) ->
     {ok, Flow} = shikisha:start_flow(#{cwd => repo(Config, "revise"), task => ~"revise once"}),

@@ -16,7 +16,8 @@
     owner => shikisha_flow:id(),
     conductor => shikisha_flow:id(),
     inputs => binary(),
-    tokens => non_neg_integer()
+    tokens => non_neg_integer(),
+    quota => true
 }.
 -type refusal() ::
     shikisha_admission:refusal()

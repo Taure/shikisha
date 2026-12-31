@@ -121,6 +121,7 @@
     | {back_build, binary(), binary()}
     | {land_fix, binary(), binary(), binary(), binary() | none, binary()}
     | {missing, binary()}
+    | {stale_report, binary()}
     | {no_verdict, binary()}
     | {conduct, binary(), binary(), binary() | none, iodata()}
     | {unreadable, binary(), binary()}
@@ -573,6 +574,12 @@ prompt({land_fix, Pr, Branch, Note, Checks, Report}) ->
     ]);
 prompt({missing, File}) ->
     iolist_to_binary([~"The file was not written. Write it now.\n\n", written(File)]);
+prompt({stale_report, File}) ->
+    iolist_to_binary([
+        ~"The file is unchanged from before this request. Replace it with new output for this ",
+        ~"request; do not leave the earlier report or review in place.\n\n",
+        written(File)
+    ]);
 prompt({conduct, Task, Proposal, Standing, Memory}) ->
     iolist_to_binary([
         ~"You are the conductor in shikisha. Talk the work through with the operator: ask ",
@@ -758,20 +765,39 @@ failure_text(session_gone) -> ~"a session it opened was closed";
 failure_text(no_pr) -> ~"its author wrote no pull request's URL";
 failure_text(Reason) -> reason_text(Reason).
 
-reason_text(accepted) -> ~"the reviewer accepted it";
-reason_text(round_limit) -> ~"out of rounds";
-reason_text(ready) -> ~"the author is done, the diff is in its files";
-reason_text(green) -> ~"its pull request's checks passed";
-reason_text(no_checks) -> ~"no check reported on its pull request";
-reason_text(red) -> ~"a check of its pull request failed";
-reason_text(conflict) -> ~"its pull request does not merge cleanly";
-reason_text(merge_failed) -> ~"gh could not merge its pull request";
-reason_text(unwatched) -> ~"gh gave no answer about its pull request";
-reason_text(no_changes) -> ~"its author changed nothing";
-reason_text(push_failed) -> ~"its branch could not be pushed or its pull request opened";
-reason_text(commit_failed) -> ~"the author's changes could not be committed";
+reason_text(accepted) ->
+    ~"the reviewer accepted it";
+reason_text(round_limit) ->
+    ~"out of rounds";
+reason_text(ready) ->
+    ~"the author is done, the diff is in its files";
+reason_text(green) ->
+    ~"its pull request's checks passed";
+reason_text(no_checks) ->
+    ~"no check reported on its pull request";
+reason_text(red) ->
+    ~"a check of its pull request failed";
+reason_text(conflict) ->
+    ~"its pull request does not merge cleanly";
+reason_text(merge_failed) ->
+    ~"gh could not merge its pull request";
+reason_text(unwatched) ->
+    ~"gh gave no answer about its pull request";
+reason_text(no_changes) ->
+    ~"its author changed nothing";
+reason_text(quota_exhausted) ->
+    ~"provider quota is exhausted and automatic failover cannot continue; manual review is required";
+reason_text(stale_report) ->
+    ~"the fallback left its earlier report unchanged";
+reason_text(manual_review) ->
+    ~"manual review and shipping are required";
+reason_text(push_failed) ->
+    ~"its branch could not be pushed or its pull request opened";
+reason_text(commit_failed) ->
+    ~"the author's changes could not be committed";
 reason_text(Reason) when is_atom(Reason) -> atom_to_binary(Reason);
-reason_text(Reason) -> text(Reason).
+reason_text(Reason) ->
+    text(Reason).
 
 spent_text(#{turns := Turns, cost := Cost, tokens := Tokens}) when
     is_integer(Turns), is_number(Cost), is_integer(Tokens)
@@ -792,6 +818,8 @@ init({Id, #{resume := #{id := Id, state := State} = Entry}}) ->
     Given = maps:merge(
         #{
             spec => none,
+            fallback => none,
+            fallback_seen => none,
             ended => none,
             held => none,
             kept => Entry,
@@ -825,6 +853,8 @@ init({Id, Opts}) ->
             round => 1,
             rounds => rounds(),
             reason => none,
+            fallback => none,
+            fallback_seen => none,
             agents => #{author => maps:get(agent, Author), reviewer => maps:get(agent, Reviewer)},
             models => #{author => maps:get(model, Author), reviewer => maps:get(model, Reviewer)},
             modes => modes(#{author => Author, reviewer => Reviewer}),
@@ -857,18 +887,115 @@ init({Id, Opts}) ->
     end.
 
 resume(Id, State, {ok, Data}) ->
-    ?LOG_INFO(#{msg => flow_resumed, flow => Id, state => State}),
-    Actions =
-        case State of
-            waiting -> slot();
-            landing -> [{next_event, internal, land}];
-            pushing -> [{next_event, internal, push}];
-            _ when ?WORKING(State) -> [{next_event, internal, resumed} | poll()];
-            _ -> []
-        end,
-    {ok, State, Data, Actions};
+    case restored(State, Data) of
+        ok ->
+            ?LOG_INFO(#{msg => flow_resumed, flow => Id, state => State}),
+            {ok, State, Data, resume_actions(State)};
+        {error, Reason} ->
+            ?LOG_WARNING(#{
+                msg => flow_restore_refused, flow => Id, state => State, reason => Reason
+            }),
+            Manual = resume_manual(Reason, Data),
+            {ok, at_gate, Manual, []}
+    end;
 resume(_Id, _State, {error, Reason}) ->
     {stop, {shutdown, Reason}}.
+
+resume_actions(waiting) -> slot();
+resume_actions(landing) -> [{next_event, internal, land}];
+resume_actions(pushing) -> [{next_event, internal, push}];
+resume_actions(State) when ?WORKING(State) -> [{next_event, internal, resumed} | poll()];
+resume_actions(_State) -> [].
+
+restored(State, _Data) when State =:= done; State =:= rejected; State =:= failed ->
+    ok;
+restored(State, Data) ->
+    case marked(Data) of
+        true ->
+            case exact_fallback(Data) of
+                true -> marked_restore(State, Data);
+                false -> {error, manual_review}
+            end;
+        false ->
+            ordinary_restore(State, Data)
+    end.
+
+ordinary_restore(State, Data) ->
+    case lists:member(maps:get(reason, Data, none), manual_reasons()) of
+        true -> closed_manual(State, Data);
+        false -> ok
+    end.
+
+marked_restore(at_gate, Data) ->
+    case lists:member(maps:get(reason, Data, none), manual_reasons()) of
+        true -> closed_manual(at_gate, Data);
+        false -> {error, manual_review}
+    end;
+marked_restore(State, Data) when
+    State =:= briefing; State =:= talking; State =:= authoring; State =:= reviewing
+->
+    marked_working(State, Data);
+marked_restore(_State, _Data) ->
+    {error, manual_review}.
+
+exact_fallback(#{agents := Agents, models := Models}) ->
+    Agents =:= #{author => vibe, reviewer => vibe} andalso
+        Models =:= #{author => ~"mistral-5-0-flash", reviewer => ~"mistral-5-0-flash"};
+exact_fallback(_Data) ->
+    false.
+
+marked_working(State, Data) ->
+    Role =
+        case State of
+            reviewing -> reviewer;
+            _ -> author
+        end,
+    case Data of
+        #{
+            reason := none,
+            held := none,
+            fallback_seen := Seen,
+            step := #{role := Role, session := Session},
+            sessions := Sessions
+        } when is_binary(Seen), is_integer(Session), Session > 0, is_map(Sessions) ->
+            Valid =
+                maps:get(order, Data, held) =:= held andalso
+                    maps:get(Role, Sessions, none) =:= Session andalso
+                    lists:all(
+                        fun(One) -> One =:= author orelse One =:= reviewer end,
+                        maps:keys(Sessions)
+                    ),
+            case Valid of
+                true -> ok;
+                false -> {error, manual_review}
+            end;
+        _ ->
+            {error, manual_review}
+    end.
+
+closed_manual(at_gate, Data) ->
+    case Data of
+        #{sessions := Sessions, step := none, held := none} when map_size(Sessions) =:= 0 ->
+            case maps:get(order, Data, held) of
+                held -> ok;
+                _ -> {error, manual_review}
+            end;
+        _ ->
+            {error, manual_review}
+    end;
+closed_manual(_State, _Data) ->
+    {error, manual_review}.
+
+manual_reasons() ->
+    [quota_exhausted, stale_report, manual_review].
+
+resume_manual(Reason, Data) ->
+    Manual = manual_data(Reason, Data),
+    case maps:get(kept, Manual, none) of
+        none -> Manual;
+        _ -> kept(at_gate, Manual)
+    end.
+
 initial({ok, State, Data}) -> {ok, State, kept(State, Data)};
 initial({ok, State, Data, Actions}) -> {ok, State, kept(State, Data), Actions};
 initial(Stop) -> Stop.
@@ -1126,7 +1253,51 @@ slot() ->
 %% Every event that changes what the flow is has it saved, through the
 %% registry, before the next one.
 handle_event(Type, Content, State, Data) ->
-    persisted(State, handle(Type, Content, State, Data)).
+    persisted(State, guarded(Type, Content, State, Data)).
+
+%% A marked fallback may keep doing local work, but no manual flow may reach
+%% an outward action. A closed manual gate answers only reads and decisions;
+%% stale orders, timeouts and session events stay silent.
+guarded(Type, Content, State, Data) ->
+    case manual_needed(Data) of
+        false -> handle(Type, Content, State, Data);
+        true -> guarded_manual(Type, Content, State, Data)
+    end.
+
+guarded_manual({call, _From} = Type, Content, State, Data) when
+    State =:= done; State =:= rejected; State =:= failed
+->
+    handle(Type, Content, State, Data);
+guarded_manual(internal, close, State, Data) when
+    State =:= done; State =:= rejected; State =:= failed
+->
+    handle(internal, close, State, Data);
+guarded_manual(_Type, _Content, State, _Data) when
+    State =:= done; State =:= rejected; State =:= failed
+->
+    keep_state_and_data;
+guarded_manual(Type, Content, at_gate, Data) ->
+    case closed_manual(at_gate, Data) of
+        ok -> manual_gate_event(Type, Content, Data);
+        {error, _} -> manual(manual_review, Data)
+    end;
+guarded_manual(Type, Content, State, Data) ->
+    case
+        marked(Data) andalso maps:get(reason, Data, none) =:= none andalso
+            lists:member(State, [briefing, talking, authoring, reviewing])
+    of
+        true -> handle(Type, Content, State, Data);
+        false -> manual(manual_review, Data)
+    end.
+
+manual_gate_event({call, _From} = Type, info, Data) ->
+    handle(Type, info, at_gate, Data);
+manual_gate_event({call, _From} = Type, {file, _Name} = Content, Data) ->
+    handle(Type, Content, at_gate, Data);
+manual_gate_event({call, _From} = Type, {decide, _Decision} = Content, Data) ->
+    handle(Type, Content, at_gate, Data);
+manual_gate_event(_Type, _Content, _Data) ->
+    keep_state_and_data.
 
 persisted(_State, {next_state, Next, Data}) ->
     {next_state, Next, kept(Next, Data)};
@@ -1169,6 +1340,8 @@ saved(State, Data) ->
         round,
         rounds,
         reason,
+        fallback,
+        fallback_seen,
         agents,
         models,
         modes,
@@ -1209,6 +1382,8 @@ handle(Type, resumed, State, #{step := #{session := Session, turns := Turns} = S
     Type =:= internal orelse Type =:= {timeout, resumed}, ?WORKING(State)
 ->
     case shikisha:info(Session) of
+        #{state := idle, ended := quota} = Info ->
+            exhausted(State, spend(Session, Info, Data));
         #{state := idle, turns := Now} = Info when Now > Turns ->
             finished(State, spend(Session, Info, Data));
         #{state := idle} when State =:= talking ->
@@ -1298,12 +1473,20 @@ handle(internal, close, _State, Data) ->
     Closed = close(Data),
     notify(Closed),
     {keep_state, Closed};
+handle(Type, land, landing, #{fallback := quota} = Data) when
+    Type =:= internal; Type =:= {timeout, land}
+->
+    manual(manual_review, Data);
 handle(Type, land, landing, #{pr := Pr}) when Type =:= internal; Type =:= {timeout, land} ->
     Self = self(),
     _ = spawn_monitor(fun() -> Self ! {landed, shikisha_flow:look(Pr)} end),
     keep_state_and_data;
+handle(info, {landed, _Looked}, landing, #{fallback := quota} = Data) ->
+    manual(manual_review, Data);
 handle(info, {landed, Looked}, landing, Data) ->
     looked(Looked, Data);
+handle(internal, push, pushing, #{fallback := quota} = Data) ->
+    manual(manual_review, Data);
 handle(internal, push, pushing, #{cwd := Cwd, branch := Branch, pr := Pr, shown := Shown}) when
     is_binary(Pr)
 ->
@@ -1319,10 +1502,19 @@ handle(internal, push, pushing, #{cwd := Cwd, branch := Branch, shown := Shown} 
         {error, Reason} ->
             pushed({error, unicode:characters_to_binary(io_lib:format("~p", [Reason]))}, Data)
     end;
+handle(info, {pushed, _Pushed}, pushing, #{fallback := quota} = Data) ->
+    manual(manual_review, Data);
 handle(info, {pushed, Pushed}, pushing, Data) ->
     pushed(Pushed, Data);
+handle(info, {'DOWN', _Ref, process, _Pid, Reason}, State, #{fallback := quota} = Data) when
+    Reason =/= normal andalso
+        (State =:= pushing orelse State =:= landing orelse State =:= merging)
+->
+    manual(manual_review, Data);
 handle(info, {'DOWN', _Ref, process, _Pid, Reason}, pushing, Data) when Reason =/= normal ->
     pushed({error, ~"the push stopped before git and gh answered"}, Data);
+handle(info, {merged, _Merged}, merging, #{fallback := quota} = Data) ->
+    manual(manual_review, Data);
 handle(info, {merged, Merged}, merging, Data) ->
     merged(Merged, Data);
 handle(info, {'DOWN', _Ref, process, _Pid, Reason}, landing, _Data) when Reason =/= normal ->
@@ -1331,10 +1523,14 @@ handle(info, {'DOWN', _Ref, process, _Pid, Reason}, merging, Data) when Reason =
     merged({error, ~"the merge stopped before gh answered"}, Data);
 handle(info, _Other, _State, _Data) ->
     keep_state_and_data;
+handle(internal, {order, _, _}, at_gate, #{fallback := quota}) ->
+    keep_state_and_data;
 handle(internal, {order, approve, Name}, at_gate, #{reason := accepted} = Data) ->
     _ = event(Data, #{event => decision, decision => approved, order => Name}),
     ship(Data#{order => {by, Name}});
 handle(internal, {order, _, _}, _State, _Data) ->
+    keep_state_and_data;
+handle({timeout, order}, _, at_gate, #{fallback := quota}) ->
     keep_state_and_data;
 handle({timeout, order}, {merge, Name}, at_gate, #{reason := green, pr := Pr} = Data) when
     is_binary(Pr)
@@ -1372,6 +1568,8 @@ code_change(_Old, State, Data, _Extra) ->
         home => <<>>,
         kind => plan,
         spec => none,
+        fallback => none,
+        fallback_seen => none,
         base => none,
         branch => none,
         pr => none,
@@ -1393,8 +1591,13 @@ code_change(_Old, State, Data, _Extra) ->
     },
     #{spent := Spent} = Merged = maps:merge(Defaults, Data),
     case homed(Merged#{spent := #{Session => counted(Was) || Session := Was <- Spent}}) of
-        {ok, Homed} -> {ok, State, Homed};
-        {error, Reason} -> Reason
+        {ok, Homed} ->
+            case restored(State, Homed) of
+                ok -> {ok, State, Homed};
+                {error, Reason} -> {ok, at_gate, resume_manual(Reason, Homed)}
+            end;
+        {error, Reason} ->
+            Reason
     end.
 
 %% A flow whose own directory is not one of the flows' own, as one from
@@ -1431,10 +1634,69 @@ settled(Session) ->
     after 0 -> ok
     end.
 
+%% Only a confirmed Berget quota ending starts the marked handoff. Any other
+%% quota ending, including one from Vibe itself, closes the flow for manual review.
+exhausted(State, #{step := #{role := Role, prompt := Prompt, file := File}} = Data) ->
+    case marked(Data) of
+        true ->
+            manual(quota_exhausted, Data);
+        false ->
+            Fallback = shikisha_config:fallback(),
+            Exact = #{agent => vibe, model => ~"mistral-5-0-flash"},
+            case berget(Role, Data) andalso Fallback =:= Exact of
+                true -> handoff(State, Role, Prompt, File, Data);
+                false -> manual(quota_exhausted, Data)
+            end
+    end;
+exhausted(_State, Data) ->
+    manual(quota_exhausted, Data).
+
+berget(Role, #{agents := Agents, models := Models}) ->
+    maps:get(Role, Agents, none) =:= pi andalso
+        case maps:get(Role, Models, <<>>) of
+            <<"berget/", _/binary>> -> true;
+            _ -> false
+        end.
+
+handoff(State, Role, Prompt, File, Data) ->
+    case lists:member(State, [briefing, talking, authoring, reviewing]) of
+        true -> handoff_open(State, Role, Prompt, File, Data);
+        false -> manual(manual_review, Data)
+    end.
+
+handoff_open(State, Role, Prompt, File, Data) ->
+    Model = ~"mistral-5-0-flash",
+    case shikisha_driver:model(vibe, Model) of
+        Model ->
+            Closed = close(Data),
+            Marked = Closed#{
+                reason := none,
+                fallback := quota,
+                fallback_seen := none,
+                agents := #{author => vibe, reviewer => vibe},
+                models := #{author => Model, reviewer => Model},
+                modes := #{},
+                held := none,
+                order := held
+            },
+            case open(Role, Prompt, File, Marked) of
+                {ok, Opened} ->
+                    notify(Opened),
+                    {next_state, State, Opened, poll()};
+                {error, Why} ->
+                    _ = event(Marked, #{event => fallback_failed, reason => text(Why)}),
+                    manual(quota_exhausted, Marked)
+            end;
+        _ ->
+            manual(quota_exhausted, Data)
+    end.
+
 %% A step is done when its session is idle after a turn it had not had when
 %% the step was given to it.
 checked(State, #{step := #{session := Session, turns := Turns}} = Data) ->
     case shikisha:info(Session) of
+        #{state := idle, ended := quota} = Info ->
+            exhausted(State, spend(Session, Info, Data));
         #{state := idle, turns := Now} = Info when Now > Turns ->
             finished(State, spend(Session, Info, Data));
         #{state := idle, ended := dropped} when State =/= talking ->
@@ -1459,7 +1721,10 @@ dropped(Data) ->
     failed(step_dropped, Data).
 
 %% A step's session that is no longer there fails the flow, but a
-%% conductor's ends it: the operator closed it.
+%% conductor's ends it: the operator closed it. A marked fallback always
+%% goes to the notified manual gate instead.
+lost(#{fallback := quota} = Data) ->
+    failed(session_gone, Data);
 lost(#{kind := conduct} = Data) ->
     _ = event(Data, #{event => closed}),
     notify(Data),
@@ -1487,9 +1752,14 @@ finished(talking, #{step := #{file := File, session := Session} = Step, spent :=
     case shikisha_flow_file:written(File) of
         {ok, Bin} ->
             Sha = shikisha_flow_file:sha256(Bin),
-            case maps:get(seen, Data) of
-                Sha -> {keep_state, Data};
-                _ -> proposed(Bin, Sha, File, Data)
+            case unchanged(Bin, Data) of
+                true ->
+                    again(talking, stale_report, File, Data);
+                false ->
+                    case maps:get(seen, Data) of
+                        Sha -> {keep_state, Data};
+                        _ -> proposed(Bin, Sha, File, Data)
+                    end
             end;
         {error, _} ->
             {keep_state, Data}
@@ -1546,7 +1816,13 @@ finished(reviewing, #{step := #{file := Review}} = Given) ->
         {error, Reason} ->
             again(reviewing, Reason, Review, Given)
     end;
-finished(shipping, #{step := #{file := Pr}} = Data) ->
+finished(shipping, Data) ->
+    case manual_needed(Data) of
+        true -> manual(manual_review, Data);
+        false -> shipping(Data)
+    end.
+
+shipping(#{step := #{file := Pr}} = Data) ->
     case read(Pr, Data) of
         {ok, Bin, Read} ->
             Url = first_line(Bin),
@@ -1605,13 +1881,22 @@ proposed(Bin, Sha, File, #{cwd := Cwd} = Data) ->
                             {keep_state, Data}
                     end;
                 {error, Why} ->
-                    _ = tell(prompt({unreadable, repo_text(Why, Named, Cwd), File}), Data),
-                    {keep_state, Data#{seen := Sha}}
+                    unreadable(prompt({unreadable, repo_text(Why, Named, Cwd), File}), Sha, Data)
             end;
         {error, Why} ->
-            _ = tell(prompt({unreadable, Why, File}), Data),
-            {keep_state, Data#{seen := Sha}}
+            unreadable(prompt({unreadable, Why, File}), Sha, Data)
     end.
+
+unreadable(Prompt, Sha, Data) ->
+    case tell(Prompt, Data) of
+        {ok, Given} -> {keep_state, Given#{seen := Sha}};
+        {error, Why} -> unreadable_error(Why, Sha, Data)
+    end.
+
+unreadable_error(Why, _Sha, #{fallback := quota} = Data) ->
+    failed(Why, Data);
+unreadable_error(_Why, Sha, Data) ->
+    {keep_state, Data#{seen := Sha}}.
 
 repo_text(not_a_repo, none, Cwd) ->
     <<Cwd/binary, " is not in a git repository, and a proposal made here names its ",
@@ -1642,8 +1927,13 @@ known(File, Bin, #{files := Files, home := Home} = Data) ->
 
 %% Sends a line of shikisha to the conductor. A conductor at work has it
 %% after its turn.
-tell(Text, #{sessions := #{author := Session}}) ->
-    shikisha:send(Session, Text);
+tell(Text, #{fallback := quota, step := #{session := _}} = Data) ->
+    give(Text, Data);
+tell(Text, #{sessions := #{author := Session}} = Data) ->
+    case shikisha:send(Session, Text) of
+        ok -> {ok, Data};
+        {error, _} = Error -> Error
+    end;
 tell(_Text, _Data) ->
     {error, no_session}.
 
@@ -1745,19 +2035,14 @@ heard(Child, State, #{children := Children} = Data) ->
                             keep_state_and_data;
                         _ ->
                             Again = Now =:= failed andalso State =:= talking,
-                            _ =
+                            Sent =
                                 case
                                     lists:member(Now, [at_gate, waiting, done, rejected, failed])
                                 of
                                     true -> tell(prompt({child, Info, Again}), Data);
-                                    false -> ok
+                                    false -> {ok, Data}
                                 end,
-                            Seen =
-                                case Again of
-                                    true -> none;
-                                    false -> maps:get(seen, Data)
-                                end,
-                            {keep_state, Data#{children := Children#{Child => Now}, seen := Seen}}
+                            heard_result(Sent, Data, Child, Now, Again)
                     end;
                 {error, _} ->
                     keep_state_and_data
@@ -1765,6 +2050,19 @@ heard(Child, State, #{children := Children} = Data) ->
         error ->
             keep_state_and_data
     end.
+
+heard_result({ok, Given}, _Data, Child, Now, Again) ->
+    #{children := Children} = Given,
+    Seen =
+        case Again of
+            true -> none;
+            false -> maps:get(seen, Given)
+        end,
+    {keep_state, Given#{children := Children#{Child => Now}, seen := Seen}};
+heard_result({error, Why}, #{fallback := quota} = Data, _Child, _Now, _Again) ->
+    failed(Why, Data);
+heard_result({error, _}, Data, Child, Now, Again) ->
+    heard_result({ok, Data}, Data, Child, Now, Again).
 
 %% A plan's size is what its author last wrote, or its reviewer where the
 %% reviewer wrote one. A build keeps the size it started with.
@@ -1786,8 +2084,13 @@ changed(_Data) ->
 %% Approved work is pushed and its pull request opened by the flow itself:
 %% no agent turn, and nothing an agent is allowed to push.
 ship(Data) ->
-    notify(Data),
-    {next_state, pushing, Data#{step := none}, [{next_event, internal, push}]}.
+    case manual_needed(Data) of
+        true ->
+            manual(manual_review, Data);
+        false ->
+            notify(Data),
+            {next_state, pushing, Data#{step := none}, [{next_event, internal, push}]}
+    end.
 
 %% Run in a process of its own: both reach the network.
 %% gh runs outside the worktree, told the repository by name, so that no
@@ -1943,10 +2246,17 @@ write_pr(Body, #{home := Home, files := Files} = Data) ->
 %% A shipped pull request is watched until its checks end: the flow's
 %% sessions are closed meanwhile, and the operator decides at the gate.
 land(Data) ->
-    Closed = close(Data),
-    _ = event(Closed, #{event => landing, pr => maps:get(pr, Closed)}),
-    notify(Closed),
-    {next_state, landing, Closed#{quiet := 0, reason := shipped}, [{next_event, internal, land}]}.
+    case manual_needed(Data) of
+        true ->
+            manual(manual_review, Data);
+        false ->
+            Closed = close(Data),
+            _ = event(Closed, #{event => landing, pr => maps:get(pr, Closed)}),
+            notify(Closed),
+            {next_state, landing, Closed#{quiet := 0, reason := shipped}, [
+                {next_event, internal, land}
+            ]}
+    end.
 
 land() ->
     Ms =
@@ -2031,7 +2341,13 @@ checks_file(#{files := Files} = Data) ->
         false -> none
     end.
 
-merge(#{pr := Pr} = Data) ->
+merge(Data) ->
+    case manual_needed(Data) of
+        true -> manual(manual_review, Data);
+        false -> ordinary_merge(Data)
+    end.
+
+ordinary_merge(#{pr := Pr} = Data) ->
     Self = self(),
     Head =
         case Data of
@@ -2128,6 +2444,7 @@ again(State, Reason, File, #{step := #{nudged := false}} = Data) ->
     Prompt =
         case Reason of
             no_verdict -> {no_verdict, File};
+            stale_report -> {stale_report, File};
             _ -> {missing, File}
         end,
     case give(prompt(Prompt), Data) of
@@ -2139,7 +2456,21 @@ again(State, Reason, File, #{step := #{nudged := false}} = Data) ->
 again(_State, Reason, _File, Data) ->
     gate(Reason, Data).
 
-decided(approve, From, #{kind := conduct, children := Children} = Data) ->
+decided(Decision, From, Data) ->
+    case manual_needed(Data) of
+        true -> manual_decided(Decision, From, Data);
+        false -> ordinary_decided(Decision, From, Data)
+    end.
+
+manual_decided({reject, Reason}, From, Data) when is_binary(Reason) ->
+    case shikisha_proto:valid(Reason) of
+        true -> ended(rejected, rejected, #{note => Reason}, From, Data);
+        false -> {keep_state_and_data, [{reply, From, {error, invalid_text}}]}
+    end;
+manual_decided(_Decision, From, _Data) ->
+    {keep_state_and_data, [{reply, From, {error, manual_review}}]}.
+
+ordinary_decided(approve, From, #{kind := conduct, children := Children} = Data) ->
     case begin_proposed(Data) of
         {ok, Child, Kind, Repo} ->
             _ = event(Data, #{event => decision, decision => approved, flow => Child}),
@@ -2150,7 +2481,7 @@ decided(approve, From, #{kind := conduct, children := Children} = Data) ->
         {error, Reason} ->
             {keep_state_and_data, [{reply, From, {error, reason_atom(Reason)}}]}
     end;
-decided({reject, Reason}, From, #{kind := conduct} = Data) when is_binary(Reason) ->
+ordinary_decided({reject, Reason}, From, #{kind := conduct} = Data) when is_binary(Reason) ->
     case shikisha_proto:valid(Reason) of
         true ->
             _ = event(Data, #{event => decision, decision => dropped, note => Reason}),
@@ -2159,7 +2490,9 @@ decided({reject, Reason}, From, #{kind := conduct} = Data) when is_binary(Reason
         false ->
             {keep_state_and_data, [{reply, From, {error, invalid_text}}]}
     end;
-decided({back, Note}, From, #{kind := conduct} = Data) when is_binary(Note), Note =/= <<>> ->
+ordinary_decided({back, Note}, From, #{kind := conduct} = Data) when
+    is_binary(Note), Note =/= <<>>
+->
     case shikisha_proto:valid(Note) of
         true ->
             _ = event(Data, #{event => decision, decision => back, note => Note}),
@@ -2168,7 +2501,7 @@ decided({back, Note}, From, #{kind := conduct} = Data) when is_binary(Note), Not
         false ->
             {keep_state_and_data, [{reply, From, {error, invalid_text}}]}
     end;
-decided({size, Name}, From, #{kind := conduct, proposal := #{} = Proposal} = Data) ->
+ordinary_decided({size, Name}, From, #{kind := conduct, proposal := #{} = Proposal} = Data) ->
     case shikisha_config:sized(Name) of
         {ok, Size} ->
             _ = event(Data, #{event => decision, decision => size, size => Size}),
@@ -2178,21 +2511,21 @@ decided({size, Name}, From, #{kind := conduct, proposal := #{} = Proposal} = Dat
         error ->
             {keep_state_and_data, [{reply, From, {error, invalid_size}}]}
     end;
-decided(merge, From, #{pr := Pr, reason := Reason} = Data) when
+ordinary_decided(merge, From, #{pr := Pr, reason := Reason} = Data) when
     is_binary(Pr), (Reason =:= green orelse Reason =:= no_checks orelse Reason =:= merge_failed)
 ->
     _ = event(Data, #{event => decision, decision => merge}),
     replied(From, merge(Data));
-decided(merge, From, _Data) ->
+ordinary_decided(merge, From, _Data) ->
     {keep_state_and_data, [{reply, From, {error, not_green}}]};
-decided(approve, From, #{pr := Pr, reason := ready, shown := Shown} = Data) when
+ordinary_decided(approve, From, #{pr := Pr, reason := ready, shown := Shown} = Data) when
     is_binary(Pr), is_binary(Shown)
 ->
     _ = event(Data, #{event => decision, decision => approved}),
     replied(From, ship(Data));
-decided(approve, From, #{pr := Pr}) when is_binary(Pr) ->
+ordinary_decided(approve, From, #{pr := Pr}) when is_binary(Pr) ->
     {keep_state_and_data, [{reply, From, {error, use_merge}}]};
-decided({back, Note}, From, #{pr := Pr, round := Round, branch := Branch} = Data) when
+ordinary_decided({back, Note}, From, #{pr := Pr, round := Round, branch := Branch} = Data) when
     is_binary(Pr), is_binary(Note), Note =/= <<>>
 ->
     case shikisha_proto:valid(Note) of
@@ -2206,24 +2539,24 @@ decided({back, Note}, From, #{pr := Pr, round := Round, branch := Branch} = Data
         false ->
             {keep_state_and_data, [{reply, From, {error, invalid_text}}]}
     end;
-decided(approve, From, #{kind := plan} = Data) ->
+ordinary_decided(approve, From, #{kind := plan} = Data) ->
     ended(done, approved, #{}, From, Data);
-decided(approve, From, #{kind := Kind, reason := no_changes} = Data) when
+ordinary_decided(approve, From, #{kind := Kind, reason := no_changes} = Data) when
     Kind =:= build; Kind =:= task
 ->
     ended(done, no_changes, #{}, From, Data);
-decided(approve, From, #{kind := Kind, reason := commit_failed}) when
+ordinary_decided(approve, From, #{kind := Kind, reason := commit_failed}) when
     Kind =:= build; Kind =:= task
 ->
     {keep_state_and_data, [{reply, From, {error, not_committed}}]};
-decided(approve, From, #{kind := Kind, shown := Shown} = Data) when
+ordinary_decided(approve, From, #{kind := Kind, shown := Shown} = Data) when
     (Kind =:= build orelse Kind =:= task), is_binary(Shown)
 ->
     _ = event(Data, #{event => decision, decision => approved}),
     replied(From, ship(Data));
-decided(approve, From, #{kind := Kind}) when Kind =:= build; Kind =:= task ->
+ordinary_decided(approve, From, #{kind := Kind}) when Kind =:= build; Kind =:= task ->
     {keep_state_and_data, [{reply, From, {error, no_diff}}]};
-decided({size, Name}, From, #{kind := plan} = Data) ->
+ordinary_decided({size, Name}, From, #{kind := plan} = Data) ->
     case shikisha_config:sized(Name) of
         {ok, Size} ->
             _ = event(Data, #{event => decision, decision => size, size => Size}),
@@ -2231,14 +2564,16 @@ decided({size, Name}, From, #{kind := plan} = Data) ->
         error ->
             {keep_state_and_data, [{reply, From, {error, invalid_size}}]}
     end;
-decided({size, _Name}, From, _Data) ->
+ordinary_decided({size, _Name}, From, _Data) ->
     {keep_state_and_data, [{reply, From, {error, not_a_plan}}]};
-decided({reject, Reason}, From, Data) when is_binary(Reason) ->
+ordinary_decided({reject, Reason}, From, Data) when is_binary(Reason) ->
     case shikisha_proto:valid(Reason) of
         true -> ended(rejected, rejected, #{note => Reason}, From, Data);
         false -> {keep_state_and_data, [{reply, From, {error, invalid_text}}]}
     end;
-decided({back, Note}, From, #{round := Round} = Data) when is_binary(Note), Note =/= <<>> ->
+ordinary_decided({back, Note}, From, #{round := Round} = Data) when
+    is_binary(Note), Note =/= <<>>
+->
     case shikisha_proto:valid(Note) of
         true ->
             _ = event(Data, #{event => decision, decision => back, note => Note}),
@@ -2248,7 +2583,7 @@ decided({back, Note}, From, #{round := Round} = Data) when is_binary(Note), Note
         false ->
             {keep_state_and_data, [{reply, From, {error, invalid_text}}]}
     end;
-decided(_Decision, From, _Data) ->
+ordinary_decided(_Decision, From, _Data) ->
     {keep_state_and_data, [{reply, From, {error, invalid_text}}]}.
 
 %% The proposal the operator would have started is not the one on disk:
@@ -2283,16 +2618,49 @@ ended(State, Decision, Extra, From, Data) ->
         {reply, From, ok}, {next_event, internal, close}
     ]}.
 
+marked(#{fallback := quota}) -> true;
+marked(_Data) -> false.
+
+manual_needed(Data) ->
+    marked(Data) orelse
+        lists:member(maps:get(reason, Data, none), [quota_exhausted, stale_report, manual_review]).
+
+manual(Reason, Data) ->
+    {next_state, at_gate, manual_data(Reason, Data), [{{timeout, order}, cancel}]}.
+
+manual_data(Reason, Data) ->
+    _ = event(Data, #{event => gate, reason => Reason, manual => true}),
+    Closed = close(Data),
+    Held = Closed#{
+        reason => manual_reason(Reason),
+        held => none,
+        order => held
+    },
+    notify(Held),
+    Held.
+
+manual_reason(quota_exhausted) -> quota_exhausted;
+manual_reason(stale_report) -> stale_report;
+manual_reason(manual_review) -> manual_review;
+manual_reason(_Reason) -> manual_review.
+
 gate(Reason, Data) ->
-    _ = event(Data, #{event => gate, reason => Reason}),
-    Gated = Data#{reason := Reason, step := none},
-    {Next, Actions} = standing(Gated),
-    notify(Next),
-    {next_state, at_gate, Next, Actions}.
+    case manual_needed(Data) of
+        true ->
+            manual(Reason, Data);
+        false ->
+            _ = event(Data, #{event => gate, reason => Reason}),
+            Gated = Data#{reason := Reason, step := none},
+            {Next, Actions} = standing(Gated),
+            notify(Next),
+            {next_state, at_gate, Next, Actions}
+    end.
 
 %% What a standing order does at this gate (`shikisha_orders`): approve an
 %% accepted build at once, or merge a green pull request it shipped after the
 %% veto window. Nothing for a flow the operator held, or no order covers.
+standing(#{fallback := quota} = Data) ->
+    {Data#{order => held}, []};
 standing(#{reason := accepted, kind := build, shown := Shown, pr := none} = Data) when
     is_binary(Shown)
 ->
@@ -2441,9 +2809,14 @@ veto(#{veto := Veto}) ->
 failed(Reason, Data) ->
     ?LOG_WARNING(#{msg => flow_failed, flow => maps:get(id, Data), reason => Reason}),
     _ = event(Data, #{event => failed, reason => text(Reason)}),
-    Closed = close(Data#{ended := erlang:system_time(second)}),
-    notify(Data),
-    {next_state, failed, Closed#{reason := Reason, step := none}}.
+    case manual_needed(Data) of
+        true ->
+            manual(Reason, Data);
+        false ->
+            Closed = close(Data#{ended := erlang:system_time(second)}),
+            notify(Data),
+            {next_state, failed, Closed#{reason := Reason, step := none}}
+    end.
 
 %% Hands the next step to the session of `Role`, opening it the first time.
 %% A session the daemon has no room for is waited for: the step is held and
@@ -2462,7 +2835,10 @@ to(State, Role, Prompt, File, #{sessions := Sessions} = Data) ->
             notify(Next),
             {next_state, State, Next#{held := none, reason := none}, poll()};
         {error, {Full, _}} when Full =:= at_capacity; Full =:= low_memory ->
-            held(State, Role, Prompt, File, Full, Data);
+            case marked(Data) of
+                true -> manual(Full, Data);
+                false -> held(State, Role, Prompt, File, Full, Data)
+            end;
         {error, Reason} ->
             failed(Reason, Data)
     end.
@@ -2486,8 +2862,10 @@ open(Role, Prompt, File, #{sessions := Sessions, cwd := Cwd} = Data) ->
                     #{mode := Chosen} -> Chosen;
                     #{} -> default_mode(Role, Agent, maps:get(kind, Data))
                 end,
+            Given = capture(File, Data),
+            Outgoing = outgoing(Prompt, Data),
             Opts = maps:merge(
-                #{agent => Agent, cwd => Cwd, prompt => Prompt},
+                #{agent => Agent, cwd => Cwd, prompt => Outgoing},
                 maps:from_list(
                     [{mode, Mode} || Mode =/= none] ++
                         [{inputs, Home} || Home <- [maps:get(home, Data)], Home =/= <<>>] ++
@@ -2500,7 +2878,7 @@ open(Role, Prompt, File, #{sessions := Sessions, cwd := Cwd} = Data) ->
             ),
             case shikisha:start_session(Opts) of
                 {ok, Session} ->
-                    _ = event(Data, #{
+                    _ = event(Given, #{
                         event => step,
                         role => Role,
                         agent => Agent,
@@ -2515,7 +2893,7 @@ open(Role, Prompt, File, #{sessions := Sessions, cwd := Cwd} = Data) ->
                         nudged => false,
                         prompt => Prompt
                     },
-                    {ok, Data#{sessions := Sessions#{Role => Session}, step := Step}};
+                    {ok, Given#{sessions := Sessions#{Role => Session}, step := Step}};
                 {error, Reason} ->
                     {error, Reason}
             end;
@@ -2592,23 +2970,66 @@ sent(Role, Session, Prompt, File, Data) ->
     end.
 
 %% Sends to the session of the current step, counting its turns first.
-give(Prompt, #{step := #{session := Session} = Step} = Data) ->
+give(Prompt, #{step := #{session := Session, file := File} = Step} = Data) ->
     case shikisha:info(Session) of
         #{turns := Turns} ->
-            case shikisha:send(Session, Prompt) of
-                ok -> {ok, Data#{step := Step#{turns => Turns, prompt => Prompt}}};
+            Given = capture(File, Data),
+            case shikisha:send(Session, outgoing(Prompt, Data)) of
+                ok -> {ok, Given#{step := Step#{turns => Turns, prompt => Prompt}}};
                 {error, Reason} -> {error, Reason}
             end;
         {error, Reason} ->
             {error, Reason}
     end.
 
+outgoing(Prompt, #{fallback := quota}) ->
+    iolist_to_binary([
+        ~"Berget quota is exhausted. Continue the same task in the same worktree with Mistral. ",
+        ~"The author and reviewer now use the same model family, so review is degraded. ",
+        ~"Do not push, open a pull request or merge one. The operator must review and ship ",
+        ~"the work manually.\n\n",
+        Prompt
+    ]);
+outgoing(Prompt, _Data) ->
+    Prompt.
+
 read(File, Data) ->
+    read(File, Data, keep).
+
+capture(File, #{fallback := quota} = Data) ->
+    case read(File, Data, capture) of
+        {ok, Bin, _} -> Data#{fallback_seen := sha(Bin)};
+        {error, _} -> Data#{fallback_seen := <<>>}
+    end;
+capture(_File, Data) ->
+    Data.
+
+sha(Bin) ->
+    binary:encode_hex(crypto:hash(sha256, Bin), lowercase).
+
+unchanged(Bin, #{fallback := quota, fallback_seen := Seen}) when is_binary(Seen) ->
+    sha(Bin) =:= Seen;
+unchanged(_Bin, #{fallback := quota}) ->
+    true;
+unchanged(_Bin, _Data) ->
+    false.
+
+read(File, Data, Mode) ->
     case shikisha_flow_file:written(File) of
         {ok, Bin} ->
-            case known(File, Bin, Data) of
-                {ok, Read} -> {ok, Bin, Read};
-                {error, Reason} -> {error, Reason}
+            case Mode of
+                capture ->
+                    {ok, Bin, Data};
+                keep ->
+                    case unchanged(Bin, Data) of
+                        true ->
+                            {error, stale_report};
+                        false ->
+                            case known(File, Bin, Data) of
+                                {ok, Read} -> {ok, Bin, Read};
+                                {error, Reason} -> {error, Reason}
+                            end
+                    end
             end;
         {error, Reason} ->
             {error, Reason}
@@ -2694,6 +3115,7 @@ described(State, #{id := Id, round := Round, reason := Reason, cwd := Cwd, dir :
         state => State,
         round => Round,
         reason => Reason,
+        fallback => maps:get(fallback, Data, none),
         cwd => Cwd,
         dir => Dir,
         home => Home,

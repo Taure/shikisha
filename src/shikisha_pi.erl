@@ -48,6 +48,7 @@
     asked := #{binary() => binary()},
     tools := #{binary() => {binary(), map()}},
     last := binary() | none,
+    quota := binary() | none,
     tokens := non_neg_integer(),
     cost := number(),
     unmodelled := boolean()
@@ -122,6 +123,7 @@ open(Start) ->
         asked => #{},
         tools => #{},
         last => none,
+        quota => none,
         tokens => 0,
         cost => 0,
         unmodelled => false
@@ -176,11 +178,11 @@ answer(Key, Answer, #{asked := Asked} = State) ->
 %% its call until it has an answer.
 -spec interrupt(state()) -> step().
 interrupt(#{busy := false, queued := [_ | _]} = State) ->
-    {[stopped(~"cancelled", State)], [], State#{queued := []}};
+    {[stopped(~"cancelled", State)], [], State#{queued := [], quota := none}};
 interrupt(#{busy := true, asked := Asked} = State) ->
     Closed = closed(Asked),
     Cancelled = [responded(Id, #{cancelled => true}) || Id <- maps:values(Asked)],
-    {Abort, Aborting} = command(abort, #{type => abort}, State#{asked := #{}}),
+    {Abort, Aborting} = command(abort, #{type => abort}, State#{asked := #{}, quota := none}),
     {Closed, [Cancelled, Abort], Aborting};
 interrupt(State) ->
     {[], [], State}.
@@ -196,7 +198,7 @@ mode(_Mode, State) ->
 
 -spec code_change(state()) -> state().
 code_change(State) ->
-    State.
+    State#{quota => maps:get(quota, State, none)}.
 
 %% Where the gate is written: beside the socket, in its private directory,
 %% or where the `pi_gate` env says. Without either there is none, and pi is
@@ -454,7 +456,7 @@ record(~"response", #{~"id" := Id} = Json, #{calls := Calls} = State) when is_ma
     Answered = State#{calls := maps:remove(Id, Calls)},
     case Json of
         #{~"success" := true} -> result(Kind, maps:get(~"data", Json, #{}), Answered);
-        #{} -> failed(Kind, reason(Json), Answered)
+        #{} -> failed(Kind, Json, Answered)
     end;
 record(~"response", #{~"success" := false} = Json, State) ->
     {[{noise, reason(Json)}], [], State};
@@ -529,18 +531,25 @@ shown(#{~"model" := #{~"provider" := Provider, ~"id" := Id}}) when
 shown(_Data) ->
     ~"pi".
 
--spec failed(call(), binary(), state()) -> step().
-failed(prompt, Reason, State) ->
+-spec failed(call(), map() | binary(), state()) -> step().
+failed(prompt, Json, State) when is_map(Json) ->
+    Error = maps:get(~"error", Json, ~""),
+    ended(false, reason(Json), State#{quota := quota(Error)});
+failed(Kind, Json, State) when is_map(Json) ->
+    failed(Kind, reason(Json), State);
+failed(prompt, Reason, State) when is_binary(Reason) ->
     ended(false, Reason, State);
 %% A model pi would not switch to leaves the prompts that waited unsent:
 %% they would run on a model nobody picked.
-failed({model, _Model}, Reason, #{busy := false, queued := [_ | _]} = State) ->
+failed({model, _Model}, Reason, #{busy := false, queued := [_ | _]} = State) when
+    is_binary(Reason)
+->
     {[stopped(unmodelled(Reason), State)], [], State#{queued := [], unmodelled := true}};
-failed({model, _Model}, Reason, State) ->
+failed({model, _Model}, Reason, State) when is_binary(Reason) ->
     {[{noise, unmodelled(Reason)}], [], State#{queued := [], unmodelled := true}};
-failed(abort, Reason, State) ->
+failed(abort, Reason, State) when is_binary(Reason) ->
     {[{noise, Reason}], [], State};
-failed(_Opening, Reason, State) ->
+failed(_Opening, Reason, State) when is_binary(Reason) ->
     {[stopped(Reason, State)], [], State#{session := undefined, queued := [], busy := false}}.
 
 unmodelled(Reason) ->
@@ -557,17 +566,24 @@ stopped(Reason, #{cost := Cost}) ->
 %% asked for is no longer open.
 ended(Ok, Reason, #{asked := Asked, tokens := Tokens, cost := Cost} = State) ->
     Closed = closed(Asked),
-    Quiet = State#{busy := false, asked := #{}, tools := #{}, last := none, tokens := 0},
+    Quiet = State#{
+        busy := false, asked := #{}, tools := #{}, last := none, quota := none, tokens := 0
+    },
     #{queued := Queued} = Quiet,
+    Result = #{
+        ok => Ok,
+        cost => Cost,
+        turns => 1,
+        queued => length(Queued),
+        reason => Reason,
+        tokens => Tokens
+    },
     Ended =
-        {result, #{
-            ok => Ok,
-            cost => Cost,
-            turns => 1,
-            queued => length(Queued),
-            reason => Reason,
-            tokens => Tokens
-        }},
+        {result,
+            case {Ok, maps:get(quota, State, none)} of
+                {false, Error} when is_binary(Error) -> Result#{quota => true};
+                _ -> Result
+            end},
     {Out, Sent} = sent(Quiet),
     {Closed ++ [Ended], Out, Sent}.
 
@@ -600,21 +616,28 @@ event(~"tool_execution_end", #{~"toolCallId" := Call} = Json, #{tools := Tools} 
     Lines = outcome(Error, Out, name(Named, maps:get(last, State) =/= Call)),
     {[{log, Lines}], [], State#{tools := maps:remove(Call, Tools), last := binary:copy(Call)}};
 event(~"agent_settled", Json, State) ->
-    case maps:get(~"aborted", Json, false) of
-        true -> ended(false, ~"cancelled", State);
+    case {maps:get(~"aborted", Json, false), maps:get(quota, State, none)} of
+        {true, _} -> ended(false, ~"cancelled", State#{quota := none});
+        {_, Error} when is_binary(Error) -> ended(false, Error, State);
         _ -> ended(true, ~"end_turn", State)
     end;
 event(~"auto_retry_start", #{~"errorMessage" := Error}, State) when is_binary(Error) ->
     {[{noise, <<"pi tries again: ", (shikisha_proto:brief(Error))/binary>>}], [], State};
+event(~"auto_retry_end", #{~"success" := true}, State) ->
+    {[], [], State#{quota := none}};
 event(~"auto_retry_end", #{~"success" := false} = Json, State) ->
+    Error = maps:get(~"finalError", Json, ~""),
+    Quota =
+        case quota(Error) of
+            none -> maps:get(quota, State, none);
+            Exhausted -> Exhausted
+        end,
     {
         [
-            {noise,
-                <<"pi gave up: ",
-                    (reason(#{~"error" => maps:get(~"finalError", Json, ~"")}))/binary>>}
+            {noise, <<"pi gave up: ", (reason(#{~"error" => Error}))/binary>>}
         ],
         [],
-        State
+        State#{quota := Quota}
     };
 event(~"compaction_start", _Json, State) ->
     {[{noise, ~"pi compacts the conversation"}], [], State};
@@ -645,14 +668,53 @@ said(#{~"content" := Content} = Message, State) when is_list(Content) ->
         ])
     ),
     Said = [{log, shikisha_proto:said(Text)} || Text =/= <<>>],
-    {Said ++ failure(Message), [], State#{last := none}};
+    {Said ++ failure(Message), [], quota_state(Message, State#{last := none})};
 said(Message, State) ->
-    {failure(Message), [], State}.
+    {failure(Message), [], quota_state(Message, State)}.
 
 failure(#{~"stopReason" := ~"error", ~"errorMessage" := Error}) when is_binary(Error) ->
     [{noise, shikisha_proto:brief(Error)}];
 failure(_Message) ->
     [].
+
+quota_state(#{~"stopReason" := ~"error", ~"errorMessage" := Error}, State) when
+    is_binary(Error)
+->
+    case quota(Error) of
+        none -> State;
+        Exhausted -> State#{quota := Exhausted}
+    end;
+quota_state(_Message, State) ->
+    State.
+
+%% Berget documents no distinct inference-quota error. Accept only text that
+%% names a rolling window, an allowance and its exhaustion. Rate limits,
+%% token refresh, OAuth and API-key limits are not inference quota exhaustion.
+quota(Error) when is_binary(Error) ->
+    case exhausted(Error) of
+        true -> Error;
+        false -> none
+    end;
+quota(_Error) ->
+    none.
+
+exhausted(Error) ->
+    not found(
+        Error,
+        ~"(^|[^a-z0-9])(rate[ _-]*limit|too[ _-]+many[ _-]+requests|slow[ _-]+down|token[ _-]+refresh|oauth|api[ _-]*key)([^a-z0-9]|$)"
+    ) andalso
+        found(Error, ~"(^|[^a-z0-9])(daily|weekly|monthly|day|week|month)([^a-z0-9]|$)") andalso
+        found(
+            Error,
+            ~"(^|[^a-z0-9])(quota|budget|allowance|credit|credits|usage[ _-]+limit|spending[ _-]+limit)([^a-z0-9]|$)"
+        ) andalso
+        found(
+            Error,
+            ~"(^|[^a-z0-9])(exceeded|exhausted|reached|depleted)([^a-z0-9]|$)|(^|[^a-z0-9])out[ _-]+of([^a-z0-9]|$)"
+        ).
+
+found(Error, Pattern) ->
+    re:run(Error, Pattern, [caseless, {capture, none}]) =:= match.
 
 -spec joined(binary(), [binary()]) -> iodata().
 joined(Between, [First | Rest]) -> [First | [[Between, Next] || Next <- Rest]];

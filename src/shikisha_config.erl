@@ -5,7 +5,17 @@
 
 -export([path/0, load/0, load/1, decode/1, take/1]).
 -export([
-    role/1, entry/2, check/4, family/1, pair/1, conductor/0, sizes/0, sized/1, shown/1, mcp_entry/1
+    role/1,
+    entry/2,
+    check/4,
+    family/1,
+    pair/1,
+    conductor/0,
+    fallback/0,
+    sizes/0,
+    sized/1,
+    shown/1,
+    mcp_entry/1
 ]).
 
 -type size() :: small | medium | large.
@@ -37,6 +47,7 @@
     families := [{binary(), binary()}],
     flows := #{key() => pair()},
     conductor := role() | none,
+    fallback := role() | none,
     sandbox := sandbox(),
     notify := [string()] | none,
     orders := [shikisha_orders:order()],
@@ -135,6 +146,7 @@ ignored(Reason) ->
 revoked() ->
     ok = application:set_env(shikisha, orders, []),
     ok = application:set_env(shikisha, mcp_servers, []),
+    ok = application:unset_env(shikisha, flow_fallback),
     application:set_env(shikisha, flow_invalid, #{}).
 
 read(Path) ->
@@ -199,18 +211,29 @@ decoded(Json) ->
         maps:get(~"orders", Json, null), erlang:system_time(second)
     ),
     {Mcp, Unserved} = mcp(maps:get(~"mcp", Json, null)),
+    {Fallback, FallbackSkipped} = fallback(maps:get(~"fallback", Json, null)),
     Config = #{
         orders => Orders,
         models => models(maps:get(~"models", Json, #{})),
         families => Families,
         flows => Flows,
         conductor => Conductor,
+        fallback => Fallback,
         sandbox => sandbox(maps:get(~"sandbox", Json, #{})),
         notify => Notify,
         mcp => Mcp,
         invalid => maps:merge(FlowInvalid, ConductorInvalid)
     },
-    {ok, Config, Skipped ++ Unled ++ Unheard ++ Unordered ++ Unserved}.
+    {ok, Config, Skipped ++ Unled ++ Unheard ++ Unordered ++ Unserved ++ FallbackSkipped}.
+
+%% The quota fallback is deliberately one exact role for every placement.
+%% Anything else is left out, so a typo can never select another model.
+fallback(null) ->
+    {none, []};
+fallback(~"vibe:mistral-5-0-flash") ->
+    {#{agent => vibe, model => ~"mistral-5-0-flash"}, []};
+fallback(_Json) ->
+    {none, [~"fallback"]}.
 
 %% The MCP servers the operator lists for a conductor's ACP session: at most
 %% eight entries, each named uniquely and checked by `mcp_entry/1`. One that is
@@ -417,6 +440,7 @@ take(
         families := Families,
         flows := Flows,
         conductor := Conductor,
+        fallback := Fallback,
         sandbox := Sandbox,
         notify := Notify,
         orders := Orders,
@@ -437,9 +461,13 @@ take(
          || #{author := One, reviewer := Other} <- maps:values(Flows),
             #{agent := Agent, model := Model} <- [One, Other],
             Model =/= <<>>
-        ] ++ [{Agent, Model} || #{agent := Agent, model := Model} <- [Conductor], Model =/= <<>>],
+        ] ++
+            [
+                {Agent, Model}
+             || #{agent := Agent, model := Model} <- [Conductor, Fallback], Model =/= <<>>
+            ],
     Listed = maps:fold(fun allow/3, current(), Models),
-    All = lists:foldl(fun({Agent, Model}, Acc) -> allow(Agent, [Model], Acc) end, Listed, Named),
+    All = allow_named(Named, Listed),
     ok = application:set_env(shikisha, models, All),
     ok = application:set_env(shikisha, model_families, Families),
     ok = application:set_env(shikisha, flow_pairs, Flows),
@@ -447,7 +475,16 @@ take(
     case Conductor of
         none -> application:unset_env(shikisha, conductor);
         _ -> application:set_env(shikisha, conductor, Conductor)
+    end,
+    case Fallback of
+        none -> application:unset_env(shikisha, flow_fallback);
+        _ -> application:set_env(shikisha, flow_fallback, Fallback)
     end.
+
+allow_named([], Models) ->
+    Models;
+allow_named([{Agent, Model} | Rest], Models) ->
+    allow_named(Rest, allow(Agent, [Model], Models)).
 
 current() ->
     case application:get_env(shikisha, models) of
@@ -699,6 +736,17 @@ conductor() ->
                 undefined ->
                     #{agent => vibe, model => <<>>}
             end
+    end.
+
+%% The explicit quota fallback, or none when it is not configured. The env
+%% is written only by `take/1`, whose decoder accepts one exact Vibe pin.
+-spec fallback() -> role() | none.
+fallback() ->
+    case application:get_env(shikisha, flow_fallback) of
+        {ok, #{agent := vibe, model := ~"mistral-5-0-flash"}} ->
+            #{agent => vibe, model => ~"mistral-5-0-flash"};
+        _ ->
+            none
     end.
 
 -spec sizes() -> [size()].

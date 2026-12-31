@@ -25,6 +25,7 @@
     owner => shikisha_flow:id(),
     conductor => shikisha_flow:id(),
     inputs => binary(),
+    quota => true,
     restored => boolean()
 }.
 -type info() :: #{
@@ -54,7 +55,7 @@
 }.
 %% How the last prompt ended: it ran, or it was dropped before it ran, as
 %% when the agent would not take the model or mode picked.
--type ended() :: none | ran | dropped.
+-type ended() :: none | ran | dropped | quota.
 %% How much of each budget that is set was spent since it was renewed.
 -type spent() :: #{
     turns := {integer(), pos_integer()} | none, usd := {number(), pos_integer()} | none
@@ -170,7 +171,7 @@ init(#{id := Id, cwd := Cwd, command := Command} = Opts) ->
             saving => false,
             seen => true,
             handoff => none,
-            ended => none,
+            ended => initial_ended(Opts),
             owner => maps:get(owner, Opts, none),
             conductor => maps:get(conductor, Opts, none),
             inputs => maps:get(inputs, Opts, none)
@@ -193,6 +194,9 @@ kept(#{restored := true}, #{history := File} = Data) when is_binary(File) ->
     add(Entries, Data#{first := First});
 kept(_Opts, Data) ->
     Data.
+
+initial_ended(#{quota := true}) -> quota;
+initial_ended(_Opts) -> none.
 
 %% A session the daemon saved before it stopped starts with the id `claude`
 %% gave it, and `open/1` resumes that one.
@@ -538,8 +542,9 @@ event({result, Result}, _State, #{turns := Turns, spent := Spent} = Data) ->
             _ -> working
         end,
     Ended =
-        case {Ok, Ran} of
-            {false, 0} -> dropped;
+        case {Ok, maps:get(quota, Result, false), Ran} of
+            {false, true, _} -> quota;
+            {false, _, 0} -> dropped;
             _ -> ran
         end,
     Done = Data#{
@@ -760,6 +765,8 @@ titled(Text) ->
             error
     end.
 
+prompt(Text, #{ended := quota} = Data) ->
+    prompt(Text, Data#{ended := none});
 prompt(Text, #{title := Title, driver := Driver, dstate := DState} = Data) ->
     Sent = driven(Driver:user(Text, DState), Data),
     [First | _] = Lines = binary:split(Text, ~"\n", [global]),
@@ -923,10 +930,19 @@ entry(#{id := Id, cwd := Cwd, session_id := Session} = Data) ->
     maps:merge(
         Entry,
         maps:merge(
-            #{Key => Flow || Key := Flow <- maps:with([owner, conductor], Data), is_integer(Flow)},
-            #{inputs => Inputs || inputs := Inputs <- Data, is_binary(Inputs)}
+            maps:merge(
+                #{
+                    Key => Flow
+                 || Key := Flow <- maps:with([owner, conductor], Data), is_integer(Flow)
+                },
+                #{inputs => Inputs || inputs := Inputs <- Data, is_binary(Inputs)}
+            ),
+            quota(Data)
         )
     ).
+
+quota(#{ended := quota}) -> #{quota => true};
+quota(_Data) -> #{}.
 
 asked(#{chosen := Chosen}) when Chosen =/= ~"" -> Chosen;
 asked(#{model := Model}) -> Model.
