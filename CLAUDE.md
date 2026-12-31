@@ -110,15 +110,16 @@ console is a client that attaches over a unix socket and can detach.
 - `shikisha_config`: the config file, read when the daemon starts and on
   reload: the models each agent may be given, the agent and model of each
   flow role for a plan and for a build of each size, model families, the
-  sandbox's standing order, the standing orders of flows and the `notify`
-  command.
+  sandbox's standing order, the standing orders of flows, the `mcp` servers
+  a conductor's ACP session gets and the `notify` command.
 - `shikisha_notify`: daemon only. Watches sessions and flows, and runs the
   `notify` command when a request or a gate comes to wait on the operator
   that was not waiting at the last look (`shikisha_screen:entries/1`).
 - `shikisha_mcp`: `shikisha mcp FLOW`, the MCP server (madoguchi, stdio) a
-  conductor's agent starts, and `servers/1`, the entry the session gives
-  its driver. One module per tool, `shikisha_mcp_*`, each a request over the
-  socket.
+  conductor's agent starts, and `servers/2`, the entries the session gives
+  its driver: the operator's configured servers for a conductor's ACP
+  agent, then shikisha's own. One module per tool, `shikisha_mcp_*`, each a
+  request over the socket.
 - `shikisha_notes`: the conductor's memory beside the config file: the
   operator's `conductor.md` (read only) and `notes.md`, which the daemon
   alone writes, one change at a time.
@@ -256,8 +257,14 @@ console is a client that attaches over a unix socket and can detach.
   64 KB, agents matched through `shikisha_driver:agent/1`, models through
   `shikisha_driver:named/1`, and nothing in it made an atom. A file it
   cannot read is left out whole. A flow pair of one model family is left
-  out; family is read from the model's name, not its host. Keep the
-  `shikisha_config_tests` passing.
+  out; family is read from the model's name, not its host. Its `mcp` key
+  lists at most 8 entries of exactly `name`, `command` and `args`, each
+  checked by `mcp_entry/1`: `name` is 1 to 64 bytes of `[a-z0-9_-]`, unique
+  and not the reserved `shikisha`, `command` an absolute path of at most
+  4096 bytes without control bytes or a trailing `/`, and `args` at most 16
+  strings of at most 4096 bytes; a bad entry is skipped by name only in the
+  warning. `take/1` sets `mcp_servers` and `revoked/0` clears it
+  fail-closed. Keep the `shikisha_config_tests` passing.
 - The size of a flow comes only from the exact lines `SIZE: small|medium|
   large` (`shikisha_flow:sized/1`) and from the operator, and only picks a
   pair the config sets: no model name is ever taken from what an agent
@@ -276,15 +283,22 @@ console is a client that attaches over a unix socket and can detach.
   a `parent` only by `child/1`, which no peer reaches: `start/1` drops
   both. Keep `proposal_test_`,
   `conductor_test` and `flow_conduct` passing.
-- Only a conductor's session is given the MCP server, through the
-  `conductor` mark a flow sets and no peer can (`shikisha_conn` passes
-  `owner`, never `conductor`). Its tools are requests of the closed set and
-  never answer a permission request, decide at a gate, renew or stop: keep
-  `tools_test` of `shikisha_mcp_tests` listing them. `send`, `title` and
-  `close` act only on a session whose `owner` is the conductor's flow, and
-  `open` only at or under its directory (`shikisha_flow_git:place/2`).
-  Nothing but MCP reaches stdout in `shikisha mcp`. Keep `conductor_tools`
-  passing.
+- Only a conductor's session is given MCP servers, and only on an ACP
+  agent (`shikisha_driver:module/1` returning `shikisha_acp`, today `vibe`
+  and `opencode`), through the `conductor` mark a flow sets and no peer can
+  (`shikisha_conn` passes `owner`, never `conductor`; `shikisha_mcp_open`
+  reads only `agent` and `model`): the operator's configured list in config order, then shikisha's
+  own (`shikisha mcp FLOW`). The list is read from the config only, re-read
+  at every spawn, and cleared fail-closed when the file is missing or
+  unreadable, so a reload affects only sessions started or restarted after
+  it; helpers and every other session get none. Its tools are requests of
+  the closed set and never answer a permission request, decide at a gate,
+  renew or stop: keep `tools_test` of `shikisha_mcp_tests` listing them.
+  `send`, `title` and `close` act only on a session whose `owner` is the
+  conductor's flow, and `open` only at or under its directory
+  (`shikisha_flow_git:place/2`). Nothing but MCP reaches stdout in
+  `shikisha mcp`. Keep `conductor_tools` and `conductor_boundary` passing,
+  and the `shikisha_mcp_tests` passing.
 - `conductor.md` is the operator's and nothing in shikisha writes it. A
   note is one line of valid text of at most 300 bytes, at most 50 of them,
   read back trusting nothing (`shikisha_flow_file:read/1`); a conductor's
