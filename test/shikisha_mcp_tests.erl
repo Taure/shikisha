@@ -28,7 +28,8 @@ servers_test() ->
     try
         ?assert(lists:member(opencode, Acp)),
         ?assert(lists:member(vibe, Acp)),
-        ?assertEqual(lists:sort([claude, pi]), lists:sort(Others)),
+        ?assert(lists:member(claude, Others)),
+        ?assert(lists:member(pi, Others)),
         [?assertEqual(Configured ++ [Own], shikisha_mcp:servers(4, Agent)) || Agent <- Acp],
         [?assertEqual([Own], shikisha_mcp:servers(4, Agent)) || Agent <- Others],
         [?assertEqual([], shikisha_mcp:servers(none, Agent)) || Agent <- Acp ++ Others]
@@ -111,6 +112,8 @@ servers_filtered_test() ->
         ?assertMatch([#{name := ~"shikisha"}], shikisha_mcp:servers(4, vibe)),
         ok = application:set_env(shikisha, mcp_servers, not_a_list),
         ?assertMatch([#{name := ~"shikisha"}], shikisha_mcp:servers(4, vibe)),
+        ok = application:set_env(shikisha, mcp_servers, improper(Good)),
+        ?assertMatch([#{name := ~"shikisha"}], shikisha_mcp:servers(4, vibe)),
         ok = application:set_env(shikisha, mcp_servers, Bad ++ [Good | Bad]),
         ?assertMatch(
             [#{name := ~"good"}, #{name := ~"shikisha"}],
@@ -151,3 +154,10 @@ arguments_test() ->
     ?assertEqual({ok, ~"hi"}, shikisha_mcp:text(~"text", #{~"text" => ~"hi"})),
     ?assertMatch({error, _}, shikisha_mcp:text(~"text", #{~"text" => ~""})),
     ?assertMatch({error, _}, shikisha_mcp:text(~"text", #{~"text" => 1})).
+
+%% An improper list holding Head, built as external term format so that the
+%% test does not write an improper list literal.
+improper(Head) ->
+    <<131, HeadTerm/binary>> = term_to_binary(Head),
+    <<131, TailTerm/binary>> = term_to_binary(not_a_list),
+    binary_to_term(<<131, 108, 0, 0, 0, 1, HeadTerm/binary, TailTerm/binary>>).

@@ -46,9 +46,21 @@ acp_agents() ->
 -spec stored() -> [term()].
 stored() ->
     case application:get_env(shikisha, mcp_servers) of
-        {ok, List} when is_list(List) -> List;
-        _ -> []
+        {ok, List} when is_list(List) ->
+            case proper(List) of
+                true -> List;
+                false -> []
+            end;
+        _ ->
+            []
     end.
+
+proper([]) ->
+    true;
+proper([_ | Rest]) ->
+    proper(Rest);
+proper(_) ->
+    false.
 
 own(Flow) ->
     case {path(escript), path(socket)} of
