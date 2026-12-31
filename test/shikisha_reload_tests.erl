@@ -127,6 +127,61 @@ no_escript_test() ->
     ?assertEqual(undefined, application:get_env(shikisha, escript)),
     ?assertEqual({error, no_escript}, shikisha_reload:run()).
 
+%% A reload reads the config file again: a configured-invalid pair refuses
+%% until the file is corrected, then clears.
+config_reload_test() ->
+    _ = application:load(shikisha),
+    Dir = temp_dir(),
+    Path = build(Dir, [{"other/file", ~"nothing to load"}]),
+    File = Dir ++ "/config.json",
+    OldConfig = os:getenv("SHIKISHA_CONFIG"),
+    OldEscript = application:get_env(shikisha, escript),
+    try
+        ok = file:write_file(
+            File,
+            ~"{\"flows\": {\"small\": {\"author\": \"vibe\", \"reviewer\": \"vibe\"}}}"
+        ),
+        true = os:putenv("SHIKISHA_CONFIG", File),
+        ok = application:set_env(shikisha, escript, Path),
+        ?assertEqual({ok, []}, shikisha_reload:run()),
+        ?assertEqual({error, [{pair, same_family}]}, shikisha_config:pair(small)),
+        ok = file:write_file(
+            File,
+            ~"{\"flows\": {\"small\": {\"author\": \"opencode\", \"reviewer\": \"vibe\"}}}"
+        ),
+        ?assertEqual({ok, []}, shikisha_reload:run()),
+        ?assertEqual(
+            #{
+                author => #{agent => opencode, model => <<>>},
+                reviewer => #{agent => vibe, model => <<>>}
+            },
+            shikisha_config:pair(small)
+        )
+    after
+        case OldConfig of
+            false -> os:unsetenv("SHIKISHA_CONFIG");
+            ConfigPath -> os:putenv("SHIKISHA_CONFIG", ConfigPath)
+        end,
+        case OldEscript of
+            undefined -> application:unset_env(shikisha, escript);
+            {ok, Escript} -> application:set_env(shikisha, escript, Escript)
+        end,
+        _ = [
+            application:unset_env(shikisha, Key)
+         || Key <- [
+                models,
+                model_families,
+                flow_pairs,
+                flow_invalid,
+                conductor,
+                sandbox,
+                orders,
+                notify,
+                mcp_servers
+            ]
+        ]
+    end.
+
 reloaded_test_() ->
     Said = fun(Reply) ->
         {Kind, Message} = shikisha:reloaded(Reply),

@@ -198,12 +198,24 @@ call(Pid, Request, Ms) ->
 %% a review by the model that wrote the work is no review.
 -spec roles(map()) ->
     {ok, shikisha_config:pair()}
-    | {error, invalid_agent | invalid_model | invalid_size | same_family}.
+    | {error,
+        invalid_agent
+        | invalid_model
+        | invalid_mode
+        | invalid_key
+        | missing_key
+        | invalid_entry
+        | invalid_size
+        | same_family}.
 roles(#{kind := conduct}) ->
-    Conductor = shikisha_config:conductor(),
-    case listed(Conductor) of
-        ok -> {ok, #{author => Conductor, reviewer => Conductor}};
-        {error, Reason} -> {error, Reason}
+    case shikisha_config:conductor() of
+        #{agent := _Agent} = Conductor ->
+            case listed(Conductor) of
+                ok -> {ok, #{author => Conductor, reviewer => Conductor}};
+                {error, Reason} -> {error, Reason}
+            end;
+        {error, Reasons} ->
+            {error, refused(Reasons)}
     end;
 roles(Opts) ->
     maybe
@@ -219,6 +231,20 @@ roles(Opts) ->
             false -> {ok, #{author => Author, reviewer => Reviewer}}
         end
     end.
+
+refused([{_Role, Reason} | _]) ->
+    refused_reason(Reason);
+refused(_Reasons) ->
+    invalid_agent.
+
+refused_reason({invalid_key, _Key}) -> invalid_key;
+refused_reason(invalid_agent) -> invalid_agent;
+refused_reason(invalid_model) -> invalid_model;
+refused_reason(invalid_mode) -> invalid_mode;
+refused_reason(missing_key) -> missing_key;
+refused_reason(invalid_entry) -> invalid_entry;
+refused_reason(same_family) -> same_family;
+refused_reason(_Reason) -> invalid_agent.
 
 key(#{kind := Kind, size := Name}) when Kind =:= build; Kind =:= task ->
     case shikisha_config:sized(Name) of
@@ -243,8 +269,13 @@ given(Role, Opts, Pair) ->
                 error -> {error, invalid_agent}
             end;
         #{} ->
-            {ok, maps:get(Role, Pair)}
+            configured_given(Role, Pair)
     end.
+
+configured_given(_Role, {error, Reasons}) ->
+    {error, refused(Reasons)};
+configured_given(Role, #{author := _, reviewer := _} = Pair) ->
+    {ok, maps:get(Role, Pair)}.
 
 listed(#{model := <<>>}) ->
     ok;
@@ -2590,12 +2621,18 @@ shown_order(_) -> none.
 %% The agents and models a build of the plan would run, or the flow a
 %% conductor's proposal would start.
 builds(plan, none, _Proposal) ->
-    shikisha_config:pair(medium);
+    shown_pair(medium);
 builds(plan, Size, _Proposal) ->
-    shikisha_config:pair(Size);
+    shown_pair(Size);
 builds(conduct, _Size, #{kind := plan}) ->
-    shikisha_config:pair(plan);
+    shown_pair(plan);
 builds(conduct, Size, #{kind := Kind}) when Kind =:= build; Kind =:= task ->
-    shikisha_config:pair(Size);
+    shown_pair(Size);
 builds(_Kind, _Size, _Proposal) ->
     none.
+
+shown_pair(Key) ->
+    case shikisha_config:pair(Key) of
+        #{author := _, reviewer := _} = Pair -> Pair;
+        {error, _Reasons} -> none
+    end.
