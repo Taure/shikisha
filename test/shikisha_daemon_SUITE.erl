@@ -1661,11 +1661,16 @@ logged(Client, Id, Text) ->
 log_text(Client, Id) ->
     flatten(call(Client, {log, Id})).
 
-flatten(Lines) ->
+flatten(Entries) ->
     [
         iolist_to_binary([Text || {_, Text} <- Line, is_binary(Text)])
-     || Line <- Lines, is_list(Line)
+     || Entry <- Entries, Line <- plain(Entry), is_list(Line)
     ].
+
+plain({prompt, Line}) -> [Line];
+plain({said, Line}) -> [Line];
+plain({detail, _Line}) -> [];
+plain(Line) -> [Line].
 
 found(Text, Lines) ->
     [Line || Line <- Lines, binary:match(Line, Text) =/= nomatch] =/= [].
@@ -1706,7 +1711,7 @@ configure(File, Servers) ->
             _ -> #{~"conductor" => ~"vibe", ~"mcp" => Servers}
         end,
     ok = file:write_file(File, json:encode(Json)),
-    shikisha_config:load().
+    shikisha_config:load(File).
 
 kanpan() ->
     #{~"name" => ~"kanpan", ~"command" => ~"/opt/kanpan", ~"args" => [~"mcp"]}.
@@ -1897,12 +1902,14 @@ conductor_tools(Config) ->
     ?assertEqual({ok, []}, application:get_env(shikisha, mcp_servers)),
     ok = call(Client, {send, Conductor, ~"crash"}),
     until(fun() -> maps:get(restarts, info(Client, Conductor)) =:= 1 end),
-    Before = call(Client, {log, Conductor}),
+    #{first := First, lines := Before} = call(Client, {log, Conductor, 0}),
+    Since = First + length(Before),
     ok = call(Client, {send, Conductor, ~"after restart"}),
     until(fun() -> logged(Client, Conductor, ~"echo: after restart") end),
-    Added = flatten(lists:nthtail(length(Before), call(Client, {log, Conductor}))),
-    ?assert(found(Told, Added)),
-    ?assertNot(found(~"mcp: kanpan", Added)).
+    #{lines := Added} = call(Client, {log, Conductor, Since}),
+    Texts = flatten(Added),
+    ?assert(found(Told, Texts)),
+    ?assertNot(found(~"mcp: kanpan", Texts)).
 
 %% Neither a peer's start request nor an MCP open call can mark a session as a
 %% conductor or give it MCP servers: the mark comes only from the daemon's
@@ -1922,6 +1929,7 @@ conductor_boundary(Config) ->
         Client,
         {
             start, #{
+                agent => opencode,
                 cwd => Repo,
                 prompt => ~"hi",
                 conductor => Flow,
