@@ -42,6 +42,7 @@
     reason := atom(),
     agents := #{author := shikisha_driver:agent(), reviewer := shikisha_driver:agent()},
     models := #{author := binary(), reviewer := binary()},
+    modes := #{author => binary(), reviewer => binary()},
     size := shikisha_config:size() | none,
     sessions := #{author => shikisha_session:id(), reviewer => shikisha_session:id()},
     from := shikisha_session:id() | none,
@@ -209,11 +210,14 @@ nullable(Value) -> Value.
 entry(#{~"id" := Id} = Json) when is_integer(Id), Id > 0, Id =< ?COUNT_MAX ->
     try
         Dir = path(maps:get(~"dir", Json)),
+        Kind = named(maps:get(~"kind", Json), [plan, build, task, conduct]),
         {ok, Author} = shikisha_driver:agent(maps:get(~"author", maps:get(~"agents", Json))),
         {ok, Reviewer} = shikisha_driver:agent(maps:get(~"reviewer", maps:get(~"agents", Json))),
+        Agents = #{author => Author, reviewer => Reviewer},
+        Models = models(maps:get(~"models", Json, #{}), Author, Reviewer),
         Entry = #{
             id => Id,
-            kind => named(maps:get(~"kind", Json), [plan, build, task, conduct]),
+            kind => Kind,
             state => named(maps:get(~"state", Json), ?STATES),
             cwd => path(maps:get(~"cwd", Json)),
             dir => Dir,
@@ -222,8 +226,9 @@ entry(#{~"id" := Id} = Json) when is_integer(Id), Id > 0, Id =< ?COUNT_MAX ->
             round => bounded(maps:get(~"round", Json)),
             rounds => bounded(maps:get(~"rounds", Json)),
             reason => named(maps:get(~"reason", Json), ?REASONS),
-            agents => #{author => Author, reviewer => Reviewer},
-            models => models(maps:get(~"models", Json, #{}), Author, Reviewer),
+            agents => Agents,
+            models => Models,
+            modes => modes(Json, Kind, Agents, Models),
             size => sized(maps:get(~"size", Json, null)),
             sessions => sessions(maps:get(~"sessions", Json)),
             from => session_or_none(maps:get(~"from", Json)),
@@ -256,6 +261,33 @@ models(Json, Author, Reviewer) when is_map(Json) ->
         author => shikisha_driver:model(Author, maps:get(~"author", Json, <<>>)),
         reviewer => shikisha_driver:model(Reviewer, maps:get(~"reviewer", Json, <<>>))
     }.
+
+modes(#{~"modes" := Json}, Kind, Agents, Models) when is_map(Json) ->
+    true = lists:all(
+        fun(Key) -> Key =:= ~"author" orelse Key =:= ~"reviewer" end,
+        maps:keys(Json)
+    ),
+    maps:from_list([
+        {Role, Chosen}
+     || {Role, Key} <- [{author, ~"author"}, {reviewer, ~"reviewer"}],
+        {ok, Chosen} <- [maps:find(Key, Json)],
+        ok <- [checked_mode(Role, Kind, Agents, Models, Chosen)]
+    ]);
+modes(#{~"modes" := _Json}, _Kind, _Agents, _Models) ->
+    erlang:error(bad_modes);
+modes(_Json, _Kind, _Agents, _Models) ->
+    #{}.
+
+checked_mode(Role, Kind, Agents, Models, Chosen) ->
+    Placement =
+        case Kind of
+            conduct -> conduct;
+            _ -> Role
+        end,
+    Agent = maps:get(Role, Agents),
+    Model = maps:get(Role, Models),
+    {ok, _Role} = shikisha_config:check(Placement, Agent, Model, {present, Chosen}),
+    ok.
 
 proposal(null) ->
     none;

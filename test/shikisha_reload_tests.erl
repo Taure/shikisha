@@ -182,6 +182,103 @@ config_reload_test() ->
         ]
     end.
 
+%% Older flow Data and old flows files come back with no modes, while a
+%% stored mode the role no longer accepts stays an error across reload.
+flow_modes_reload_test() ->
+    _ = application:load(shikisha),
+    Dir = temp_dir(),
+    Path = build(Dir, [{"other/file", ~"nothing to load"}]),
+    File = Dir ++ "/config.json",
+    OldConfig = os:getenv("SHIKISHA_CONFIG"),
+    OldEscript = application:get_env(shikisha, escript),
+    try
+        ok = file:write_file(File, ~"{}"),
+        true = os:putenv("SHIKISHA_CONFIG", File),
+        ok = application:set_env(shikisha, escript, Path),
+        Old = flow_json(#{}),
+        ?assertMatch([#{modes := #{}}], decode_flows(Old)),
+        Bad = flow_json(#{~"modes" => #{~"reviewer" => ~"smart-approve"}}),
+        ?assertEqual([], decode_flows(Bad)),
+        ?assertMatch(
+            {ok, reviewing, #{modes := #{}}},
+            shikisha_flow:code_change(none, reviewing, #{dir => <<>>, spent => #{}}, none)
+        ),
+        ?assertMatch(
+            {ok, reviewing, #{modes := #{reviewer := ~"smart-approve"}}},
+            shikisha_flow:code_change(
+                none,
+                reviewing,
+                #{dir => <<>>, spent => #{}, modes => #{reviewer => ~"smart-approve"}},
+                none
+            )
+        ),
+        ?assertEqual({ok, []}, shikisha_reload:run()),
+        ?assertMatch([#{modes := #{}}], decode_flows(Old)),
+        ?assertEqual([], decode_flows(Bad))
+    after
+        case OldConfig of
+            false -> os:unsetenv("SHIKISHA_CONFIG");
+            ConfigPath -> os:putenv("SHIKISHA_CONFIG", ConfigPath)
+        end,
+        case OldEscript of
+            undefined -> application:unset_env(shikisha, escript);
+            {ok, Escript} -> application:set_env(shikisha, escript, Escript)
+        end,
+        _ = [
+            application:unset_env(shikisha, Key)
+         || Key <- [
+                models,
+                model_families,
+                flow_pairs,
+                flow_invalid,
+                conductor,
+                sandbox,
+                orders,
+                notify,
+                mcp_servers
+            ]
+        ],
+        file:del_dir_r(Dir)
+    end.
+
+flow_json(Extra) ->
+    Base = #{
+        ~"id" => 1,
+        ~"kind" => ~"build",
+        ~"state" => ~"reviewing",
+        ~"cwd" => ~"/w",
+        ~"dir" => ~"/w/.shikisha/flows/x",
+        ~"home" => ~"/s/flows/x",
+        ~"task" => ~"add x",
+        ~"round" => 2,
+        ~"rounds" => 3,
+        ~"reason" => ~"none",
+        ~"agents" => #{~"author" => ~"opencode", ~"reviewer" => ~"vibe"},
+        ~"models" => #{~"author" => ~"", ~"reviewer" => ~""},
+        ~"size" => ~"medium",
+        ~"sessions" => #{~"author" => 3, ~"reviewer" => 4},
+        ~"from" => null,
+        ~"step" => null,
+        ~"base" => ~"0123abcd",
+        ~"shown" => null,
+        ~"branch" => ~"flow/20261226-120000-1",
+        ~"pr" => null,
+        ~"files" => [],
+        ~"started" => 1798000000,
+        ~"spent" => [],
+        ~"held" => null,
+        ~"seen" => null,
+        ~"proposal" => null,
+        ~"children" => [],
+        ~"parent" => null
+    },
+    maps:merge(Base, Extra).
+
+decode_flows(Json) ->
+    shikisha_flow_store:decode(
+        iolist_to_binary(json:encode(#{~"version" => 1, ~"flows" => [Json]}))
+    ).
+
 reloaded_test_() ->
     Said = fun(Reply) ->
         {Kind, Message} = shikisha:reloaded(Reply),

@@ -586,10 +586,10 @@ invalid_roles_test() ->
     _ = [
         ?assertEqual(#{small => [{author, invalid_mode}]}, Invalid(AuthorRefused))
      || AuthorRefused <- [
-            Small(Mode(~"vibe", ~"smart-approve"), ~"opencode"),
-            Small(Mode(~"claude", ~"auto"), ~"opencode"),
+            Small(Mode(~"vibe", ~"accept-edits"), ~"opencode"),
             Small(Mode(~"claude", ~"acceptEdits"), ~"opencode"),
-            Small(Mode(~"claude", ~"plan"), ~"opencode")
+            Small(Mode(~"claude", ~"plan"), ~"opencode"),
+            Small(Mode(~"pi", ~"smart-approve"), ~"opencode")
         ]
     ],
     Refused = [
@@ -680,6 +680,12 @@ conductor_mode_test() ->
         shikisha_config:decode(iolist_to_binary(json:encode(Mode(~"vibe", ~"bogus"))))
     ),
     ?assertMatch(
+        {ok, #{conductor := none, invalid := #{conductor := [{conduct, invalid_mode}]}}, [
+            ~"conductor"
+        ]},
+        shikisha_config:decode(iolist_to_binary(json:encode(Mode(~"claude", ~"plan"))))
+    ),
+    ?assertMatch(
         {ok, #{conductor := none, invalid := #{conductor := [{conduct, {invalid_key, ~"modes"}}]}},
             [~"conductor"]},
         shikisha_config:decode(
@@ -688,6 +694,132 @@ conductor_mode_test() ->
             )
         )
     ).
+
+%% An author may opt into the classifier modes its agent exposes, and no
+%% other auto-approving mode. Pinned apart from the reviewer's refusals.
+author_opt_in_test() ->
+    Json = fun(Agent, Chosen) ->
+        iolist_to_binary(
+            json:encode(#{
+                ~"flows" => #{
+                    ~"small" => #{
+                        ~"author" => #{~"agent" => Agent, ~"mode" => Chosen},
+                        ~"reviewer" => ~"opencode"
+                    }
+                }
+            })
+        )
+    end,
+    _ = [
+        begin
+            {ok, AgentAtom} = shikisha_driver:agent(Agent),
+            {ok, #{flows := #{small := #{author := Author}}, invalid := #{}}, []} =
+                shikisha_config:decode(Json(Agent, Chosen)),
+            ?assertEqual(#{agent => AgentAtom, model => <<>>, mode => Chosen}, Author)
+        end
+     || {Agent, Chosen} <- [
+            {~"vibe", ~"smart-approve"},
+            {~"claude", ~"auto"}
+        ]
+    ],
+    _ = [
+        ?assertMatch(
+            {ok, #{flows := #{}, invalid := #{small := [{author, invalid_mode}]}}, [~"small"]},
+            shikisha_config:decode(Json(Agent, Chosen))
+        )
+     || {Agent, Chosen} <- [
+            {~"claude", ~"plan"},
+            {~"vibe", ~"accept-edits"},
+            {~"claude", ~"acceptEdits"}
+        ]
+    ].
+
+%% A reviewer accepts only the write-asking modes its driver exposes.
+%% Pinned apart from the author's opt-ins.
+reviewer_refusal_test() ->
+    Json = fun(Agent, Chosen) ->
+        iolist_to_binary(
+            json:encode(#{
+                ~"flows" => #{
+                    ~"small" => #{
+                        ~"author" => ~"opencode",
+                        ~"reviewer" => #{~"agent" => Agent, ~"mode" => Chosen}
+                    }
+                }
+            })
+        )
+    end,
+    _ = [
+        begin
+            {ok, AgentAtom} = shikisha_driver:agent(Agent),
+            {ok, #{flows := #{small := #{reviewer := Reviewer}}, invalid := #{}}, []} =
+                shikisha_config:decode(Json(Agent, Chosen)),
+            ?assertEqual(#{agent => AgentAtom, model => <<>>, mode => Chosen}, Reviewer)
+        end
+     || {Agent, Chosen} <- [
+            {~"vibe", ~"ask"},
+            {~"claude", ~"default"},
+            {~"pi", ~"ask"}
+        ]
+    ],
+    _ = [
+        ?assertMatch(
+            {ok, #{flows := #{}, invalid := #{small := [{reviewer, invalid_mode}]}}, [~"small"]},
+            shikisha_config:decode(Json(Agent, Chosen))
+        )
+     || {Agent, Chosen} <- [
+            {~"vibe", ~"smart-approve"},
+            {~"claude", ~"auto"},
+            {~"claude", ~"plan"},
+            {~"vibe", ~"accept-edits"},
+            {~"claude", ~"acceptEdits"},
+            {~"opencode", ~"ask"}
+        ]
+    ].
+
+%% A config map without the invalid key can still be taken.
+take_without_invalid_test() ->
+    _ = application:load(shikisha),
+    {ok, Config, []} = shikisha_config:decode(~"{}"),
+    try
+        ok = application:set_env(shikisha, flow_invalid, #{small => [{author, invalid_mode}]}),
+        ?assertEqual(ok, shikisha_config:take(maps:remove(invalid, Config))),
+        ?assertEqual({ok, #{}}, application:get_env(shikisha, flow_invalid))
+    after
+        _ = [
+            application:unset_env(shikisha, Key)
+         || Key <- [
+                models,
+                model_families,
+                flow_pairs,
+                flow_invalid,
+                conductor,
+                sandbox,
+                orders,
+                notify,
+                mcp_servers
+            ]
+        ]
+    end.
+
+%% The default flow roles validate each role as itself, never as author.
+default_roles_test() ->
+    _ = application:load(shikisha),
+    ok = application:set_env(shikisha, flow_roles, #{
+        author => #{~"agent" => ~"claude", ~"mode" => ~"auto"},
+        reviewer => #{~"agent" => ~"vibe", ~"mode" => ~"smart-approve"}
+    }),
+    try
+        ?assertEqual(
+            #{
+                author => #{agent => claude, model => <<>>, mode => ~"auto"},
+                reviewer => #{agent => vibe, model => <<>>}
+            },
+            shikisha_config:pair(plan)
+        )
+    after
+        application:unset_env(shikisha, flow_roles)
+    end.
 
 %% The invalid map crosses the daemon's env, so pair/1 and conductor/0 refuse
 %% instead of falling back to defaults; a good config clears it.

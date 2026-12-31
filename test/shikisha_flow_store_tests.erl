@@ -75,6 +75,75 @@ models_test() ->
     ?assertMatch([#{size := large}], Decode((good(1))#{~"size" => ~"large"})),
     ?assertEqual([], Decode((good(1))#{~"size" => ~"huge"})).
 
+%% A saved mode is kept only when the actual role and the driver's modes
+%% still accept it; old entries without modes get none, and a conductor's
+%% mode is checked by conductor rules in both slots.
+modes_test() ->
+    _ = application:load(shikisha),
+    Decode = fun(Json) -> shikisha_flow_store:decode(file([Json])) end,
+    ?assertMatch([#{modes := #{}}], Decode(maps:without([~"modes"], good(1)))),
+    Vibe = (good(1))#{~"agents" => #{~"author" => ~"vibe", ~"reviewer" => ~"vibe"}},
+    Claude = (good(1))#{~"agents" => #{~"author" => ~"claude", ~"reviewer" => ~"claude"}},
+    ?assertMatch(
+        [#{modes := #{author := ~"smart-approve"}}],
+        Decode(Vibe#{~"modes" => #{~"author" => ~"smart-approve"}})
+    ),
+    ?assertMatch(
+        [#{modes := #{reviewer := ~"ask"}}],
+        Decode((good(1))#{~"modes" => #{~"reviewer" => ~"ask"}})
+    ),
+    ?assertMatch(
+        [#{modes := #{author := ~"auto", reviewer := ~"default"}}],
+        Decode(Claude#{~"modes" => #{~"author" => ~"auto", ~"reviewer" => ~"default"}})
+    ),
+    Bad = [
+        Vibe#{~"modes" => #{~"reviewer" => ~"smart-approve"}},
+        Claude#{~"modes" => #{~"reviewer" => ~"auto"}},
+        Claude#{~"modes" => #{~"author" => ~"plan"}},
+        Claude#{~"modes" => #{~"reviewer" => ~"plan"}},
+        (good(1))#{
+            ~"modes" => #{~"reviewer" => ~"ask"},
+            ~"agents" => #{~"author" => ~"opencode", ~"reviewer" => ~"claude"}
+        },
+        Vibe#{~"modes" => #{~"author" => ~"smart-approve", ~"other" => ~"ask"}},
+        Vibe#{~"modes" => ~"ask"},
+        Vibe#{~"modes" => #{~"author" => 7}}
+    ],
+    ?assertEqual([], lists:append([Decode(One) || One <- Bad])),
+    Conductor = (conductor(1))#{
+        modes => #{author => ~"smart-approve", reviewer => ~"smart-approve"}
+    },
+    ?assertEqual(
+        [Conductor],
+        shikisha_flow_store:decode(iolist_to_binary(shikisha_flow_store:encode([Conductor])))
+    ),
+    Clausing = (conductor(1))#{
+        agents => #{author => claude, reviewer => claude},
+        modes => #{author => ~"auto", reviewer => ~"auto"}
+    },
+    ?assertEqual(
+        [Clausing],
+        shikisha_flow_store:decode(iolist_to_binary(shikisha_flow_store:encode([Clausing])))
+    ),
+    ?assertMatch([#{modes := #{}}], Decode(maps:without([~"modes"], json_entry(conductor(1))))).
+
+%% A mode valid when saved is refused once the driver's list shrinks, never
+%% dropped to a fallback.
+shrinking_modes_test() ->
+    _ = application:load(shikisha),
+    Decode = fun(Json) -> shikisha_flow_store:decode(file([Json])) end,
+    Claude = (good(1))#{
+        ~"agents" => #{~"author" => ~"claude", ~"reviewer" => ~"claude"}
+    },
+    Author = Claude#{~"modes" => #{~"author" => ~"default"}},
+    Reviewer = Claude#{~"modes" => #{~"reviewer" => ~"default"}},
+    ?assertMatch([#{modes := #{author := ~"default"}}], Decode(Author)),
+    ?assertMatch([#{modes := #{reviewer := ~"default"}}], Decode(Reviewer)),
+    with_shrunk_modes(fun() ->
+        ?assertEqual([], Decode(Author)),
+        ?assertEqual([], Decode(Reviewer))
+    end).
+
 %% A conductor keeps what it last read, what it proposed and the flows it
 %% started. A file from before conductors has none of it, and one from
 %% before proposals named a repository has no repository.
@@ -211,6 +280,7 @@ entry(Id) ->
         reason => none,
         agents => #{author => opencode, reviewer => vibe},
         models => #{author => <<>>, reviewer => <<>>},
+        modes => #{},
         size => medium,
         sessions => #{author => 3, reviewer => 4},
         from => none,
@@ -279,6 +349,38 @@ step() ->
 
 file(Entries) ->
     iolist_to_binary(json:encode(#{~"version" => 1, ~"flows" => Entries})).
+
+with_shrunk_modes(Fun) ->
+    {shikisha_driver, Original, Beam} = code:get_object_code(shikisha_driver),
+    Dir = tmp(),
+    try
+        {ok, Source} = file:read_file(source()),
+        Pattern = <<"modes(Name) ->\n    case agent(Name) of">>,
+        Replacement =
+            <<
+                "modes(claude) -> [<<\"plan\">>, <<\"acceptEdits\">>, <<\"auto\">>];\n"
+                "modes(Name) ->\n    case agent(Name) of"
+            >>,
+        Patched = binary:replace(Source, Pattern, Replacement),
+        ?assertNotEqual(Source, Patched),
+        Erl = binary_to_list(iolist_to_binary(filename:join(Dir, "shikisha_driver.erl"))),
+        ok = file:write_file(Erl, Patched),
+        {ok, shikisha_driver, Mock} = compile:file(Erl, [binary, return_errors]),
+        load_driver(Mock, Erl),
+        Fun()
+    after
+        load_driver(Original, Beam),
+        rm(Dir)
+    end.
+
+source() ->
+    Root = filename:dirname(filename:dirname(filename:absname(?FILE))),
+    filename:join([Root, "src", "shikisha_driver.erl"]).
+
+load_driver(Binary, File) ->
+    _ = code:purge(shikisha_driver),
+    {module, shikisha_driver} = code:load_binary(shikisha_driver, File, Binary),
+    _ = code:purge(shikisha_driver).
 
 tmp() ->
     Dir = filename:join(
