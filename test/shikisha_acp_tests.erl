@@ -1100,30 +1100,75 @@ fed([Update | Updates], {_, _, State}) ->
 fed([], Step) ->
     Step.
 
-%% The MCP servers of a conductor go with the call that opens its session.
+%% The MCP servers of a conductor go with the call that opens its session,
+%% in order, the configured one with an empty env and the daemon's own with
+%% the socket, on new, resume and load alike.
 mcp_test() ->
-    Server = #{
-        name => ~"shikisha",
-        command => ~"/opt/shikisha",
-        args => [~"mcp", ~"4"],
-        env => [{~"SHIKISHA_SOCKET", ~"/run/sock"}]
-    },
-    {[], Out, _} = initialized((start())#{mcp => [Server]}, #{}),
-    ?assertMatch(
+    Servers = [
+        #{name => ~"kanpan", command => ~"/opt/kanpan", args => [~"mcp"], env => []},
+        #{
+            name => ~"shikisha",
+            command => ~"/opt/shikisha",
+            args => [~"mcp", ~"4"],
+            env => [{~"SHIKISHA_SOCKET", ~"/run/sock"}]
+        }
+    ],
+    Wire = [
+        #{
+            ~"name" => ~"kanpan",
+            ~"command" => ~"/opt/kanpan",
+            ~"args" => [~"mcp"],
+            ~"env" => []
+        },
+        #{
+            ~"name" => ~"shikisha",
+            ~"command" => ~"/opt/shikisha",
+            ~"args" => [~"mcp", ~"4"],
+            ~"env" => [#{~"name" => ~"SHIKISHA_SOCKET", ~"value" => ~"/run/sock"}]
+        }
+    ],
+    {[], Out, _} = initialized((start())#{mcp => Servers}, #{}),
+    ?assertEqual(
         [
             #{
-                ~"method" := ~"session/new",
-                ~"params" := #{
-                    ~"mcpServers" := [
-                        #{
-                            ~"name" := ~"shikisha",
-                            ~"command" := ~"/opt/shikisha",
-                            ~"args" := [~"mcp", ~"4"],
-                            ~"env" := [#{~"name" := ~"SHIKISHA_SOCKET", ~"value" := ~"/run/sock"}]
-                        }
-                    ]
-                }
+                ~"jsonrpc" => ~"2.0",
+                ~"id" => 2,
+                ~"method" => ~"session/new",
+                ~"params" => #{~"cwd" => ~"/work", ~"mcpServers" => Wire}
             }
         ],
         sent(Out)
+    ),
+
+    Resuming = (start())#{session_id := ~"old", mcp => Servers},
+    {[], Resume, _} = initialized(Resuming, #{
+        sessionCapabilities => #{resume => #{}}, loadSession => true
+    }),
+    ?assertEqual(
+        [
+            #{
+                ~"jsonrpc" => ~"2.0",
+                ~"id" => 2,
+                ~"method" => ~"session/resume",
+                ~"params" => #{
+                    ~"sessionId" => ~"old", ~"cwd" => ~"/work", ~"mcpServers" => Wire
+                }
+            }
+        ],
+        sent(Resume)
+    ),
+
+    {[], Load, _} = initialized(Resuming, #{loadSession => true}),
+    ?assertEqual(
+        [
+            #{
+                ~"jsonrpc" => ~"2.0",
+                ~"id" => 2,
+                ~"method" => ~"session/load",
+                ~"params" => #{
+                    ~"sessionId" => ~"old", ~"cwd" => ~"/work", ~"mcpServers" => Wire
+                }
+            }
+        ],
+        sent(Load)
     ).

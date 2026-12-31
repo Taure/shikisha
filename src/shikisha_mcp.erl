@@ -1,6 +1,6 @@
 -module(shikisha_mcp).
 
--export([servers/1, serve/2, server/0, flow/0, run/1, ask/1, mine/1, place/1]).
+-export([servers/2, serve/2, server/0, flow/0, run/1, ask/1, mine/1, place/1]).
 -export([session/1, text/2, lines/2]).
 
 -define(ANSWER_MS, 10000).
@@ -19,11 +19,50 @@
     shikisha_mcp_forget
 ]).
 
-%% The MCP server the agent of a conductor starts: this escript with `mcp`
-%% and the flow, on the daemon's own socket. None for any other session, and
-%% none in a daemon that was not started from an escript.
--spec servers(shikisha_flow:id() | none) -> [shikisha_driver:mcp()].
-servers(Flow) when is_integer(Flow) ->
+%% The MCP servers a conductor starts: the operator's configured servers for
+%% an agent that speaks the Agent Client Protocol, then this escript with
+%% `mcp` and the flow, on the daemon's own socket. None for any other session.
+%% Configured servers do not depend on the escript or the socket.
+-spec servers(shikisha_flow:id() | none, shikisha_driver:agent()) -> [shikisha_driver:mcp()].
+servers(none, _Agent) ->
+    [];
+servers(Flow, Agent) when is_integer(Flow) ->
+    configured(Agent) ++ own(Flow).
+
+configured(Agent) ->
+    case lists:member(Agent, acp_agents()) of
+        true ->
+            [
+                Server
+             || Candidate <- stored(), {ok, Server} <- [shikisha_config:mcp_entry(Candidate)]
+            ];
+        false ->
+            []
+    end.
+
+acp_agents() ->
+    [Agent || Agent <- shikisha_driver:agents(), shikisha_driver:module(Agent) =:= shikisha_acp].
+
+-spec stored() -> [term()].
+stored() ->
+    case application:get_env(shikisha, mcp_servers) of
+        {ok, List} when is_list(List) ->
+            case proper(List) of
+                true -> List;
+                false -> []
+            end;
+        _ ->
+            []
+    end.
+
+proper([]) ->
+    true;
+proper([_ | Rest]) ->
+    proper(Rest);
+proper(_) ->
+    false.
+
+own(Flow) ->
     case {path(escript), path(socket)} of
         {{ok, Escript}, {ok, Socket}} ->
             [
@@ -36,9 +75,7 @@ servers(Flow) when is_integer(Flow) ->
             ];
         _ ->
             []
-    end;
-servers(none) ->
-    [].
+    end.
 
 path(Key) ->
     case application:get_env(shikisha, Key) of
