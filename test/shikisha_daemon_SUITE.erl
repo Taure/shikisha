@@ -58,7 +58,8 @@
     reload_carries/1,
     detach/1,
     wait_limit/1,
-    conductor_tools/1
+    conductor_tools/1,
+    conductor_boundary/1
 ]).
 
 all() ->
@@ -116,7 +117,8 @@ all() ->
         reload_carries,
         detach,
         wait_limit,
-        conductor_tools
+        conductor_tools,
+        conductor_boundary
     ].
 
 init_per_suite(Config) ->
@@ -141,6 +143,12 @@ end_per_suite(_Config) ->
 init_per_testcase(_Case, Config) ->
     Dir = temp_dir(),
     Path = filename:join([Dir, "run", "sock"]),
+    %% The suite starts the application with `ensure_all_started/1`, not
+    %% `main(["daemon"])`, so this only pins the file the suite's own
+    %% `shikisha_config:load()` calls read when they do not set one.
+    true = os:putenv(
+        "SHIKISHA_CONFIG", lists:flatten(io_lib:format("~ts/config.json", [Dir]))
+    ),
     ok = application:set_env(shikisha, socket, Path),
     {ok, _} = application:ensure_all_started(shikisha),
     [{dir, Dir}, {socket, Path} | Config].
@@ -150,8 +158,20 @@ end_per_testcase(_Case, Config) ->
     ok = application:unset_env(shikisha, max_sessions),
     ok = application:unset_env(shikisha, socket),
     ok = application:unset_env(shikisha, escript),
-    ok = application:unset_env(shikisha, conductor),
     ok = application:unset_env(shikisha, mcp),
+    _ = [
+        application:unset_env(shikisha, Key)
+     || Key <- [
+            mcp_servers,
+            sandbox,
+            orders,
+            notify,
+            models,
+            model_families,
+            flow_pairs,
+            conductor
+        ]
+    ],
     true = os:unsetenv("SHIKISHA_CONFIG"),
     file:del_dir_r(config(dir, Config)).
 
@@ -1636,11 +1656,60 @@ first(Row) ->
     binary_to_integer(Id).
 
 logged(Client, Id, Text) ->
-    Lines = [
-        iolist_to_binary([T || {_, T} <- Line, is_binary(T)])
-     || Line <- call(Client, {log, Id}), is_list(Line)
-    ],
+    found(Text, log_text(Client, Id)).
+
+log_text(Client, Id) ->
+    flatten(call(Client, {log, Id})).
+
+flatten(Lines) ->
+    [
+        iolist_to_binary([Text || {_, Text} <- Line, is_binary(Text)])
+     || Line <- Lines, is_list(Line)
+    ].
+
+found(Text, Lines) ->
     [Line || Line <- Lines, binary:match(Line, Text) =/= nomatch] =/= [].
+
+precedes(First, Second, Lines) ->
+    case {index_of(First, Lines), index_of(Second, Lines)} of
+        {One, Two} when is_integer(One), is_integer(Two) -> One < Two;
+        _ -> false
+    end.
+
+index_of(Needle, Lines) ->
+    index_of(Needle, Lines, 0).
+
+index_of(_Needle, [], _Index) ->
+    none;
+index_of(Needle, [Line | Rest], Index) ->
+    case binary:match(Line, Needle) of
+        nomatch -> index_of(Needle, Rest, Index + 1);
+        _ -> Index
+    end.
+
+%% Points `SHIKISHA_CONFIG` at a config file under the test's directory with
+%% the conductor role and the given mcp entries, loads it, and sets the
+%% escript env the conductor's own server needs. Returns the file's path.
+configured(Config, Servers) ->
+    Settings = filename:join(config(dir, Config), "settings"),
+    ok = filelib:ensure_path(Settings),
+    File = filename:join(Settings, "config.json"),
+    true = os:putenv("SHIKISHA_CONFIG", lists:flatten(io_lib:format("~ts", [File]))),
+    ok = configure(File, Servers),
+    ok = application:set_env(shikisha, escript, "/opt/shikisha"),
+    File.
+
+configure(File, Servers) ->
+    Json =
+        case Servers of
+            [] -> #{~"conductor" => ~"vibe"};
+            _ -> #{~"conductor" => ~"vibe", ~"mcp" => Servers}
+        end,
+    ok = file:write_file(File, json:encode(Json)),
+    shikisha_config:load().
+
+kanpan() ->
+    #{~"name" => ~"kanpan", ~"command" => ~"/opt/kanpan", ~"args" => [~"mcp"]}.
 
 saved(Config) ->
     {ok, Entries} = shikisha_store:load(shikisha_store:beside(path(Config))),
@@ -1751,25 +1820,23 @@ again(Check, Tries) ->
     timer:sleep(20),
     until(Check, Tries - 1).
 
-%% A conductor's agent is given shikisha's MCP server on the daemon's socket.
-%% Its tools read every session and flow, and act only on the sessions the
-%% conductor opened, under its own directory. Both marks are saved.
+%% A conductor's agent is given the operator's configured MCP servers before
+%% shikisha's own on the daemon's socket. Its tools read every session and
+%% flow, and act only on the sessions the conductor opened, under its own
+%% directory. Both marks are saved.
 conductor_tools(Config) ->
     Repo = repo(Config),
-    Settings = filename:join(config(dir, Config), "settings"),
-    ok = filelib:ensure_path(Settings),
-    true = os:putenv(
-        "SHIKISHA_CONFIG", lists:flatten(io_lib:format("~ts/config.json", [Settings]))
+    File = configured(Config, [kanpan()]),
+    ok = file:write_file(
+        filename:join(filename:dirname(File), "conductor.md"), ~"RULE: say little"
     ),
-    ok = file:write_file(filename:join(Settings, "conductor.md"), ~"RULE: say little"),
     ok = shikisha_notes:remember(~"NOTE: flows first"),
-    ok = application:set_env(shikisha, escript, "/opt/shikisha"),
-    ok = application:set_env(shikisha, conductor, #{agent => vibe, model => <<>>}),
     {ok, Client} = shikisha_client:attach(path(Config)),
     {ok, Flow} = shikisha:start_flow(#{kind => conduct, cwd => Repo, task => ~"hi"}),
     #{sessions := #{author := Conductor}} = flow(Flow, talking),
     Told = <<"mcp: shikisha /opt/shikisha mcp ", (integer_to_binary(Flow))/binary>>,
     until(fun() -> logged(Client, Conductor, Told) end),
+    ?assert(precedes(~"mcp: kanpan /opt/kanpan mcp", Told, log_text(Client, Conductor))),
     ?assert(logged(Client, Conductor, ~"RULE: say little")),
     ?assert(logged(Client, Conductor, ~"- NOTE: flows first")),
     #{conductor := Flow, owner := none} = shikisha:info(Conductor),
@@ -1780,6 +1847,7 @@ conductor_tools(Config) ->
     Helper = binary_to_integer(Number),
     #{owner := Flow, conductor := none, title := ~"helper", agent := opencode, cwd := Repo} =
         state(Client, Helper, idle),
+    ?assertNot(logged(Client, Helper, ~"mcp:")),
     {ok, Listed} = shikisha_mcp_sessions:call(#{}),
     [Header | Rows] = binary:split(Listed, ~"\n", [global, trim]),
     ?assertMatch(<<"id\tstate\t", _/binary>>, Header),
@@ -1822,4 +1890,56 @@ conductor_tools(Config) ->
     {error, _} = shikisha_mcp_forget:call(#{~"number" => 9}),
     {ok, ~"1. second\n"} = shikisha_mcp_notes:call(#{}),
     {ok, ~"closed"} = shikisha_mcp_close:call(#{~"session" => Helper}),
-    until(fun() -> [Id || #{id := Id} <- call(Client, sessions)] =:= [Conductor] end).
+    until(fun() -> [Id || #{id := Id} <- call(Client, sessions)] =:= [Conductor] end),
+    %% Removing the configured servers from the config revokes them, and a
+    %% conductor restarted afterwards gets only shikisha's own server.
+    ok = configure(File, []),
+    ?assertEqual({ok, []}, application:get_env(shikisha, mcp_servers)),
+    ok = call(Client, {send, Conductor, ~"crash"}),
+    until(fun() -> maps:get(restarts, info(Client, Conductor)) =:= 1 end),
+    Before = call(Client, {log, Conductor}),
+    ok = call(Client, {send, Conductor, ~"after restart"}),
+    until(fun() -> logged(Client, Conductor, ~"echo: after restart") end),
+    Added = flatten(lists:nthtail(length(Before), call(Client, {log, Conductor}))),
+    ?assert(found(Told, Added)),
+    ?assertNot(found(~"mcp: kanpan", Added)).
+
+%% Neither a peer's start request nor an MCP open call can mark a session as a
+%% conductor or give it MCP servers: the mark comes only from the daemon's
+%% flow, and both paths keep a plain session.
+conductor_boundary(Config) ->
+    Repo = repo(Config),
+    _ = configured(Config, [kanpan()]),
+    ?assertEqual(
+        {ok, [#{name => ~"kanpan", command => ~"/opt/kanpan", args => [~"mcp"], env => []}]},
+        application:get_env(shikisha, mcp_servers)
+    ),
+    {ok, Client} = shikisha_client:attach(path(Config)),
+    {ok, Flow} = shikisha:start_flow(#{kind => conduct, cwd => Repo, task => ~"hi"}),
+    #{sessions := #{author := _Conductor}} = flow(Flow, talking),
+    Server = #{name => ~"kanpan", command => ~"/opt/kanpan", args => [~"mcp"], env => []},
+    {ok, Id} = call(
+        Client,
+        {
+            start, #{
+                cwd => Repo,
+                prompt => ~"hi",
+                conductor => Flow,
+                mcp => [Server]
+            }
+        }
+    ),
+    #{conductor := none} = state(Client, Id, idle),
+    ?assertNot(logged(Client, Id, ~"mcp:")),
+    ok = application:set_env(shikisha, mcp, #{flow => Flow, socket => path(Config)}),
+    {ok, <<"opened session ", Number/binary>>} = shikisha_mcp_open:call(#{
+        ~"directory" => ~".",
+        ~"prompt" => ~"hi",
+        ~"agent" => ~"opencode",
+        ~"title" => ~"helper",
+        ~"conductor" => integer_to_binary(Flow),
+        ~"mcp" => [kanpan()]
+    }),
+    Helper = binary_to_integer(Number),
+    #{owner := Flow, conductor := none} = state(Client, Helper, idle),
+    ?assertNot(logged(Client, Helper, ~"mcp:")).

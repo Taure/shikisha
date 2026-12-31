@@ -59,7 +59,7 @@ _build/default/bin/shikisha
 | `shikisha allow ID REQUEST` | allow that permission request |
 | `shikisha deny ID REQUEST [REASON]` | deny it, and tell the session why |
 | `shikisha conduct DIR [TEXT]` | open a conductor in `DIR`, `TEXT` its first words: it talks the work through and proposes flows; prints its flow's id |
-| `shikisha mcp FLOW` | the MCP server a conductor's agent starts for its tools (see `docs/flows.md`); not for use by hand |
+| `shikisha mcp FLOW` | the MCP server a conductor's agent starts for its tools, after the servers the config lists (see `docs/flows.md`); not for use by hand |
 | `shikisha flow plan [--author AGENT] [--reviewer AGENT] DIR TEXT` | start a plan flow in `DIR`; prints its id |
 | `shikisha flow plan [--author AGENT] [--reviewer AGENT] --from ID` | have session `ID` write a spec of what you talked about, then plan from it |
 | `shikisha flow build [--author AGENT] [--reviewer AGENT] DIR TEXT` | start a build flow in a worktree beside `DIR`'s repository |
@@ -560,6 +560,35 @@ switched once the agent has opened it and before its first prompt runs; it
 shows the model the agent reports until the agent has taken the new one. An
 agent that refuses the model runs none of the prompts that waited for it.
 After a restart the session asks for the model that was picked again.
+
+### MCP servers
+
+The same file may list MCP servers for a conductor's ACP session:
+
+```json
+{"mcp": [{"name": "kanpan", "command": "/home/you/.local/bin/kanpan", "args": ["mcp"]}]}
+```
+
+- Only a conductor's session on an agent that speaks the Agent Client
+  Protocol (`vibe` or `opencode`) gets them, in config order before
+  shikisha's own `shikisha mcp FLOW` server. Claude and pi conductors,
+  helpers and every other session get none.
+- An entry has exactly `name`, `command` and `args`, all required. `name` is
+  1 to 64 bytes of `[a-z0-9_-]` with no leading `-`, unique across entries,
+  and not `shikisha`, which is reserved for the daemon's own server. `command`
+  is an absolute path of at most 4096 bytes, valid UTF-8, with no control
+  bytes and no trailing `/`. `args` is at most 16 strings, each valid UTF-8
+  and at most 4096 bytes without a NUL byte; an empty list is allowed. Any
+  other key, `env` included, skips the entry. At most 8 entries; a wrong
+  entry is skipped with a warning naming it, never its command or arguments.
+- The list is read when the daemon starts and again on `shikisha reload`; a
+  running session keeps what it started with, while a session started or
+  restarted afterwards gets the current list. A missing, unreadable or
+  broken config file, or one without `mcp`, leaves no configured servers.
+- To roll out the kanpan server, add the entry above by hand, keep the file
+  owned by the user the daemon runs as and not group or other writable, then
+  run `shikisha reload` or restart the daemon. Flows and agents never write
+  the config file.
 
 ## Admission
 

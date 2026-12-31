@@ -98,12 +98,19 @@ the conductor (`done`, `closed`).
 
 ### The conductor's tools
 
-The conductor's session is given one MCP server, `shikisha mcp FLOW`: the
-daemon's own escript on its own socket, passed in the `mcpServers` of the
-ACP call that opens the session, so the agent's global config is left as
-it is. No other session gets it, and a daemon not started from an escript
-gives none. The server is a client of the socket like a script: each tool
-is one request from the closed set of `shikisha_conn`.
+A conductor's session on an agent that speaks the Agent Client Protocol
+(whose `shikisha_driver` module is `shikisha_acp`, today `vibe` and
+`opencode`) is given the MCP servers the operator lists in the config
+first, in config order, then
+shikisha's own `shikisha mcp FLOW`: the daemon's own escript on its own
+socket, passed in the `mcpServers` of the ACP call that opens the session,
+so the agent's global config is left as it is. Configured servers are
+passed only to an ACP session: a `claude` or `pi` conductor does not use
+them, and helpers opened over MCP and every other session carry no
+conductor mark. A daemon not started from an escript gives no shikisha
+server but still passes the configured ones. The shikisha server is a
+client of the socket like a script: each tool is one request from the
+closed set of `shikisha_conn`.
 
 | Tool | Does |
 | --- | --- |
@@ -116,6 +123,30 @@ is one request from the closed set of `shikisha_conn`.
 | `send`, `title`, `close` | only on a session the conductor's flow owns |
 | `notes` | the notes conductors kept, numbered |
 | `remember`, `forget` | keep a note of one line (at most 300 bytes, 50 notes), or drop one by number |
+
+Configured servers come only from the `mcp` key of the operator's config
+file, never from a proposal, a peer or an agent:
+
+```json
+{"mcp": [{"name": "kanpan", "command": "/home/you/.local/bin/kanpan", "args": ["mcp"]}]}
+```
+
+- An entry has exactly `name`, `command` and `args`, all required. `name` is
+  1 to 64 bytes of `[a-z0-9_-]` with no leading `-`, unique across entries,
+  and not `shikisha`, which is reserved for the daemon's own server. `command`
+  is an absolute path of at most 4096 bytes, valid UTF-8, with no control
+  bytes and no trailing `/`. `args` is at most 16 strings, each valid UTF-8
+  and at most 4096 bytes without a NUL byte; an empty list is allowed. Any
+  other key, `env` included, skips the entry. At most 8 entries; a bad entry
+  is skipped with a warning naming it, never its command or arguments.
+- The list is read when the daemon starts and again on `shikisha reload`. A
+  running session keeps the list it spawned with; the next spawn, including
+  an automatic restart, re-reads it. A missing, unreadable or broken config
+  file, or one without `mcp`, clears the configured servers fail-closed.
+- To roll out the kanpan server, add the entry above by hand, keep the real
+  config file owned by the user the daemon runs as and not group or other
+  writable, then run `shikisha reload` or restart the daemon. Flows and
+  agents never write that file.
 
 ### The conductor's memory
 
