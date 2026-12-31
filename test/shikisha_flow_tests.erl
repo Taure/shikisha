@@ -463,6 +463,55 @@ open_refusals_test() ->
         )
     end).
 
+%% A task never opens its reviewer, so a stale reviewer mode does not block
+%% the author, while an invalid opened-role mode still refuses before spawn.
+task_open_test() ->
+    _ = application:load(shikisha),
+    with_fleet(fun() ->
+        Held = #{
+            state => briefing,
+            role => author,
+            file => ~"/w/.shikisha/flows/x/report-1.md",
+            prompt => ~"prompt"
+        },
+        Good = resume_entry(
+            task,
+            author,
+            #{author => claude, reviewer => vibe},
+            #{author => <<>>, reviewer => <<>>},
+            #{author => ~"auto", reviewer => ~"smart-approve"},
+            Held
+        ),
+        Data = resume_data(Good),
+        {next_state, Next, _Opened, _Actions} = shikisha_flow:handle_event(
+            {timeout, slot}, slot, waiting, Data
+        ),
+        ?assertNotEqual(failed, Next),
+        Started =
+            receive
+                {fleet_start, Opts} -> Opts
+            after 1000 -> error(no_start)
+            end,
+        ?assertEqual(~"auto", maps:get(mode, Started)),
+        Bad = resume_entry(
+            task,
+            author,
+            #{author => claude, reviewer => vibe},
+            #{author => <<>>, reviewer => <<>>},
+            #{author => ~"plan", reviewer => ~"ask"},
+            Held
+        ),
+        BadData = resume_data(Bad),
+        {next_state, failed, Failed} = shikisha_flow:handle_event(
+            {timeout, slot}, slot, waiting, BadData
+        ),
+        ?assertEqual(invalid_mode, maps:get(reason, Failed)),
+        receive
+            {fleet_start, _Opts} -> error(session_started)
+        after 50 -> ok
+        end
+    end).
+
 %% Conduct uses the conductor rule in either slot and passes the conductor id.
 conduct_open_test() ->
     _ = application:load(shikisha),
@@ -511,14 +560,20 @@ with_fleet(Fun) ->
                 {existing, Existing}
         end,
     Pid = spawn_link(fun() -> fleet_loop(Parent, 1) end),
-    true = register(shikisha_fleet, Pid),
     try
+        undefined = whereis(shikisha_fleet),
+        true = register(shikisha_fleet, Pid),
         Fun()
     after
-        try
-            unregister(shikisha_fleet)
-        catch
-            error:_ -> ok
+        case whereis(shikisha_fleet) of
+            Pid ->
+                try
+                    unregister(shikisha_fleet)
+                catch
+                    error:_ -> ok
+                end;
+            _ ->
+                ok
         end,
         Pid ! stop,
         receive

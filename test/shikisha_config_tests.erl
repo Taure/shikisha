@@ -782,7 +782,9 @@ take_without_invalid_test() ->
     _ = application:load(shikisha),
     {ok, Config, []} = shikisha_config:decode(~"{}"),
     try
-        ?assertEqual(ok, shikisha_config:take(maps:remove(invalid, Config)))
+        ok = application:set_env(shikisha, flow_invalid, #{small => [{author, invalid_mode}]}),
+        ?assertEqual(ok, shikisha_config:take(maps:remove(invalid, Config))),
+        ?assertEqual({ok, #{}}, application:get_env(shikisha, flow_invalid))
     after
         _ = [
             application:unset_env(shikisha, Key)

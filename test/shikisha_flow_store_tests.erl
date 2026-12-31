@@ -127,6 +127,23 @@ modes_test() ->
     ),
     ?assertMatch([#{modes := #{}}], Decode(maps:without([~"modes"], json_entry(conductor(1))))).
 
+%% A mode valid when saved is refused once the driver's list shrinks, never
+%% dropped to a fallback.
+shrinking_modes_test() ->
+    _ = application:load(shikisha),
+    Decode = fun(Json) -> shikisha_flow_store:decode(file([Json])) end,
+    Claude = (good(1))#{
+        ~"agents" => #{~"author" => ~"claude", ~"reviewer" => ~"claude"}
+    },
+    Author = Claude#{~"modes" => #{~"author" => ~"default"}},
+    Reviewer = Claude#{~"modes" => #{~"reviewer" => ~"default"}},
+    ?assertMatch([#{modes := #{author := ~"default"}}], Decode(Author)),
+    ?assertMatch([#{modes := #{reviewer := ~"default"}}], Decode(Reviewer)),
+    with_shrunk_modes(fun() ->
+        ?assertEqual([], Decode(Author)),
+        ?assertEqual([], Decode(Reviewer))
+    end).
+
 %% A conductor keeps what it last read, what it proposed and the flows it
 %% started. A file from before conductors has none of it, and one from
 %% before proposals named a repository has no repository.
@@ -332,6 +349,38 @@ step() ->
 
 file(Entries) ->
     iolist_to_binary(json:encode(#{~"version" => 1, ~"flows" => Entries})).
+
+with_shrunk_modes(Fun) ->
+    {shikisha_driver, Original, Beam} = code:get_object_code(shikisha_driver),
+    Dir = tmp(),
+    try
+        {ok, Source} = file:read_file(source()),
+        Pattern = <<"modes(Name) ->\n    case agent(Name) of">>,
+        Replacement =
+            <<
+                "modes(claude) -> [<<\"plan\">>, <<\"acceptEdits\">>, <<\"auto\">>];\n"
+                "modes(Name) ->\n    case agent(Name) of"
+            >>,
+        Patched = binary:replace(Source, Pattern, Replacement),
+        ?assertNotEqual(Source, Patched),
+        Erl = binary_to_list(iolist_to_binary(filename:join(Dir, "shikisha_driver.erl"))),
+        ok = file:write_file(Erl, Patched),
+        {ok, shikisha_driver, Mock} = compile:file(Erl, [binary, return_errors]),
+        load_driver(Mock, Erl),
+        Fun()
+    after
+        load_driver(Original, Beam),
+        rm(Dir)
+    end.
+
+source() ->
+    Root = filename:dirname(filename:dirname(filename:absname(?FILE))),
+    filename:join([Root, "src", "shikisha_driver.erl"]).
+
+load_driver(Binary, File) ->
+    _ = code:purge(shikisha_driver),
+    {module, shikisha_driver} = code:load_binary(shikisha_driver, File, Binary),
+    _ = code:purge(shikisha_driver).
 
 tmp() ->
     Dir = filename:join(

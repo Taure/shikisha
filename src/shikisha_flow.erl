@@ -2528,18 +2528,21 @@ opened(Role, Data) ->
     case maps:get(modes, Data, #{}) of
         #{} = Modes ->
             case modes_ok(Modes) of
-                true ->
-                    case [validate(author, Kind, Data), validate(reviewer, Kind, Data)] of
-                        [{ok, Author}, {ok, Reviewer}] ->
-                            {ok, maps:get(Role, #{author => Author, reviewer => Reviewer})};
-                        [Author, Reviewer] ->
-                            {error, refused_role([Author, Reviewer])}
-                    end;
-                false ->
-                    {error, invalid_mode}
+                true -> opened_roles(Role, Kind, Data);
+                false -> {error, invalid_mode}
             end;
         _ ->
             {error, invalid_mode}
+    end.
+
+opened_roles(Role, task, Data) ->
+    validate(Role, task, Data);
+opened_roles(Role, Kind, Data) ->
+    case [validate(author, Kind, Data), validate(reviewer, Kind, Data)] of
+        [{ok, Author}, {ok, Reviewer}] ->
+            {ok, maps:get(Role, #{author => Author, reviewer => Reviewer})};
+        [Author, Reviewer] ->
+            {error, refused_role([Author, Reviewer])}
     end.
 
 modes_ok(Modes) ->
