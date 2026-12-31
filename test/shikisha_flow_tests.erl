@@ -111,10 +111,7 @@ configured_roles_test() ->
             shikisha_flow:roles(#{kind => build, size => small})
         ),
         ?assertEqual(
-            {ok, #{
-                author => #{agent => opencode, model => <<>>},
-                reviewer => #{agent => vibe, model => <<>>}
-            }},
+            {error, invalid_mode},
             shikisha_flow:roles(#{
                 kind => build,
                 size => small,
@@ -125,6 +122,10 @@ configured_roles_test() ->
         ?assertEqual(
             {error, invalid_mode},
             shikisha_flow:roles(#{kind => build, size => small, author => ~"opencode"})
+        ),
+        ?assertEqual(
+            {error, invalid_mode},
+            shikisha_flow:roles(#{kind => build, size => small, reviewer => ~"vibe"})
         ),
         ?assertEqual(
             {error, same_family},
@@ -143,6 +144,113 @@ configured_roles_test() ->
                 reviewer => #{agent => vibe, model => <<>>, mode => ~"smart-approve"}
             }},
             shikisha_flow:roles(#{kind => conduct})
+        )
+    after
+        _ = [
+            application:unset_env(shikisha, Key)
+         || Key <- [
+                models,
+                model_families,
+                flow_pairs,
+                flow_invalid,
+                conductor,
+                sandbox,
+                orders,
+                notify,
+                mcp_servers
+            ]
+        ]
+    end.
+
+%% A role override keeps the configured mode only when the actual role and
+%% the new agent both accept it; the configured-role defaults are not lost.
+override_modes_test() ->
+    _ = application:load(shikisha),
+    Json = #{
+        ~"flows" => #{
+            ~"small" => #{
+                ~"author" => #{~"agent" => ~"vibe", ~"mode" => ~"smart-approve"},
+                ~"reviewer" => #{~"agent" => ~"claude", ~"mode" => ~"default"}
+            },
+            ~"medium" => #{
+                ~"author" => ~"opencode",
+                ~"reviewer" => #{~"agent" => ~"vibe", ~"mode" => ~"ask"}
+            },
+            ~"large" => #{
+                ~"author" => #{~"agent" => ~"claude", ~"mode" => ~"auto"},
+                ~"reviewer" => #{~"agent" => ~"vibe", ~"mode" => ~"ask"}
+            }
+        }
+    },
+    {ok, Config, []} = shikisha_config:decode(iolist_to_binary(json:encode(Json))),
+    ok = shikisha_config:take(Config),
+    try
+        ?assertEqual(
+            {ok, #{
+                author => #{agent => vibe, model => <<>>, mode => ~"smart-approve"},
+                reviewer => #{agent => claude, model => <<>>, mode => ~"default"}
+            }},
+            shikisha_flow:roles(#{kind => build, size => small})
+        ),
+        ?assertEqual(
+            {ok, #{
+                author => #{agent => vibe, model => <<>>, mode => ~"smart-approve"},
+                reviewer => #{agent => claude, model => <<>>, mode => ~"default"}
+            }},
+            shikisha_flow:roles(#{kind => build, size => small, author => ~"vibe"})
+        ),
+        ?assertEqual(
+            {error, invalid_mode},
+            shikisha_flow:roles(#{kind => build, size => small, author => ~"claude"})
+        ),
+        ?assertEqual(
+            {error, invalid_mode},
+            shikisha_flow:roles(#{kind => build, size => small, author => ~"pi"})
+        ),
+        ?assertEqual(
+            {ok, #{
+                author => #{agent => opencode, model => <<>>},
+                reviewer => #{agent => pi, model => <<>>, mode => ~"ask"}
+            }},
+            shikisha_flow:roles(#{kind => build, size => medium, reviewer => ~"pi"})
+        ),
+        ?assertEqual(
+            {error, invalid_mode},
+            shikisha_flow:roles(#{kind => build, size => medium, reviewer => ~"claude"})
+        ),
+        ?assertEqual(
+            {error, invalid_mode},
+            shikisha_flow:roles(#{
+                kind => build,
+                size => medium,
+                reviewer => #{~"agent" => ~"vibe", ~"mode" => ~"smart-approve"}
+            })
+        ),
+        ?assertEqual(
+            {ok, #{
+                author => #{agent => vibe, model => <<>>, mode => ~"smart-approve"},
+                reviewer => #{agent => claude, model => <<>>, mode => ~"default"}
+            }},
+            shikisha_flow:roles(#{
+                kind => build,
+                size => small,
+                author => #{~"agent" => ~"vibe", ~"mode" => ~"smart-approve"}
+            })
+        ),
+        ?assertEqual(
+            {ok, #{
+                author => #{agent => claude, model => <<>>, mode => ~"auto"},
+                reviewer => #{agent => vibe, model => <<>>, mode => ~"ask"}
+            }},
+            shikisha_flow:roles(#{kind => build, size => large, author => ~"claude"})
+        ),
+        ?assertEqual(
+            {error, invalid_mode},
+            shikisha_flow:roles(#{kind => build, size => large, author => ~"pi"})
+        ),
+        ?assertEqual(
+            {error, invalid_mode},
+            shikisha_flow:roles(#{kind => build, size => large, author => ~"vibe"})
         )
     after
         _ = [
@@ -247,6 +355,234 @@ mode_test_() ->
         ?_assertEqual(~"default", shikisha_flow:mode(claude)),
         ?_assertEqual(none, shikisha_flow:mode(opencode))
     ].
+
+%% A resumed waiting flow opens the role's session with the resolved mode,
+%% and unset keeps the old default; a tampered mode fails before any spawn.
+open_modes_test() ->
+    _ = application:load(shikisha),
+    with_fleet(fun() ->
+        Held = fun(Role, File) ->
+            #{
+                state => reviewing,
+                role => Role,
+                file => File,
+                prompt => ~"prompt"
+            }
+        end,
+        Cases = [
+            {build, reviewer, #{author => opencode, reviewer => vibe},
+                #{author => <<>>, reviewer => <<>>}, #{reviewer => ~"ask"}, ~"ask"},
+            {build, reviewer, #{author => opencode, reviewer => vibe},
+                #{author => <<>>, reviewer => <<>>}, #{}, ~"ask"},
+            {build, reviewer, #{author => opencode, reviewer => claude},
+                #{author => <<>>, reviewer => <<>>}, #{}, ~"default"},
+            {build, author, #{author => vibe, reviewer => claude},
+                #{author => <<>>, reviewer => <<>>}, #{author => ~"smart-approve"},
+                ~"smart-approve"},
+            {build, author, #{author => claude, reviewer => vibe},
+                #{author => <<>>, reviewer => <<>>}, #{author => ~"auto"}, ~"auto"}
+        ],
+        lists:foreach(
+            fun({Kind, Role, Agents, Models, Modes, Mode}) ->
+                Entry = resume_entry(Kind, Role, Agents, Models, Modes, Held(Role, file(Role))),
+                Data = resume_data(Entry),
+                {next_state, Next, _Opened, _Actions} = shikisha_flow:handle_event(
+                    {timeout, slot}, slot, waiting, Data
+                ),
+                ?assertNotEqual(failed, Next),
+                Started =
+                    receive
+                        {fleet_start, Opts} -> Opts
+                    after 1000 -> error(no_start)
+                    end,
+                ?assertEqual(Mode, maps:get(mode, Started))
+            end,
+            Cases
+        ),
+        %% An author with no configured mode gets no mode key at all.
+        Entry = resume_entry(
+            build,
+            author,
+            #{author => opencode, reviewer => vibe},
+            #{author => <<>>, reviewer => <<>>},
+            #{},
+            Held(author, file(author))
+        ),
+        Data = resume_data(Entry),
+        {next_state, Next, _Opened, _Actions} = shikisha_flow:handle_event(
+            {timeout, slot}, slot, waiting, Data
+        ),
+        ?assertNotEqual(failed, Next),
+        Started =
+            receive
+                {fleet_start, Opts} -> Opts
+            after 1000 -> error(no_start)
+            end,
+        ?assertNot(maps:is_key(mode, Started))
+    end).
+
+open_refusals_test() ->
+    _ = application:load(shikisha),
+    with_fleet(fun() ->
+        Held = #{
+            state => reviewing,
+            role => reviewer,
+            file => ~"/w/.shikisha/flows/x/review-1.md",
+            prompt => ~"prompt"
+        },
+        Bad = [
+            {build, reviewer, #{author => opencode, reviewer => vibe},
+                #{author => <<>>, reviewer => <<>>}, #{reviewer => ~"smart-approve"}},
+            {build, reviewer, #{author => opencode, reviewer => claude},
+                #{author => <<>>, reviewer => <<>>}, #{reviewer => ~"auto"}},
+            {build, author, #{author => claude, reviewer => vibe},
+                #{author => <<>>, reviewer => <<>>}, #{author => ~"plan"}},
+            {conduct, author, #{author => claude, reviewer => claude},
+                #{author => <<>>, reviewer => <<>>}, #{author => ~"auto", reviewer => ~"plan"}},
+            {conduct, author, #{author => claude, reviewer => claude},
+                #{author => <<>>, reviewer => <<>>}, #{author => ~"plan"}},
+            {build, reviewer, #{author => opencode, reviewer => vibe},
+                #{author => <<>>, reviewer => <<>>}, #{reviewer => 7}},
+            {build, reviewer, #{author => opencode, reviewer => vibe},
+                #{author => <<>>, reviewer => <<>>}, #{bogus => ~"ask"}}
+        ],
+        lists:foreach(
+            fun({Kind, Role, Agents, Models, Modes}) ->
+                Entry = resume_entry(Kind, Role, Agents, Models, Modes, Held),
+                Data = resume_data(Entry),
+                {next_state, failed, Failed} = shikisha_flow:handle_event(
+                    {timeout, slot}, slot, waiting, Data
+                ),
+                ?assertEqual(invalid_mode, maps:get(reason, Failed)),
+                receive
+                    {fleet_start, _Opts} -> error(session_started)
+                after 50 -> ok
+                end
+            end,
+            Bad
+        )
+    end).
+
+%% Conduct uses the conductor rule in either slot and passes the conductor id.
+conduct_open_test() ->
+    _ = application:load(shikisha),
+    with_fleet(fun() ->
+        Held = #{
+            state => authoring,
+            role => author,
+            file => ~"/w/.shikisha/flows/x/proposal.md",
+            prompt => ~"prompt"
+        },
+        lists:foreach(
+            fun({Agent, Mode}) ->
+                Entry = resume_entry(
+                    conduct,
+                    author,
+                    #{author => Agent, reviewer => Agent},
+                    #{author => <<>>, reviewer => <<>>},
+                    #{author => Mode, reviewer => Mode},
+                    Held
+                ),
+                Data = resume_data(Entry),
+                {next_state, Next, _Opened, _Actions} = shikisha_flow:handle_event(
+                    {timeout, slot}, slot, waiting, Data
+                ),
+                ?assertNotEqual(failed, Next),
+                Started =
+                    receive
+                        {fleet_start, Opts} -> Opts
+                    after 1000 -> error(no_start)
+                    end,
+                ?assertEqual(Mode, maps:get(mode, Started)),
+                ?assertEqual(maps:get(id, Data), maps:get(conductor, Started))
+            end,
+            [{claude, ~"auto"}, {vibe, ~"smart-approve"}]
+        )
+    end).
+
+with_fleet(Fun) ->
+    Parent = self(),
+    Pg =
+        case whereis(shikisha) of
+            undefined ->
+                {ok, P} = pg:start_link(shikisha),
+                {started, P};
+            Existing ->
+                {existing, Existing}
+        end,
+    Pid = spawn_link(fun() -> fleet_loop(Parent, 1) end),
+    true = register(shikisha_fleet, Pid),
+    try
+        Fun()
+    after
+        try
+            unregister(shikisha_fleet)
+        catch
+            error:_ -> ok
+        end,
+        Pid ! stop,
+        receive
+            {'EXIT', Pid, _} -> ok
+        after 0 -> ok
+        end,
+        case Pg of
+            {started, Scope} -> gen_server:stop(Scope);
+            {existing, _} -> ok
+        end
+    end.
+
+fleet_loop(Parent, Next) ->
+    receive
+        {'$gen_call', From, {start, Opts}} ->
+            Parent ! {fleet_start, Opts},
+            gen_server:reply(From, {ok, Next}),
+            fleet_loop(Parent, Next + 1);
+        {'$gen_call', From, Request} ->
+            Parent ! {fleet_other, Request},
+            gen_server:reply(From, {ok, 1}),
+            fleet_loop(Parent, Next);
+        stop ->
+            ok
+    end.
+
+file(Role) ->
+    <<(atom_to_binary(Role))/binary, "-1.md">>.
+
+resume_data(Entry) ->
+    {ok, waiting, Data, _Actions} = shikisha_flow:init({maps:get(id, Entry), #{resume => Entry}}),
+    Data.
+
+resume_entry(Kind, Role, Agents, Models, Modes, Held) ->
+    #{
+        id => 1,
+        kind => Kind,
+        state => waiting,
+        cwd => ~"/w",
+        dir => <<>>,
+        task => ~"task",
+        round => 1,
+        rounds => 3,
+        reason => none,
+        agents => Agents,
+        models => Models,
+        modes => Modes,
+        size => medium,
+        sessions => #{},
+        from => none,
+        step => none,
+        base => none,
+        shown => none,
+        branch => none,
+        pr => none,
+        files => [],
+        started => 1798000000,
+        spent => #{},
+        held => Held#{role => Role},
+        seen => none,
+        proposal => none,
+        children => #{},
+        parent => none
+    }.
 
 %% Every prompt names the file to write on its last line.
 prompt_test_() ->

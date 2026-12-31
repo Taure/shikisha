@@ -4,7 +4,9 @@
 -include_lib("kernel/include/logger.hrl").
 
 -export([path/0, load/0, load/1, decode/1, take/1]).
--export([role/1, family/1, pair/1, conductor/0, sizes/0, sized/1, shown/1, mcp_entry/1]).
+-export([
+    role/1, entry/2, check/4, family/1, pair/1, conductor/0, sizes/0, sized/1, shown/1, mcp_entry/1
+]).
 
 -type size() :: small | medium | large.
 -type key() :: plan | size().
@@ -21,6 +23,13 @@
         | same_family
     }.
 -type invalid() :: #{key() | conductor => [problem()]}.
+-type refusal() ::
+    invalid_agent
+    | invalid_model
+    | invalid_mode
+    | {invalid_key, binary()}
+    | missing_key
+    | invalid_entry.
 -type role() :: #{agent := shikisha_driver:agent(), model := binary(), mode => binary()}.
 -type pair() :: #{author := role(), reviewer := role()}.
 -type config() :: #{
@@ -32,7 +41,7 @@
     notify := [string()] | none,
     orders := [shikisha_orders:order()],
     mcp := [shikisha_driver:mcp()],
-    invalid := invalid()
+    invalid => invalid()
 }.
 %% The agents whose commands run in a box, and the calls a standing order
 %% lets through there (`docs/adr/0001-sandbox.md`).
@@ -402,17 +411,19 @@ pair_entry(Role, {ok, Given}) ->
 %% The settings take effect: the models the file names may be given, as
 %% well as those listed for each agent.
 -spec take(config()) -> ok.
-take(#{
-    models := Models,
-    families := Families,
-    flows := Flows,
-    conductor := Conductor,
-    sandbox := Sandbox,
-    notify := Notify,
-    orders := Orders,
-    mcp := Mcp,
-    invalid := Invalid
-}) ->
+take(
+    #{
+        models := Models,
+        families := Families,
+        flows := Flows,
+        conductor := Conductor,
+        sandbox := Sandbox,
+        notify := Notify,
+        orders := Orders,
+        mcp := Mcp
+    } = Config
+) ->
+    Invalid = maps:get(invalid, Config, #{}),
     ok = application:set_env(shikisha, sandbox, Sandbox),
     ok = application:set_env(shikisha, orders, Orders),
     ok = application:set_env(shikisha, mcp_servers, Mcp),
@@ -465,7 +476,9 @@ role(_Name) ->
     error.
 
 %% One role checked for the place it fills. A reviewer must be able to ask
-%% before it changes anything; a conductor may use a classifier mode.
+%% before it changes anything; an author or conductor may opt into a
+%% classifier mode.
+-spec entry(placement(), term()) -> {ok, role()} | {error, refusal()}.
 entry(Role, Value) when is_atom(Value) ->
     check(Role, Value, <<>>, absent);
 entry(Role, Value) when is_binary(Value) ->
@@ -508,6 +521,8 @@ key_name(Key) when is_binary(Key) ->
 key_name(Key) ->
     iolist_to_binary(io_lib:format("~0tp", [Key])).
 
+-spec check(placement(), term(), term(), absent | {present, term()}) ->
+    {ok, role()} | {error, refusal()}.
 check(Role, AgentName, Model, Mode) ->
     case agent(AgentName) of
         {ok, Agent} ->
@@ -549,15 +564,20 @@ mode(Role, Agent, {present, Chosen}) when is_binary(Chosen) ->
 mode(_Role, _Agent, {present, _Chosen}) ->
     {error, invalid_mode}.
 
-asks(Role, Agent, Chosen) when Role =:= author; Role =:= reviewer ->
-    asking(Agent, Chosen);
-asks(conduct, _Agent, _Chosen) ->
-    true.
+asks(Role, Agent, Chosen) when Role =:= author; Role =:= conduct ->
+    asking(Agent, Chosen) orelse opt_in(Agent, Chosen);
+asks(reviewer, Agent, Chosen) ->
+    asking(Agent, Chosen).
 
 asking(claude, ~"default") -> true;
 asking(vibe, ~"ask") -> true;
 asking(pi, ~"ask") -> true;
 asking(_Agent, _Chosen) -> false.
+
+%% Classifiers an author or conductor may opt into; a reviewer never does.
+opt_in(vibe, ~"smart-approve") -> true;
+opt_in(claude, ~"auto") -> true;
+opt_in(_Agent, _Chosen) -> false.
 
 role_map(Agent, Model, absent) ->
     #{agent => Agent, model => Model};
@@ -657,9 +677,9 @@ default() ->
     #{author => defaulted(author, Roles), reviewer => defaulted(reviewer, Roles)}.
 
 defaulted(Role, Roles) ->
-    case role(maps:get(Role, Roles, maps:get(Role, ?ROLES))) of
+    case entry(Role, maps:get(Role, Roles, maps:get(Role, ?ROLES))) of
         {ok, Given} -> Given;
-        error -> #{agent => maps:get(Role, ?ROLES), model => <<>>}
+        {error, _Reason} -> #{agent => maps:get(Role, ?ROLES), model => <<>>}
     end.
 
 %% The agent and model of a conductor session: the file's, else vibe on its

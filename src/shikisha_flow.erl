@@ -264,12 +264,36 @@ key(#{}) ->
 given(Role, Opts, Pair) ->
     case Opts of
         #{Role := Name} ->
-            case shikisha_config:role(Name) of
-                {ok, Given} -> {ok, Given};
-                error -> {error, invalid_agent}
-            end;
+            override(Role, Name, Pair);
         #{} ->
             configured_given(Role, Pair)
+    end.
+
+override(Role, Name, Pair) ->
+    case shikisha_config:entry(Role, Name) of
+        {ok, Given} ->
+            case maps:is_key(mode, Given) of
+                true -> {ok, Given};
+                false -> keep_mode(Role, Given, Pair)
+            end;
+        {error, Reason} ->
+            {error, refused_reason(Reason)}
+    end.
+
+keep_mode(Role, Given, {error, Reasons}) ->
+    case [Reason || {Configured, Reason} <- Reasons, Configured =:= Role] of
+        [invalid_mode | _] -> {error, invalid_mode};
+        _ -> {ok, Given}
+    end;
+keep_mode(Role, #{agent := Agent, model := Model} = Given, #{author := _, reviewer := _} = Pair) ->
+    case maps:get(Role, Pair) of
+        #{mode := Chosen} ->
+            case shikisha_config:check(Role, Agent, Model, {present, Chosen}) of
+                {ok, Kept} -> {ok, Kept};
+                {error, Reason} -> {error, refused_reason(Reason)}
+            end;
+        #{} ->
+            {ok, Given}
     end.
 
 configured_given(_Role, {error, Reasons}) ->
@@ -803,6 +827,7 @@ init({Id, Opts}) ->
             reason => none,
             agents => #{author => maps:get(agent, Author), reviewer => maps:get(agent, Reviewer)},
             models => #{author => maps:get(model, Author), reviewer => maps:get(model, Reviewer)},
+            modes => modes(#{author => Author, reviewer => Reviewer}),
             size => size(Kind, Opts),
             sessions => #{},
             step => none,
@@ -847,6 +872,16 @@ resume(_Id, _State, {error, Reason}) ->
 initial({ok, State, Data}) -> {ok, State, kept(State, Data)};
 initial({ok, State, Data, Actions}) -> {ok, State, kept(State, Data), Actions};
 initial(Stop) -> Stop.
+
+modes(Roles) ->
+    maps:fold(
+        fun
+            (Role, #{mode := Chosen}, Modes) -> Modes#{Role => Chosen};
+            (_Role, _Given, Modes) -> Modes
+        end,
+        #{},
+        Roles
+    ).
 
 kind(#{kind := build}) -> build;
 kind(#{kind := task}) -> task;
@@ -1136,6 +1171,7 @@ saved(State, Data) ->
         reason,
         agents,
         models,
+        modes,
         size,
         sessions,
         from,
@@ -1347,6 +1383,7 @@ code_change(_Old, State, Data, _Extra) ->
         held => none,
         kept => none,
         models => #{author => <<>>, reviewer => <<>>},
+        modes => #{},
         size => none,
         seen => none,
         proposal => none,
@@ -2441,44 +2478,105 @@ held(State, Role, Prompt, File, Full, Data) ->
     Held = #{state => State, role => Role, prompt => Prompt, file => File},
     {next_state, waiting, Data#{held := Held, reason := Full, step := none}, slot()}.
 
-open(Role, Prompt, File, #{agents := Agents, sessions := Sessions, cwd := Cwd} = Data) ->
-    Agent = maps:get(Role, Agents),
-    Model = maps:get(Role, maps:get(models, Data), <<>>),
-    Mode =
-        case {Role, maps:get(kind, Data)} of
-            {reviewer, _} -> mode(Agent);
-            {author, conduct} -> mode(Agent);
-            {author, _} -> none
-        end,
-    Opts = maps:merge(
-        #{agent => Agent, cwd => Cwd, prompt => Prompt},
-        maps:from_list(
-            [{mode, Mode} || Mode =/= none] ++
-                [{inputs, Home} || Home <- [maps:get(home, Data)], Home =/= <<>>] ++
-                [{model, Model} || Model =/= <<>>] ++
-                [
-                    {conductor, maps:get(id, Data)}
-                 || {author, conduct} =:= {Role, maps:get(kind, Data)}
-                ]
-        )
-    ),
-    case shikisha:start_session(Opts) of
-        {ok, Session} ->
-            _ = event(Data, #{
-                event => step, role => Role, agent => Agent, model => Model, session => Session
-            }),
-            Step = #{
-                role => Role,
-                session => Session,
-                turns => 0,
-                file => File,
-                nudged => false,
-                prompt => Prompt
-            },
-            {ok, Data#{sessions := Sessions#{Role => Session}, step := Step}};
+open(Role, Prompt, File, #{sessions := Sessions, cwd := Cwd} = Data) ->
+    case opened(Role, Data) of
+        {ok, #{agent := Agent, model := Model} = Checked} ->
+            Mode =
+                case Checked of
+                    #{mode := Chosen} -> Chosen;
+                    #{} -> default_mode(Role, Agent, maps:get(kind, Data))
+                end,
+            Opts = maps:merge(
+                #{agent => Agent, cwd => Cwd, prompt => Prompt},
+                maps:from_list(
+                    [{mode, Mode} || Mode =/= none] ++
+                        [{inputs, Home} || Home <- [maps:get(home, Data)], Home =/= <<>>] ++
+                        [{model, Model} || Model =/= <<>>] ++
+                        [
+                            {conductor, maps:get(id, Data)}
+                         || {author, conduct} =:= {Role, maps:get(kind, Data)}
+                        ]
+                )
+            ),
+            case shikisha:start_session(Opts) of
+                {ok, Session} ->
+                    _ = event(Data, #{
+                        event => step,
+                        role => Role,
+                        agent => Agent,
+                        model => Model,
+                        session => Session
+                    }),
+                    Step = #{
+                        role => Role,
+                        session => Session,
+                        turns => 0,
+                        file => File,
+                        nudged => false,
+                        prompt => Prompt
+                    },
+                    {ok, Data#{sessions := Sessions#{Role => Session}, step := Step}};
+                {error, Reason} ->
+                    {error, Reason}
+            end;
         {error, Reason} ->
             {error, Reason}
     end.
+
+opened(Role, Data) ->
+    Kind = maps:get(kind, Data),
+    case maps:get(modes, Data, #{}) of
+        #{} = Modes ->
+            case modes_ok(Modes) of
+                true ->
+                    case [validate(author, Kind, Data), validate(reviewer, Kind, Data)] of
+                        [{ok, Author}, {ok, Reviewer}] ->
+                            {ok, maps:get(Role, #{author => Author, reviewer => Reviewer})};
+                        [Author, Reviewer] ->
+                            {error, refused_role([Author, Reviewer])}
+                    end;
+                false ->
+                    {error, invalid_mode}
+            end;
+        _ ->
+            {error, invalid_mode}
+    end.
+
+modes_ok(Modes) ->
+    lists:all(
+        fun({Key, Chosen}) ->
+            (Key =:= author orelse Key =:= reviewer) andalso is_binary(Chosen)
+        end,
+        maps:to_list(Modes)
+    ).
+
+refused_role([{error, Reason} | _]) -> Reason;
+refused_role([{ok, _Role}, {error, Reason}]) -> Reason.
+
+validate(Role, Kind, Data) ->
+    Agent = maps:get(Role, maps:get(agents, Data)),
+    Model = maps:get(Role, maps:get(models, Data, #{})),
+    Mode =
+        case maps:get(Role, maps:get(modes, Data, #{}), absent) of
+            absent -> absent;
+            Chosen -> {present, Chosen}
+        end,
+    case shikisha_config:check(placement(Role, Kind), Agent, Model, Mode) of
+        {ok, Checked} ->
+            case listed(Checked) of
+                ok -> {ok, Checked};
+                {error, Reason} -> {error, Reason}
+            end;
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+placement(_Role, conduct) -> conduct;
+placement(Role, _Kind) -> Role.
+
+default_mode(reviewer, Agent, _Kind) -> mode(Agent);
+default_mode(author, Agent, conduct) -> mode(Agent);
+default_mode(author, _Agent, _Kind) -> none.
 
 sent(Role, Session, Prompt, File, Data) ->
     Step = #{role => Role, session => Session, turns => 0, file => File, nudged => false},
