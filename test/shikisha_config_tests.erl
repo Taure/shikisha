@@ -365,9 +365,8 @@ take_test() ->
             [~"mistral-large-4-0", ~"mistral-medium-latest", ~"mistral-small"],
             shikisha_driver:models(vibe)
         ),
-        ?assertEqual(
-            #{agent => opencode, model => ?DEEP}, maps:get(author, shikisha_config:pair(small))
-        ),
+        #{author := GivenAuthor} = shikisha_config:pair(small),
+        ?assertEqual(#{agent => opencode, model => ?DEEP}, GivenAuthor),
         ?assertEqual(
             #{
                 author => #{agent => opencode, model => <<>>},
@@ -379,7 +378,9 @@ take_test() ->
     after
         _ = [
             application:unset_env(shikisha, Key)
-         || Key <- [models, model_families, flow_pairs, conductor, mcp_servers]
+         || Key <- [
+                models, model_families, flow_pairs, flow_invalid, conductor, mcp_servers
+            ]
         ]
     end,
     ?assertEqual(#{agent => vibe, model => <<>>}, shikisha_config:conductor()).
@@ -410,6 +411,7 @@ mcp_storage_test() ->
                 models,
                 model_families,
                 flow_pairs,
+                flow_invalid,
                 conductor,
                 sandbox,
                 orders,
@@ -452,9 +454,293 @@ load_test() ->
     after
         _ = [
             application:unset_env(shikisha, Key)
-         || Key <- [models, model_families, flow_pairs, conductor, mcp_servers]
+         || Key <- [
+                models, model_families, flow_pairs, flow_invalid, conductor, mcp_servers
+            ]
         ],
         file:del_dir_r(Dir)
+    end.
+
+%% A role object carries an explicit mode when given and never a default one;
+%% the string grammar and the agent and model closed sets stay the same.
+object_roles_test() ->
+    Json = #{
+        ~"flows" => #{
+            ~"plan" => #{
+                ~"author" => #{~"agent" => ~"vibe"},
+                ~"reviewer" => #{~"agent" => ~"opencode", ~"model" => ?DEEP}
+            },
+            ~"small" => #{
+                ~"author" => #{~"agent" => ~"claude", ~"mode" => ~"auto"},
+                ~"reviewer" => #{~"agent" => ~"vibe", ~"mode" => ~"ask"}
+            },
+            ~"large" => #{
+                ~"author" => #{~"agent" => ~"pi", ~"mode" => ~"ask"},
+                ~"reviewer" => #{
+                    ~"agent" => ~"claude", ~"model" => ~"opus", ~"mode" => ~"default"
+                }
+            }
+        }
+    },
+    {ok, Config, []} = shikisha_config:decode(iolist_to_binary(json:encode(Json))),
+    #{flows := Flows, invalid := Invalid} = Config,
+    ?assertEqual(#{}, Invalid),
+    ?assertEqual(
+        #{
+            author => #{agent => vibe, model => <<>>},
+            reviewer => #{agent => opencode, model => ?DEEP}
+        },
+        maps:get(plan, Flows)
+    ),
+    ?assertEqual(
+        #{
+            author => #{agent => claude, model => <<>>, mode => ~"auto"},
+            reviewer => #{agent => vibe, model => <<>>, mode => ~"ask"}
+        },
+        maps:get(small, Flows)
+    ),
+    ?assertEqual(
+        #{
+            author => #{agent => pi, model => <<>>, mode => ~"ask"},
+            reviewer => #{agent => claude, model => ~"opus", mode => ~"default"}
+        },
+        maps:get(large, Flows)
+    ),
+    ?assertNot(maps:is_key(mode, maps:get(author, maps:get(plan, Flows)))),
+    ?assertEqual(
+        {ok, #{agent => opencode, model => ~"a:b"}}, shikisha_config:role(~"opencode:a:b")
+    ),
+    ?assertMatch({ok, #{invalid := #{}}, []}, shikisha_config:decode(~"{}")).
+
+%% A key the object does not know is refused by the key's name, and a mode is
+%% checked against the agent's modes and the place the role fills.
+invalid_roles_test() ->
+    Mode = fun(Agent, Value) -> #{~"agent" => Agent, ~"mode" => Value} end,
+    Pair = fun(Author, Reviewer) ->
+        #{
+            ~"author" => Author,
+            ~"reviewer" => Reviewer
+        }
+    end,
+    Small = fun(Author, Reviewer) ->
+        #{~"flows" => #{~"small" => Pair(Author, Reviewer)}}
+    end,
+    Invalid = fun(Json) ->
+        {ok, #{invalid := Given, flows := Flows}, Skipped} =
+            shikisha_config:decode(iolist_to_binary(json:encode(Json))),
+        ?assertEqual(#{}, Flows),
+        ?assertEqual([~"small"], Skipped),
+        Given
+    end,
+    ?assertEqual(
+        #{small => [{author, {invalid_key, ~"modes"}}]},
+        Invalid(
+            Small(
+                #{~"agent" => ~"vibe", ~"modes" => ~"ask"},
+                #{~"agent" => ~"opencode"}
+            )
+        )
+    ),
+    ?assertEqual(
+        #{small => [{author, {invalid_key, ~"modes"}}]},
+        Invalid(Small(#{~"agent" => ~"vibe", ~"modes" => ~"ask"}, ~"opencode"))
+    ),
+    ?assertEqual(
+        #{small => [{author, invalid_mode}]},
+        Invalid(Small(Mode(~"claude", ~"bogus"), ~"opencode"))
+    ),
+    ?assertEqual(
+        #{small => [{author, invalid_mode}]},
+        Invalid(
+            Small(
+                #{~"agent" => ~"claude", ~"model" => ~"opus", ~"mode" => ~"bogus"},
+                ~"opencode"
+            )
+        )
+    ),
+    ?assertEqual(
+        #{small => [{author, invalid_agent}]},
+        Invalid(Small(#{~"agent" => ~"gpt"}, ~"opencode"))
+    ),
+    ?assertEqual(
+        #{small => [{author, invalid_model}]},
+        Invalid(Small(#{~"agent" => ~"vibe", ~"model" => ~"a b"}, ~"opencode"))
+    ),
+    Refused = [
+        {~"vibe", ~"accept-edits"},
+        {~"vibe", ~"smart-approve"},
+        {~"claude", ~"acceptEdits"},
+        {~"claude", ~"auto"},
+        {~"claude", ~"plan"},
+        {~"pi", ~"smart-approve"},
+        {~"opencode", ~"ask"}
+    ],
+    _ = [
+        ?assertEqual(
+            #{small => [{reviewer, invalid_mode}]},
+            Invalid(Small(~"opencode", Mode(Agent, Chosen)))
+        )
+     || {Agent, Chosen} <- Refused
+    ],
+    _ = [
+        ?assertEqual(#{small => [{reviewer, invalid_mode}]}, Invalid(RefusedWithModel))
+     || RefusedWithModel <- [
+            Small(~"opencode", #{
+                ~"agent" => ~"vibe", ~"model" => ~"mistral-medium", ~"mode" => ~"smart-approve"
+            }),
+            Small(~"opencode", #{~"agent" => ~"claude", ~"model" => ~"opus", ~"mode" => ~"auto"})
+        ]
+    ],
+    Accepted = [
+        {~"vibe", ~"ask"},
+        {~"claude", ~"default"},
+        {~"pi", ~"ask"}
+    ],
+    _ = [
+        begin
+            {ok, AgentAtom} = shikisha_driver:agent(Agent),
+            {ok, #{flows := #{small := #{reviewer := Reviewer}}, invalid := #{}}, _} =
+                shikisha_config:decode(
+                    iolist_to_binary(json:encode(Small(~"opencode", Mode(Agent, Chosen))))
+                ),
+            ?assertEqual(#{agent => AgentAtom, model => <<>>, mode => Chosen}, Reviewer)
+        end
+     || {Agent, Chosen} <- Accepted
+    ],
+    ?assertEqual(
+        #{small => [{author, invalid_mode}, {reviewer, invalid_mode}]},
+        Invalid(Small(Mode(~"claude", ~"bogus"), Mode(~"vibe", ~"smart-approve")))
+    ),
+    %% Same family is key-level, and each role keeps its own error when both
+    %% roles are wrong.
+    ?assertEqual(
+        #{small => [{pair, same_family}]},
+        Invalid(Small(~"vibe", ~"vibe"))
+    ),
+    ?assertEqual(
+        #{small => [{author, invalid_agent}, {reviewer, invalid_model}]},
+        Invalid(
+            Small(
+                #{~"agent" => ~"gpt"},
+                #{~"agent" => ~"vibe", ~"model" => ~"a b"}
+            )
+        )
+    ).
+
+%% A conductor may use the classifier modes a reviewer may not, and its
+%% invalid entry is stored under conductor.
+conductor_mode_test() ->
+    Mode = fun(Agent, Chosen) ->
+        #{~"conductor" => #{~"agent" => Agent, ~"mode" => Chosen}}
+    end,
+    _ = [
+        begin
+            {ok, AgentAtom} = shikisha_driver:agent(Agent),
+            {ok, #{conductor := Conductor, invalid := #{} = None}, []} =
+                shikisha_config:decode(iolist_to_binary(json:encode(Mode(Agent, Chosen)))),
+            ?assertEqual(#{agent => AgentAtom, model => <<>>, mode => Chosen}, Conductor),
+            ?assertEqual(#{}, None)
+        end
+     || {Agent, Chosen} <- [
+            {~"vibe", ~"smart-approve"},
+            {~"claude", ~"auto"},
+            {~"pi", ~"ask"}
+        ]
+    ],
+    ?assertMatch(
+        {ok, #{conductor := none, invalid := #{conductor := [{conduct, invalid_mode}]}}, [
+            ~"conductor"
+        ]},
+        shikisha_config:decode(iolist_to_binary(json:encode(Mode(~"vibe", ~"bogus"))))
+    ),
+    ?assertMatch(
+        {ok, #{conductor := none, invalid := #{conductor := [{conduct, {invalid_key, ~"modes"}}]}},
+            [~"conductor"]},
+        shikisha_config:decode(
+            iolist_to_binary(
+                json:encode(#{~"conductor" => #{~"agent" => ~"vibe", ~"modes" => ~"ask"}})
+            )
+        )
+    ).
+
+%% The invalid map crosses the daemon's env, so pair/1 and conductor/0 refuse
+%% instead of falling back to defaults; a good config clears it.
+config_env_test() ->
+    _ = application:load(shikisha),
+    Bad = #{
+        ~"flows" => #{
+            ~"small" => #{
+                ~"author" => ~"opencode",
+                ~"reviewer" => #{~"agent" => ~"vibe", ~"mode" => ~"smart-approve"}
+            },
+            ~"medium" => #{
+                ~"author" => ~"vibe",
+                ~"reviewer" => ~"vibe"
+            },
+            ~"large" => #{
+                ~"author" => #{~"agent" => ~"claude", ~"mode" => ~"auto"},
+                ~"reviewer" => #{~"agent" => ~"vibe", ~"mode" => ~"ask"}
+            }
+        },
+        ~"conductor" => #{~"agent" => ~"vibe", ~"mode" => ~"bogus"}
+    },
+    {ok, BadConfig, _} = shikisha_config:decode(iolist_to_binary(json:encode(Bad))),
+    Good = #{
+        ~"flows" => #{
+            ~"small" => #{
+                ~"author" => ~"opencode",
+                ~"reviewer" => ~"vibe"
+            }
+        },
+        ~"conductor" => #{~"agent" => ~"vibe", ~"mode" => ~"smart-approve"}
+    },
+    {ok, GoodConfig, []} = shikisha_config:decode(iolist_to_binary(json:encode(Good))),
+    try
+        ok = shikisha_config:take(BadConfig),
+        ?assertEqual({error, [{reviewer, invalid_mode}]}, shikisha_config:pair(small)),
+        ?assertEqual({error, [{pair, same_family}]}, shikisha_config:pair(medium)),
+        ?assertMatch(
+            #{
+                author := #{agent := claude, mode := ~"auto"},
+                reviewer := #{agent := vibe, mode := ~"ask"}
+            },
+            shikisha_config:pair(large)
+        ),
+        ?assertEqual({error, [{conduct, invalid_mode}]}, shikisha_config:conductor()),
+        ok = shikisha_config:take(GoodConfig),
+        ?assertEqual(
+            #{
+                author => #{agent => opencode, model => <<>>},
+                reviewer => #{agent => vibe, model => <<>>}
+            },
+            shikisha_config:pair(small)
+        ),
+        ?assertEqual(
+            #{agent => vibe, model => <<>>, mode => ~"smart-approve"},
+            shikisha_config:conductor()
+        ),
+        %% A config that is gone clears the refusal and takes no invalid entry.
+        {ok, BadAgain, _} = shikisha_config:decode(iolist_to_binary(json:encode(Bad))),
+        ok = shikisha_config:take(BadAgain),
+        ?assertMatch({error, _}, shikisha_config:pair(small)),
+        ok = shikisha_config:load(~"/nonexistent/shikisha/config.json"),
+        ?assertMatch(#{author := _, reviewer := _}, shikisha_config:pair(small)),
+        ?assertEqual(#{agent => vibe, model => <<>>}, shikisha_config:conductor())
+    after
+        _ = [
+            application:unset_env(shikisha, Key)
+         || Key <- [
+                models,
+                model_families,
+                flow_pairs,
+                flow_invalid,
+                conductor,
+                sandbox,
+                orders,
+                notify,
+                mcp_servers
+            ]
+        ]
     end.
 
 sized_test_() ->

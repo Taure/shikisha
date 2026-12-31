@@ -82,6 +82,69 @@ pairs_test() ->
         application:unset_env(shikisha, models)
     end.
 
+%% A configured-invalid pair or conductor is refused, not replaced by the
+%% default, and a valid configured mode stays in the role map.
+configured_roles_test() ->
+    _ = application:load(shikisha),
+    Json = #{
+        ~"flows" => #{
+            ~"small" => #{
+                ~"author" => ~"opencode",
+                ~"reviewer" => #{~"agent" => ~"vibe", ~"mode" => ~"smart-approve"}
+            },
+            ~"medium" => #{
+                ~"author" => ~"vibe",
+                ~"reviewer" => ~"vibe"
+            },
+            ~"large" => #{
+                ~"author" => #{~"agent" => ~"claude", ~"mode" => ~"auto"},
+                ~"reviewer" => #{~"agent" => ~"vibe", ~"mode" => ~"ask"}
+            }
+        },
+        ~"conductor" => #{~"agent" => ~"vibe", ~"mode" => ~"smart-approve"}
+    },
+    {ok, Config, _} = shikisha_config:decode(iolist_to_binary(json:encode(Json))),
+    ok = shikisha_config:take(Config),
+    try
+        ?assertEqual(
+            {error, invalid_mode},
+            shikisha_flow:roles(#{kind => build, size => small})
+        ),
+        ?assertEqual(
+            {error, same_family},
+            shikisha_flow:roles(#{kind => build, size => medium})
+        ),
+        ?assertEqual(
+            {ok, #{
+                author => #{agent => claude, model => <<>>, mode => ~"auto"},
+                reviewer => #{agent => vibe, model => <<>>, mode => ~"ask"}
+            }},
+            shikisha_flow:roles(#{kind => build, size => large})
+        ),
+        ?assertEqual(
+            {ok, #{
+                author => #{agent => vibe, model => <<>>, mode => ~"smart-approve"},
+                reviewer => #{agent => vibe, model => <<>>, mode => ~"smart-approve"}
+            }},
+            shikisha_flow:roles(#{kind => conduct})
+        )
+    after
+        _ = [
+            application:unset_env(shikisha, Key)
+         || Key <- [
+                models,
+                model_families,
+                flow_pairs,
+                flow_invalid,
+                conductor,
+                sandbox,
+                orders,
+                notify,
+                mcp_servers
+            ]
+        ]
+    end.
+
 sized_test_() ->
     [
         ?_assertEqual(small, shikisha_flow:sized(~"plan\n\nSIZE: small\n")),

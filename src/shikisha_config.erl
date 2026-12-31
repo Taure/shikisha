@@ -8,7 +8,18 @@
 
 -type size() :: small | medium | large.
 -type key() :: plan | size().
--type role() :: #{agent := shikisha_driver:agent(), model := binary()}.
+-type placement() :: author | reviewer | conduct.
+-type problem() ::
+    {
+        placement() | 'pair',
+        invalid_agent
+        | invalid_model
+        | invalid_mode
+        | {invalid_key, binary()}
+        | same_family
+    }.
+-type invalid() :: #{key() | conductor => [problem()]}.
+-type role() :: #{agent := shikisha_driver:agent(), model := binary(), mode => binary()}.
 -type pair() :: #{author := role(), reviewer := role()}.
 -type config() :: #{
     models := #{shikisha_driver:agent() => [binary()]},
@@ -18,13 +29,14 @@
     sandbox := sandbox(),
     notify := [string()] | none,
     orders := [shikisha_orders:order()],
-    mcp := [shikisha_driver:mcp()]
+    mcp := [shikisha_driver:mcp()],
+    invalid := invalid()
 }.
 %% The agents whose commands run in a box, and the calls a standing order
 %% lets through there (`docs/adr/0001-sandbox.md`).
 -type sandbox() :: #{agents := [shikisha_driver:agent()], allow := [binary()]}.
 
--export_type([size/0, key/0, role/0, pair/0, config/0]).
+-export_type([size/0, key/0, placement/0, problem/0, invalid/0, role/0, pair/0, config/0]).
 
 -define(FILE_MAX, 65536).
 -define(NOTIFY_ARGS, 16).
@@ -111,7 +123,8 @@ ignored(Reason) ->
 
 revoked() ->
     ok = application:set_env(shikisha, orders, []),
-    application:set_env(shikisha, mcp_servers, []).
+    ok = application:set_env(shikisha, mcp_servers, []),
+    application:set_env(shikisha, flow_invalid, #{}).
 
 read(Path) ->
     case file:read_link_info(Path) of
@@ -153,15 +166,17 @@ decode(Bytes) ->
 
 decoded(Json) ->
     Families = families(maps:get(~"families", Json, #{})),
-    {Flows, Skipped} = flows(maps:get(~"flows", Json, #{}), Families),
-    {Conductor, Unled} =
+    {Flows, Skipped, FlowInvalid} = flows(maps:get(~"flows", Json, #{}), Families),
+    {Conductor, Unled, ConductorInvalid} =
         case maps:get(~"conductor", Json, null) of
             null ->
-                {none, []};
+                {none, [], #{}};
             Given ->
-                case role(Given) of
-                    {ok, Role} -> {Role, []};
-                    error -> {none, [~"conductor"]}
+                case entry(conduct, Given) of
+                    {ok, Role} ->
+                        {Role, [], #{}};
+                    {error, Reason} ->
+                        {none, [~"conductor"], #{conductor => [{conduct, Reason}]}}
                 end
         end,
     {Notify, Unheard} =
@@ -181,7 +196,8 @@ decoded(Json) ->
         conductor => Conductor,
         sandbox => sandbox(maps:get(~"sandbox", Json, #{})),
         notify => Notify,
-        mcp => Mcp
+        mcp => Mcp,
+        invalid => maps:merge(FlowInvalid, ConductorInvalid)
     },
     {ok, Config, Skipped ++ Unled ++ Unheard ++ Unordered ++ Unserved}.
 
@@ -348,24 +364,33 @@ flows(#{} = Json, Families) ->
         {Key, Name, pair(maps:get(Name, Json), Families)}
      || Key <- keys(), Name <- [atom_to_binary(Key)], is_map_key(Name, Json)
     ],
-    {#{Key => Pair || {Key, _, {ok, Pair}} <- Read}, [Name || {_, Name, error} <- Read]};
+    Flows = #{Key => Pair || {Key, _, {ok, Pair}} <- Read},
+    Skipped = [Name || {_, Name, {error, _}} <- Read],
+    Invalid = #{Key => Reasons || {Key, _, {error, Reasons}} <- Read},
+    {Flows, Skipped, Invalid};
 flows(_Json, _Families) ->
-    {#{}, [~"flows"]}.
+    {#{}, [~"flows"], #{}}.
 
 %% A pair whose two models are of one family is no pair: a review by the
 %% model that wrote the work is no review.
-pair(#{~"author" := Author, ~"reviewer" := Reviewer}, Families) ->
-    case {role(Author), role(Reviewer)} of
-        {{ok, One}, {ok, Other}} ->
+pair(#{} = Json, Families) ->
+    Author = entry(author, maps:get(~"author", Json, missing)),
+    Reviewer = entry(reviewer, maps:get(~"reviewer", Json, missing)),
+    Invalid = [
+        {Role, Reason}
+     || {Role, {error, Reason}} <- [{author, Author}, {reviewer, Reviewer}]
+    ],
+    case {Author, Reviewer, Invalid} of
+        {{ok, One}, {ok, Other}, []} ->
             case family(One, Families) =:= family(Other, Families) of
-                true -> error;
+                true -> {error, [{pair, same_family}]};
                 false -> {ok, #{author => One, reviewer => Other}}
             end;
-        _ ->
-            error
+        {_, _, _} ->
+            {error, Invalid}
     end;
 pair(_Json, _Families) ->
-    error.
+    {error, [{author, invalid_agent}, {reviewer, invalid_agent}]}.
 
 %% The settings take effect: the models the file names may be given, as
 %% well as those listed for each agent.
@@ -378,7 +403,8 @@ take(#{
     sandbox := Sandbox,
     notify := Notify,
     orders := Orders,
-    mcp := Mcp
+    mcp := Mcp,
+    invalid := Invalid
 }) ->
     ok = application:set_env(shikisha, sandbox, Sandbox),
     ok = application:set_env(shikisha, orders, Orders),
@@ -399,6 +425,7 @@ take(#{
     ok = application:set_env(shikisha, models, All),
     ok = application:set_env(shikisha, model_families, Families),
     ok = application:set_env(shikisha, flow_pairs, Flows),
+    ok = application:set_env(shikisha, flow_invalid, Invalid),
     case Conductor of
         none -> application:unset_env(shikisha, conductor);
         _ -> application:set_env(shikisha, conductor, Conductor)
@@ -418,26 +445,107 @@ allow(Agent, Given, Models) ->
         end,
     Models#{Agent => Had ++ [Model || Model <- Given, not lists:member(Model, Had)]}.
 
-%% An agent, or an agent and a model as `agent:model`. A name from a peer or
+%% An agent, or an agent and a model as `agent:model`, or an object with
+%% exactly `agent`, optional `model` and optional `mode`. A name from a peer or
 %% a file is matched against the closed set of agents.
 -spec role(term()) -> {ok, role()} | error.
-role(Name) when is_atom(Name) ->
-    case shikisha_driver:agent(Name) of
-        {ok, Agent} -> {ok, #{agent => Agent, model => <<>>}};
-        error -> error
-    end;
-role(Name) when is_binary(Name) ->
+role(Value) ->
+    case entry(author, Value) of
+        {ok, Role} -> {ok, Role};
+        {error, _Reason} -> error
+    end.
+
+%% One role checked for the place it fills. A reviewer must be able to ask
+%% before it changes anything; a conductor may use a classifier mode.
+entry(Role, Value) when is_atom(Value) ->
+    check(Role, Value, <<>>, absent);
+entry(Role, Value) when is_binary(Value) ->
     {Agent, Model} =
-        case binary:split(Name, ~":") of
+        case binary:split(Value, ~":") of
             [One] -> {One, <<>>};
             [One, Other] -> {One, Other}
         end,
-    case {shikisha_driver:agent(Agent), Model =:= <<>> orelse shikisha_driver:named(Model)} of
-        {{ok, Known}, true} -> {ok, #{agent => Known, model => Model}};
-        _ -> error
+    check(Role, Agent, Model, absent);
+entry(Role, #{} = Json) ->
+    case unknown(Json) of
+        {error, Key} ->
+            {error, {invalid_key, Key}};
+        ok ->
+            Mode =
+                case maps:find(~"mode", Json) of
+                    error -> absent;
+                    {ok, Given} -> {present, Given}
+                end,
+            Agent = maps:get(~"agent", Json, missing),
+            Model = maps:get(~"model", Json, <<>>),
+            check(Role, Agent, Model, Mode)
     end;
-role(_Name) ->
+entry(_Role, _Value) ->
+    {error, invalid_agent}.
+
+unknown(Json) ->
+    Allowed = [~"agent", ~"model", ~"mode"],
+    case lists:sort([Key || Key <- maps:keys(Json), not lists:member(Key, Allowed)]) of
+        [Key | _] -> {error, key_name(Key)};
+        [] -> ok
+    end.
+
+key_name(Key) when is_binary(Key) ->
+    Key;
+key_name(Key) ->
+    iolist_to_binary(io_lib:format("~0tp", [Key])).
+
+check(Role, AgentName, Model, Mode) ->
+    case agent(AgentName) of
+        {ok, Agent} ->
+            case model_ok(Model) of
+                true ->
+                    case mode(Role, Agent, Mode) of
+                        {ok, Chosen} -> {ok, role_map(Agent, Model, Chosen)};
+                        {error, Reason} -> {error, Reason}
+                    end;
+                false ->
+                    {error, invalid_model}
+            end;
+        error ->
+            {error, invalid_agent}
+    end.
+
+agent(Name) when is_atom(Name); is_binary(Name) ->
+    shikisha_driver:agent(Name);
+agent(_Name) ->
     error.
+
+model_ok(Model) when is_binary(Model) ->
+    Model =:= <<>> orelse shikisha_driver:named(Model);
+model_ok(_Model) ->
+    false.
+
+mode(_Role, _Agent, absent) ->
+    {ok, absent};
+mode(Role, Agent, {present, Chosen}) when is_binary(Chosen) ->
+    case lists:member(Chosen, shikisha_driver:modes(Agent)) of
+        true ->
+            case asks(Role, Agent, Chosen) of
+                true -> {ok, {present, Chosen}};
+                false -> {error, invalid_mode}
+            end;
+        false ->
+            {error, invalid_mode}
+    end;
+mode(_Role, _Agent, {present, _Chosen}) ->
+    {error, invalid_mode}.
+
+asks(reviewer, claude, ~"default") -> true;
+asks(reviewer, vibe, ~"ask") -> true;
+asks(reviewer, pi, ~"ask") -> true;
+asks(reviewer, _Agent, _Chosen) -> false;
+asks(_Role, _Agent, _Chosen) -> true.
+
+role_map(Agent, Model, absent) ->
+    #{agent => Agent, model => Model};
+role_map(Agent, Model, {present, Chosen}) ->
+    #{agent => Agent, model => Model, mode => Chosen}.
 
 %% The family of the model a role runs, or of its agent where it runs the
 %% agent's own.
@@ -474,26 +582,54 @@ lower(Text) ->
 %% The agents and models of the two roles of a flow of that size, or of a
 %% plan. One the file does not set is the `flow_roles` env, else opencode
 %% writes and vibe reviews, each on its agent's own model.
--spec pair(key()) -> pair().
+-spec pair(key()) -> pair() | {error, [problem()]}.
 pair(Key) ->
-    case application:get_env(shikisha, flow_pairs) of
-        {ok, #{Key := #{author := Author, reviewer := Reviewer}}} ->
-            case {kept(Author), kept(Reviewer)} of
-                {{ok, One}, {ok, Other}} -> #{author => One, reviewer => Other};
-                _ -> default()
-            end;
-        _ ->
-            default()
+    case invalid_at(Key) of
+        {ok, Reasons} ->
+            {error, Reasons};
+        none ->
+            case application:get_env(shikisha, flow_pairs) of
+                {ok, #{Key := #{author := Author, reviewer := Reviewer}}} ->
+                    case {kept(author, Author), kept(reviewer, Reviewer)} of
+                        {{ok, One}, {ok, Other}} ->
+                            case family(One) =:= family(Other) of
+                                true -> {error, [{pair, same_family}]};
+                                false -> #{author => One, reviewer => Other}
+                            end;
+                        {One, Other} ->
+                            {error, role_error(author, One) ++ role_error(reviewer, Other)}
+                    end;
+                _ ->
+                    default()
+            end
     end.
 
 %% A role as `take/1` set it in the env.
-kept(#{agent := Agent, model := Model}) when is_binary(Model) ->
-    case shikisha_driver:agent(Agent) of
-        {ok, Known} when is_atom(Agent) -> {ok, #{agent => Known, model => Model}};
-        _ -> error
-    end;
-kept(_Role) ->
-    error.
+kept(Role, #{agent := Agent, model := Model} = Given) when is_binary(Model) ->
+    Mode =
+        case Given of
+            #{mode := Chosen} -> {present, Chosen};
+            #{} -> absent
+        end,
+    check(Role, Agent, Model, Mode);
+kept(_Role, _Given) ->
+    {error, invalid_agent}.
+
+role_error(_Role, {ok, _RoleMap}) ->
+    [];
+role_error(Role, {error, Reason}) ->
+    [{Role, Reason}].
+
+invalid_at(Key) ->
+    case application:get_env(shikisha, flow_invalid) of
+        {ok, #{} = Invalid} ->
+            case maps:find(Key, Invalid) of
+                {ok, [_ | _] = Reasons} -> {ok, Reasons};
+                _ -> none
+            end;
+        _ ->
+            none
+    end.
 
 default() ->
     Roles =
@@ -511,16 +647,21 @@ defaulted(Role, Roles) ->
 
 %% The agent and model of a conductor session: the file's, else vibe on its
 %% own model.
--spec conductor() -> role().
+-spec conductor() -> role() | {error, [problem()]}.
 conductor() ->
-    Kept =
-        case application:get_env(shikisha, conductor) of
-            {ok, Role} -> kept(Role);
-            undefined -> error
-        end,
-    case Kept of
-        {ok, Conductor} -> Conductor;
-        error -> #{agent => vibe, model => <<>>}
+    case invalid_at(conductor) of
+        {ok, Reasons} ->
+            {error, Reasons};
+        none ->
+            case application:get_env(shikisha, conductor) of
+                {ok, Role} ->
+                    case kept(conduct, Role) of
+                        {ok, Conductor} -> Conductor;
+                        {error, Reason} -> {error, [{conduct, Reason}]}
+                    end;
+                undefined ->
+                    #{agent => vibe, model => <<>>}
+            end
     end.
 
 -spec sizes() -> [size()].
