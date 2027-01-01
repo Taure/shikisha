@@ -5,7 +5,17 @@
 
 -export([path/0, load/0, load/1, decode/1, take/1]).
 -export([
-    role/1, entry/2, check/4, family/1, pair/1, conductor/0, sizes/0, sized/1, shown/1, mcp_entry/1
+    role/1,
+    entry/2,
+    check/4,
+    family/1,
+    pair/1,
+    conductor/0,
+    fallback/0,
+    sizes/0,
+    sized/1,
+    shown/1,
+    mcp_entry/1
 ]).
 
 -type size() :: small | medium | large.
@@ -22,7 +32,7 @@
         | invalid_entry
         | same_family
     }.
--type invalid() :: #{key() | conductor => [problem()]}.
+-type invalid() :: #{key() | conductor | fallback => [problem()]}.
 -type refusal() ::
     invalid_agent
     | invalid_model
@@ -37,6 +47,7 @@
     families := [{binary(), binary()}],
     flows := #{key() => pair()},
     conductor := role() | none,
+    fallback := pair() | none,
     sandbox := sandbox(),
     notify := [string()] | none,
     orders := [shikisha_orders:order()],
@@ -190,6 +201,7 @@ decoded(Json) ->
                         {none, [~"conductor"], #{conductor => [{conduct, Reason}]}}
                 end
         end,
+    {Fallback, Unbacked, FallbackInvalid} = fallback(maps:get(~"fallback", Json, null)),
     {Notify, Unheard} =
         case notify(maps:get(~"notify", Json, null)) of
             {ok, Command} -> {Command, []};
@@ -205,12 +217,13 @@ decoded(Json) ->
         families => Families,
         flows => Flows,
         conductor => Conductor,
+        fallback => Fallback,
         sandbox => sandbox(maps:get(~"sandbox", Json, #{})),
         notify => Notify,
         mcp => Mcp,
-        invalid => maps:merge(FlowInvalid, ConductorInvalid)
+        invalid => maps:merge(maps:merge(FlowInvalid, ConductorInvalid), FallbackInvalid)
     },
-    {ok, Config, Skipped ++ Unled ++ Unheard ++ Unordered ++ Unserved}.
+    {ok, Config, Skipped ++ Unled ++ Unbacked ++ Unheard ++ Unordered ++ Unserved}.
 
 %% The MCP servers the operator lists for a conductor's ACP session: at most
 %% eight entries, each named uniquely and checked by `mcp_entry/1`. One that is
@@ -382,9 +395,10 @@ flows(#{} = Json, Families) ->
 flows(_Json, _Families) ->
     {#{}, [~"flows"], #{}}.
 
-%% A pair whose two models are of one family is no pair: a review by the
-%% model that wrote the work is no review.
-pair(#{} = Json, Families) ->
+%% The two roles of a pair, each checked for the place it fills. The family
+%% rule is the caller's: a flow pair keeps it, the operator's explicit
+%% fallback pair does not.
+pair_roles(#{} = Json) ->
     Author = pair_entry(author, maps:find(~"author", Json)),
     Reviewer = pair_entry(reviewer, maps:find(~"reviewer", Json)),
     Invalid = [
@@ -393,15 +407,38 @@ pair(#{} = Json, Families) ->
     ],
     case {Author, Reviewer, Invalid} of
         {{ok, One}, {ok, Other}, []} ->
-            case family(One, Families) =:= family(Other, Families) of
-                true -> {error, [{pair, same_family}]};
-                false -> {ok, #{author => One, reviewer => Other}}
-            end;
+            {ok, #{author => One, reviewer => Other}};
         {_, _, _} ->
             {error, Invalid}
     end;
-pair(_Json, _Families) ->
+pair_roles(_Json) ->
     {error, [{pair, invalid_entry}]}.
+
+%% A pair whose two models are of one family is no pair: a review by the
+%% model that wrote the work is no review.
+pair(Json, Families) ->
+    case pair_roles(Json) of
+        {ok, #{author := One, reviewer := Other} = Pair} ->
+            case family(One, Families) =:= family(Other, Families) of
+                true -> {error, [{pair, same_family}]};
+                false -> {ok, Pair}
+            end;
+        {error, _Reasons} = Error ->
+            Error
+    end.
+
+%% The fallback pair as the file writes it: decoded by the pair checks, but
+%% without the family rule, which only a flow pair keeps. Absent is none;
+%% wrong is left out whole and named under the key `fallback`.
+fallback(null) ->
+    {none, [], #{}};
+fallback(Given) ->
+    case pair_roles(Given) of
+        {ok, Pair} ->
+            {Pair, [], #{}};
+        {error, Reasons} ->
+            {none, [~"fallback"], #{fallback => Reasons}}
+    end.
 
 pair_entry(_Role, error) ->
     {error, missing_key};
@@ -417,6 +454,7 @@ take(
         families := Families,
         flows := Flows,
         conductor := Conductor,
+        fallback := Fallback,
         sandbox := Sandbox,
         notify := Notify,
         orders := Orders,
@@ -434,7 +472,7 @@ take(
     Named =
         [
             {Agent, Model}
-         || #{author := One, reviewer := Other} <- maps:values(Flows),
+         || #{author := One, reviewer := Other} <- maps:values(Flows) ++ [Fallback],
             #{agent := Agent, model := Model} <- [One, Other],
             Model =/= <<>>
         ] ++ [{Agent, Model} || #{agent := Agent, model := Model} <- [Conductor], Model =/= <<>>],
@@ -447,6 +485,10 @@ take(
     case Conductor of
         none -> application:unset_env(shikisha, conductor);
         _ -> application:set_env(shikisha, conductor, Conductor)
+    end,
+    case Fallback of
+        none -> application:unset_env(shikisha, fallback);
+        _ -> application:set_env(shikisha, fallback, Fallback)
     end.
 
 current() ->
@@ -698,6 +740,28 @@ conductor() ->
                     end;
                 undefined ->
                     #{agent => vibe, model => <<>>}
+            end
+    end.
+
+%% The operator's explicit fallback pair: none when the file sets none, the
+%% pair when valid, and the named reasons when not. Only the config file
+%% sets it, and the flow pairs' same-family refusal does not apply to it.
+-spec fallback() -> none | {ok, pair()} | {error, [problem()]}.
+fallback() ->
+    case invalid_at(fallback) of
+        {ok, Reasons} ->
+            {error, Reasons};
+        none ->
+            case application:get_env(shikisha, fallback) of
+                {ok, #{author := Author, reviewer := Reviewer}} ->
+                    case {kept(author, Author), kept(reviewer, Reviewer)} of
+                        {{ok, One}, {ok, Other}} ->
+                            {ok, #{author => One, reviewer => Other}};
+                        {One, Other} ->
+                            {error, role_error(author, One) ++ role_error(reviewer, Other)}
+                    end;
+                _ ->
+                    none
             end
     end.
 

@@ -695,6 +695,294 @@ conductor_mode_test() ->
         )
     ).
 
+%% The operator's explicit fallback pair is decoded next to the flow pairs
+%% by the same entry checks, but without their same-family refusal: the
+%% operator names both roles, and may name one family for both.
+fallback_decode_test() ->
+    %% A primary pair of one family is still refused.
+    ?assertMatch(
+        {ok, #{invalid := #{small := [{pair, same_family}]}}, [~"small"]},
+        shikisha_config:decode(
+            iolist_to_binary(
+                json:encode(
+                    #{~"flows" => #{~"small" => #{~"author" => ~"vibe", ~"reviewer" => ~"vibe"}}}
+                )
+            )
+        )
+    ),
+    %% The same one-family shape is accepted as the fallback.
+    {ok, #{fallback := Fallback, invalid := #{}}, []} =
+        shikisha_config:decode(
+            iolist_to_binary(
+                json:encode(#{~"fallback" => #{~"author" => ~"vibe", ~"reviewer" => ~"vibe"}})
+            )
+        ),
+    ?assertEqual(
+        #{
+            author => #{agent => vibe, model => <<>>},
+            reviewer => #{agent => vibe, model => <<>>}
+        },
+        Fallback
+    ),
+    %% Both roles keep a named model, and one family may serve both.
+    {ok, #{fallback := Given, invalid := #{}}, []} =
+        shikisha_config:decode(
+            iolist_to_binary(
+                json:encode(#{
+                    ~"fallback" => #{
+                        ~"author" => ~"vibe:mistral-medium-latest",
+                        ~"reviewer" => ~"vibe:mistral-small"
+                    }
+                })
+            )
+        ),
+    ?assertEqual(
+        #{
+            author => #{agent => vibe, model => ~"mistral-medium-latest"},
+            reviewer => #{agent => vibe, model => ~"mistral-small"}
+        },
+        Given
+    ),
+    %% No key is no fallback, whatever else the file sets.
+    ?assertMatch({ok, #{fallback := none}, []}, shikisha_config:decode(~"{}")),
+    ?assertMatch(
+        {ok, #{fallback := none, flows := #{small := _}}, []},
+        shikisha_config:decode(
+            iolist_to_binary(
+                json:encode(
+                    #{
+                        ~"flows" => #{
+                            ~"small" => #{~"author" => ~"opencode", ~"reviewer" => ~"vibe"}
+                        }
+                    }
+                )
+            )
+        )
+    ).
+
+%% An invalid fallback is left out whole and named under the key `fallback`,
+%% each role keeping its own reason; a reviewer mode that does not ask stays
+%% invalid for the fallback as for a primary pair.
+fallback_invalid_test() ->
+    Invalid = fun(Json) ->
+        {ok, #{fallback := none, invalid := Reasons}, [~"fallback"]} =
+            shikisha_config:decode(iolist_to_binary(json:encode(Json))),
+        Reasons
+    end,
+    Pair = fun(Author, Reviewer) ->
+        #{~"fallback" => #{~"author" => Author, ~"reviewer" => Reviewer}}
+    end,
+    ?assertEqual(#{fallback => [{author, invalid_agent}]}, Invalid(Pair(~"gpt", ~"vibe"))),
+    ?assertEqual(#{fallback => [{reviewer, invalid_agent}]}, Invalid(Pair(~"vibe", ~"gpt"))),
+    ?assertEqual(
+        #{fallback => [{author, invalid_model}]},
+        Invalid(Pair(#{~"agent" => ~"vibe", ~"model" => ~"a b"}, ~"opencode"))
+    ),
+    ?assertEqual(
+        #{fallback => [{reviewer, invalid_model}]},
+        Invalid(Pair(~"opencode", #{~"agent" => ~"vibe", ~"model" => ~"a b"}))
+    ),
+    ?assertEqual(
+        #{fallback => [{reviewer, invalid_mode}]},
+        Invalid(Pair(~"opencode", #{~"agent" => ~"vibe", ~"mode" => ~"smart-approve"}))
+    ),
+    ?assertEqual(
+        #{fallback => [{author, invalid_mode}]},
+        Invalid(Pair(#{~"agent" => ~"claude", ~"mode" => ~"bogus"}, ~"vibe"))
+    ),
+    ?assertEqual(
+        #{fallback => [{reviewer, missing_key}]},
+        Invalid(#{~"fallback" => #{~"author" => ~"vibe"}})
+    ),
+    ?assertEqual(
+        #{fallback => [{pair, invalid_entry}]},
+        Invalid(#{~"fallback" => ~"oops"})
+    ),
+    %% Both roles wrong keeps both reasons.
+    ?assertEqual(
+        #{fallback => [{author, invalid_agent}, {reviewer, invalid_model}]},
+        Invalid(Pair(#{~"agent" => ~"gpt"}, #{~"agent" => ~"vibe", ~"model" => ~"a b"}))
+    ),
+    %% An invalid fallback does not mask an invalid flow pair, nor the reverse.
+    {ok, #{invalid := Both}, BothSkipped} =
+        shikisha_config:decode(
+            iolist_to_binary(
+                json:encode(#{
+                    ~"flows" => #{~"small" => #{~"author" => ~"vibe", ~"reviewer" => ~"vibe"}},
+                    ~"fallback" => #{~"author" => ~"gpt", ~"reviewer" => ~"vibe"}
+                })
+            )
+        ),
+    ?assertEqual([~"small", ~"fallback"], BothSkipped),
+    ?assertEqual(
+        #{small => [{pair, same_family}], fallback => [{author, invalid_agent}]},
+        Both
+    ).
+
+%% What the file sets takes effect: take/1 stores the fallback state and
+%% allows its models, as it does for flow pairs and the conductor, and
+%% fallback/0 reads that state back.
+fallback_take_test() ->
+    _ = application:load(shikisha),
+    {ok, Config, []} =
+        shikisha_config:decode(
+            iolist_to_binary(
+                json:encode(#{
+                    ~"flows" => #{
+                        ~"small" => #{
+                            ~"author" => <<"opencode:", ?DEEP/binary>>,
+                            ~"reviewer" => ~"vibe"
+                        }
+                    },
+                    ~"fallback" => #{
+                        ~"author" => ~"vibe:mistral-medium-latest",
+                        ~"reviewer" => ~"vibe:mistral-small"
+                    }
+                })
+            )
+        ),
+    {ok, Empty, []} = shikisha_config:decode(~"{}"),
+    {ok, Bad, [~"fallback"]} =
+        shikisha_config:decode(
+            iolist_to_binary(
+                json:encode(#{
+                    ~"fallback" => #{
+                        ~"author" => ~"vibe",
+                        ~"reviewer" => #{~"agent" => ~"vibe", ~"mode" => ~"smart-approve"}
+                    }
+                })
+            )
+        ),
+    try
+        ok = application:set_env(shikisha, models, #{}),
+        %% Nothing taken yet: no fallback.
+        ?assertEqual(none, shikisha_config:fallback()),
+        ok = shikisha_config:take(Config),
+        ?assertEqual(
+            {ok, #{
+                author => #{agent => vibe, model => ~"mistral-medium-latest"},
+                reviewer => #{agent => vibe, model => ~"mistral-small"}
+            }},
+            shikisha_config:fallback()
+        ),
+        %% The fallback models may be given to the agent, as pair models are.
+        ?assertEqual(
+            [~"mistral-medium-latest", ~"mistral-small"],
+            shikisha_driver:models(vibe)
+        ),
+        ?assertEqual([?DEEP], shikisha_driver:models(opencode)),
+        ?assertEqual(
+            ~"mistral-small",
+            shikisha_driver:model(vibe, ~"mistral-small")
+        ),
+        %% The primary pair is not the fallback's.
+        ?assertEqual(
+            #{
+                author => #{agent => opencode, model => ?DEEP},
+                reviewer => #{agent => vibe, model => <<>>}
+            },
+            shikisha_config:pair(small)
+        ),
+        %% An invalid fallback is stored as its reasons, never as a pair.
+        ok = shikisha_config:take(Bad),
+        ?assertEqual(undefined, application:get_env(shikisha, fallback)),
+        ?assertEqual({error, [{reviewer, invalid_mode}]}, shikisha_config:fallback()),
+        %% A file without the key clears the state.
+        ok = shikisha_config:take(Empty),
+        ?assertEqual(none, shikisha_config:fallback())
+    after
+        _ = [
+            application:unset_env(shikisha, Key)
+         || Key <- [
+                models,
+                model_families,
+                flow_pairs,
+                flow_invalid,
+                conductor,
+                fallback,
+                sandbox,
+                orders,
+                notify,
+                mcp_servers
+            ]
+        ]
+    end.
+
+%% Opts and CLI-style overrides name the primary roles only: as the CLI's
+%% --author and --reviewer flags give them, and a proposal, a flow file or
+%% a decide request would, they reach the fallback neither to set it nor to
+%% change it.
+fallback_opts_test() ->
+    _ = application:load(shikisha),
+    {ok, Config, []} =
+        shikisha_config:decode(
+            iolist_to_binary(
+                json:encode(#{
+                    ~"fallback" => #{
+                        ~"author" => ~"vibe:mistral-medium-latest",
+                        ~"reviewer" => ~"vibe:mistral-small"
+                    }
+                })
+            )
+        ),
+    {ok, Empty, []} = shikisha_config:decode(~"{}"),
+    try
+        ok = application:set_env(shikisha, models, #{}),
+        ok = shikisha_config:take(Config),
+        ?assertEqual(
+            {ok, #{
+                author => #{agent => claude, model => <<>>},
+                reviewer => #{agent => vibe, model => <<>>}
+            }},
+            shikisha_flow:roles(#{
+                kind => build, size => small, author => claude, reviewer => vibe
+            })
+        ),
+        ?assertEqual(
+            {ok, #{
+                author => #{agent => claude, model => ~"opus"},
+                reviewer => #{agent => vibe, model => <<>>}
+            }},
+            shikisha_flow:roles(#{
+                kind => build, size => small, author => ~"claude:opus", reviewer => vibe
+            })
+        ),
+        %% The fallback is still exactly what the file set.
+        ?assertEqual(
+            {ok, #{
+                author => #{agent => vibe, model => ~"mistral-medium-latest"},
+                reviewer => #{agent => vibe, model => ~"mistral-small"}
+            }},
+            shikisha_config:fallback()
+        ),
+        %% With no fallback in the file, no override sets one either.
+        ok = shikisha_config:take(Empty),
+        ?assertEqual(none, shikisha_config:fallback()),
+        ?assertMatch(
+            {ok, #{author := _, reviewer := _}},
+            shikisha_flow:roles(#{
+                kind => build, size => small, author => claude, reviewer => vibe
+            })
+        ),
+        ?assertEqual(none, shikisha_config:fallback())
+    after
+        _ = [
+            application:unset_env(shikisha, Key)
+         || Key <- [
+                models,
+                model_families,
+                flow_pairs,
+                flow_invalid,
+                conductor,
+                fallback,
+                sandbox,
+                orders,
+                notify,
+                mcp_servers
+            ]
+        ]
+    end.
+
 %% An author may opt into the classifier modes its agent exposes, and no
 %% other auto-approving mode. Pinned apart from the reviewer's refusals.
 author_opt_in_test() ->
