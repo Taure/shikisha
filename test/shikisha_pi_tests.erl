@@ -330,6 +330,177 @@ errors_test() ->
         Events
     ).
 
+%% Quota exhaustion is flagged on the result of the turn that hit it.
+quota_test() ->
+    Error = ~"HTTP 429 rate_limit_exceeded: weekly quota reset in 95 hours",
+    Refused = fun(Text) ->
+        feed(
+            [
+                #{
+                    id => ~"3",
+                    type => response,
+                    command => prompt,
+                    success => false,
+                    error => Text
+                }
+            ],
+            busy()
+        )
+    end,
+    ?assertMatch({[{result, #{ok := false, quota := true}}], _, _}, Refused(Error)),
+    %% Retries exhausted before the refusal say the same thing.
+    ?assertMatch(
+        {
+            [
+                {noise, <<"pi tries again: ", _/binary>>},
+                {noise, <<"pi gave up: ", _/binary>>},
+                {result, #{ok := false, quota := true}}
+            ],
+            _,
+            _
+        },
+        feed(
+            [
+                #{type => auto_retry_start, errorMessage => Error},
+                #{type => auto_retry_end, success => false, finalError => Error},
+                #{
+                    id => ~"3",
+                    type => response,
+                    command => prompt,
+                    success => false,
+                    error => Error
+                }
+            ],
+            busy()
+        )
+    ),
+    %% The words a provider uses, in the shapes it uses them.
+    _ = [
+        ?assertMatch({[{result, #{ok := false, quota := true}}], _, _}, Refused(Text))
+     || Text <- [
+            ~"quota exceeded",
+            ~"allowance exhausted",
+            ~"budget reached",
+            ~"credits depleted",
+            ~"out of quota",
+            ~"out of credits",
+            ~"you have exceeded your quota"
+        ]
+    ],
+    %% A turn whose last message errored keeps the flag until it ends.
+    {Said, _, Flagged} = feed(
+        [
+            #{
+                type => message_end,
+                message => (assistant([], 0, 0))#{
+                    stopReason => error, errorMessage => ~"quota exceeded"
+                }
+            }
+        ],
+        busy()
+    ),
+    ?assertMatch([{noise, ~"quota exceeded"}], Said),
+    ?assertMatch(#{quota := true}, Flagged),
+    {Ended, _, Next} = feed([#{type => agent_settled, aborted => true}], Flagged),
+    ?assertMatch([{result, #{ok := false, quota := true}}], Ended),
+    ?assertMatch(#{quota := false}, Next).
+
+%% What only looks like quota exhaustion is not flagged.
+quota_not_test() ->
+    Refused = fun(Text) ->
+        {[{result, Result}], _, _} = feed(
+            [
+                #{
+                    id => ~"3",
+                    type => response,
+                    command => prompt,
+                    success => false,
+                    error => Text
+                }
+            ],
+            busy()
+        ),
+        ?assertNot(maps:is_key(quota, Result))
+    end,
+    _ = [
+        Refused(Text)
+     || Text <- [
+            ~"401 unauthorized",
+            ~"403 forbidden",
+            ~"oauth token expired",
+            ~"no api key configured",
+            ~"token refresh failed",
+            ~"request timeout",
+            ~"connection refused",
+            ~"dns lookup failed",
+            ~"The operator did not allow this call.",
+            ~"shikisha budget exceeded",
+            ~"over budget",
+            ~"quota",
+            ~"rate limit exceeded",
+            ~"internal error"
+        ]
+    ],
+    %% A retry pi recovers from is not exhaustion, whatever it said.
+    {_, _, Recovered} = feed(
+        [
+            #{type => auto_retry_start, errorMessage => ~"HTTP 429 rate_limit_exceeded"},
+            #{type => auto_retry_end, success => true}
+        ],
+        busy()
+    ),
+    ?assertMatch(#{quota := false}, Recovered),
+    %% A tool that failed says nothing about the operator's quota.
+    {_, _, Tooled} = feed(
+        [
+            #{
+                type => tool_execution_start,
+                toolCallId => ~"c1",
+                toolName => bash,
+                args => #{command => ~"df"}
+            },
+            #{
+                type => tool_execution_end,
+                toolCallId => ~"c1",
+                result => #{content => [text(~"Disk quota exceeded")]},
+                isError => true
+            }
+        ],
+        busy()
+    ),
+    ?assertMatch(#{quota := false}, Tooled).
+
+%% A flag does not carry into the next prompt, and a turn that went well
+%% never carries one.
+quota_reset_test() ->
+    {_, _, Flagged} = feed(
+        [
+            #{
+                type => message_end,
+                message => (assistant([], 0, 0))#{
+                    stopReason => error, errorMessage => ~"quota exceeded"
+                }
+            }
+        ],
+        busy()
+    ),
+    ?assertMatch(#{quota := true}, Flagged),
+    {Ended, _, Next} = feed([#{type => agent_settled, aborted => false}], Flagged),
+    {result, #{ok := true} = Result} = lists:last(Ended),
+    ?assertNot(maps:is_key(quota, Result)),
+    ?assertMatch(#{quota := false}, Next),
+    {_, Pushed} = shikisha_pi:user(~"more", Next),
+    ?assertMatch(#{quota := false}, Pushed),
+    {More, _, _} = feed(
+        [
+            #{type => message_end, message => assistant([text(~"ok")], 10, 0.25)},
+            #{type => agent_settled, aborted => false}
+        ],
+        Pushed
+    ),
+    {result, #{ok := true} = Last} = lists:last(More),
+    ?assertNot(maps:is_key(quota, Last)).
+
 %% A prompt sent while a run is at work waits for its end.
 queued_test() ->
     {Out, Busy} = shikisha_pi:user(~"next", busy()),

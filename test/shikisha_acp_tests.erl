@@ -838,6 +838,44 @@ failed_turn_test() ->
     ?assertMatch(#{ok := false, queued := 1, reason := ~"Internal error"}, Result),
     ?assertMatch([#{~"method" := ~"session/prompt"}], sent(Next)).
 
+%% Quota exhaustion is decoded from the error's structured fields first,
+%% and from its message only when they are absent.
+quota_test() ->
+    Structured = failure(3, -31001, ~"Usage limit reached; reset in 95 hours", #{
+        reason => ~"usage_limit"
+    }),
+    {[{result, Result}], _, _} = feed(Structured, busy()),
+    ?assertMatch(#{ok := false, quota := true}, Result),
+    %% The message alone, when no fields are given.
+    {[{result, Fallback}], _, _} = feed(failure(3, -32603, ~"quota exceeded"), busy()),
+    ?assertMatch(#{ok := false, quota := true}, Fallback),
+    %% Fields present but not recognised say nothing, whatever the message.
+    NoQuota = fun(Json) ->
+        {[{result, R}], _, _} = feed(Json, busy()),
+        ?assertNot(maps:is_key(quota, R))
+    end,
+    _ = [
+        NoQuota(Json)
+     || Json <- [
+            failure(3, -31001, ~"quota exceeded", #{reason => ~"other"}),
+            failure(3, -31001, ~"quota exceeded"),
+            failure(3, -32000, ~"quota exceeded", #{reason => ~"usage_limit"}),
+            failure(3, -32603, ~"401 unauthorized"),
+            failure(3, -32603, ~"connection refused"),
+            failure(3, -32603, ~"internal error")
+        ]
+    ],
+    %% A call that is not the prompt decodes no quota, whatever it says.
+    {_, Asked} = shikisha_acp:mode(~"ask", ready()),
+    {[{noise, Noise}], [], _} = feed(Structured, Asked),
+    ?assertMatch(<<"the agent did not change its mode: ", _/binary>>, Noise),
+    %% A turn that went well carries no flag, and neither does the next.
+    {[{result, Ok}], _, Idle} = feed(reply(3, #{stopReason => ~"end_turn"}), busy()),
+    ?assertNot(maps:is_key(quota, Ok)),
+    {_, Pushed} = shikisha_acp:user(~"two", Idle),
+    {[{result, Next}], _, _} = feed(failure(4, -32603, ~"internal error"), Pushed),
+    ?assertNot(maps:is_key(quota, Next)).
+
 %% A request names the call it is for and may say no more. What the call is
 %% was told before.
 permission_test() ->
@@ -1064,6 +1102,13 @@ failure(Id, Message) ->
 
 failure(Id, Code, Message) ->
     #{jsonrpc => ~"2.0", id => Id, error => #{code => Code, message => Message}}.
+
+failure(Id, Code, Message, Data) ->
+    #{
+        jsonrpc => ~"2.0",
+        id => Id,
+        error => #{code => Code, message => Message, data => Data}
+    }.
 
 options(Model) ->
     [#{id => ~"model", category => ~"model", type => ~"select", currentValue => Model}].
