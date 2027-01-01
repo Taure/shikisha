@@ -474,7 +474,7 @@ record(~"response", #{~"id" := Id} = Json, #{calls := Calls} = State) when is_ma
     Answered = State#{calls := maps:remove(Id, Calls)},
     case Json of
         #{~"success" := true} -> result(Kind, maps:get(~"data", Json, #{}), Answered);
-        #{} -> failed(Kind, reason(Json), Answered)
+        #{} -> failed(Kind, reason(Json), flagged_call(Kind, Json, Answered))
     end;
 record(~"response", #{~"success" := false} = Json, State) ->
     {[{noise, reason(Json)}], [], State};
@@ -551,7 +551,7 @@ shown(_Data) ->
 
 -spec failed(call(), binary(), state()) -> step().
 failed(prompt, Reason, State) ->
-    ended(false, Reason, flagged(Reason, State));
+    ended(false, Reason, State);
 %% A model pi would not switch to leaves the prompts that waited unsent:
 %% they would run on a model nobody picked.
 failed({model, _Model}, Reason, #{busy := false, queued := [_ | _]} = State) ->
@@ -562,6 +562,13 @@ failed(abort, Reason, State) ->
     {[{noise, Reason}], [], State};
 failed(_Opening, Reason, State) ->
     {[stopped(Reason, State)], [], State#{session := undefined, queued := [], busy := false}}.
+
+%% A refused prompt flags quota on its raw error, not on the brief shown.
+-spec flagged_call(call(), map(), state()) -> state().
+flagged_call(prompt, #{~"error" := Error}, State) when is_binary(Error) ->
+    flagged(Error, State);
+flagged_call(_Kind, _Json, State) ->
+    State.
 
 unmodelled(Reason) ->
     <<"pi did not change its model: ", Reason/binary>>.
@@ -636,8 +643,9 @@ event(~"agent_settled", Json, State) ->
 event(~"auto_retry_start", #{~"errorMessage" := Error}, State) when is_binary(Error) ->
     {[{noise, <<"pi tries again: ", (shikisha_proto:brief(Error))/binary>>}], [], State};
 event(~"auto_retry_end", #{~"success" := false} = Json, State) ->
-    Reason = reason(#{~"error" => maps:get(~"finalError", Json, ~"")}),
-    {[{noise, <<"pi gave up: ", Reason/binary>>}], [], flagged(Reason, State)};
+    Final = maps:get(~"finalError", Json, ~""),
+    Reason = reason(#{~"error" => Final}),
+    {[{noise, <<"pi gave up: ", Reason/binary>>}], [], flagged(Final, State)};
 event(~"compaction_start", _Json, State) ->
     {[{noise, ~"pi compacts the conversation"}], [], State};
 event(~"extension_error", #{~"error" := Error}, State) when is_binary(Error) ->
@@ -681,15 +689,17 @@ failure(_Message) ->
 flagged_message(#{~"stopReason" := ~"error", ~"errorMessage" := Error}, State) when
     is_binary(Error)
 ->
-    flagged(shikisha_proto:brief(Error), State);
+    flagged(Error, State);
 flagged_message(_Message, State) ->
     State.
 
 %% Only the text of a failure that ends a turn flags quota: a retry pi
 %% recovers from, or an error that is not the turn's own, says nothing
 %% about the operator's quota.
-flagged(Text, #{quota := Quota} = State) ->
-    State#{quota := Quota orelse quota_text(Text)}.
+flagged(Text, #{quota := Quota} = State) when is_binary(Text) ->
+    State#{quota := Quota orelse quota_text(Text)};
+flagged(_Text, State) ->
+    State.
 
 %% Whether a failure's text says the operator's quota is exhausted, and not
 %% something else that only looks like it.

@@ -501,6 +501,58 @@ quota_reset_test() ->
     {result, #{ok := true} = Last} = lists:last(More),
     ?assertNot(maps:is_key(quota, Last)).
 
+%% The whole error text is matched, not the brief line shown: quota wording
+%% past the first 200 bytes or on a later line still flags, and a veto word
+%% anywhere in the error vetoes.
+quota_whole_text_test() ->
+    Padding = binary:copy(~"x", 250),
+    Long = <<Padding/binary, " quota exceeded">>,
+    Refused = fun(Text) ->
+        feed(
+            [#{id => ~"3", type => response, command => prompt, success => false, error => Text}],
+            busy()
+        )
+    end,
+    _ = [
+        ?assertMatch({[{result, #{ok := false, quota := true}}], _, _}, Refused(Text))
+     || Text <- [Long, ~"something failed\nquota exceeded"]
+    ],
+    {[{result, Negative}], _, _} = Refused(
+        <<"quota exceeded ", Padding/binary, " but timeout">>
+    ),
+    ?assertNot(maps:is_key(quota, Negative)),
+    ?assertMatch(
+        {
+            [
+                {noise, <<"pi tries again: ", _/binary>>},
+                {noise, <<"pi gave up: ", _/binary>>},
+                {result, #{ok := false, quota := true}}
+            ],
+            _,
+            _
+        },
+        feed(
+            [
+                #{type => auto_retry_start, errorMessage => Long},
+                #{type => auto_retry_end, success => false, finalError => Long},
+                #{id => ~"3", type => response, command => prompt, success => false, error => Long}
+            ],
+            busy()
+        )
+    ),
+    {_, _, Flagged} = feed(
+        [
+            #{
+                type => message_end,
+                message => (assistant([], 0, 0))#{
+                    stopReason => error, errorMessage => ~"something failed\nquota exceeded"
+                }
+            }
+        ],
+        busy()
+    ),
+    ?assertMatch(#{quota := true}, Flagged).
+
 %% A prompt sent while a run is at work waits for its end.
 queued_test() ->
     {Out, Busy} = shikisha_pi:user(~"next", busy()),
@@ -699,3 +751,89 @@ lines(Out) ->
 
 start() ->
     #{cwd => ~"/work", session_id => undefined, model => ~"", mode => undefined, args => []}.
+
+%% The fake pi itself, driven over a port the way the session drives it: its
+%% quota prompt comes back as a flagged result.
+fake_quota_test_() ->
+    [{timeout, 60, fun fake_quota/0}].
+
+fake_quota() ->
+    Trapped = process_flag(trap_exit, true),
+    Dir = iolist_to_binary([
+        "/tmp/fake-pi-quota-", integer_to_list(erlang:unique_integer([positive]))
+    ]),
+    ok = file:make_dir(Dir),
+    Gate = <<Dir/binary, "/gate.ts">>,
+    Previous = application:get_env(shikisha, pi_gate),
+    application:set_env(shikisha, pi_gate, Gate),
+    try
+        ok = shikisha_pi:install(),
+        Fake = filename:join([
+            filename:dirname(code:which(?MODULE)), "shikisha_SUITE_data", "fake_pi"
+        ]),
+        Port = open_port(
+            {spawn_executable, os:find_executable("escript")},
+            [{args, [Fake | shikisha_pi:args(start())]}, {line, 65536}, binary, exit_status]
+        ),
+        try
+            {Out, Opened} = shikisha_pi:open(start()),
+            true = port_command(Port, Out),
+            {Waiting, Queued} = shikisha_pi:user(~"quota", Opened),
+            true = port_command(Port, Waiting),
+            {Events, _} = pump(Port, [], Queued, []),
+            ?assertMatch(
+                [
+                    {init, _, _, _},
+                    {noise, <<"pi tries again: ", _/binary>>},
+                    {noise, <<"pi gave up: ", _/binary>>},
+                    {result, #{ok := false, quota := true}}
+                ],
+                Events
+            )
+        after
+            try
+                port_close(Port)
+            catch
+                error:badarg -> true
+            end,
+            drain(Port)
+        end
+    after
+        case Previous of
+            {ok, Value} -> application:set_env(shikisha, pi_gate, Value);
+            undefined -> application:unset_env(shikisha, pi_gate)
+        end,
+        _ = file:del_dir_r(Dir),
+        process_flag(trap_exit, Trapped)
+    end.
+
+%% The lines the fake writes, decoded as the session decodes them, until the
+%% turn's result; each answer goes back to the port as it comes.
+pump(Port, Buffer, State, Events) ->
+    receive
+        {Port, {data, {noeol, Chunk}}} ->
+            pump(Port, [Buffer, Chunk], State, Events);
+        {Port, {data, {eol, Chunk}}} ->
+            {More, Written, Next} = shikisha_pi:decode(iolist_to_binary([Buffer, Chunk]), State),
+            true = port_command(Port, Written),
+            All = Events ++ More,
+            case [Result || Result = {result, _} <- All] of
+                [] -> pump(Port, [], Next, All);
+                _ -> {All, Next}
+            end;
+        {Port, {exit_status, Status}} ->
+            error({fake_exited, Status, Events});
+        {'EXIT', Port, Reason} ->
+            error({fake_down, Reason, Events})
+    after 20000 ->
+        error({fake_timeout, Events})
+    end.
+
+%% Consume every message the closed port still owes this process, so the
+%% next test running in it sees an empty mailbox.
+drain(Port) ->
+    receive
+        {'EXIT', Port, _} -> drain(Port);
+        {Port, _} -> drain(Port)
+    after 500 -> true
+    end.

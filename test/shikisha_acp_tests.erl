@@ -876,6 +876,21 @@ quota_test() ->
     {[{result, Next}], _, _} = feed(failure(4, -32603, ~"internal error"), Pushed),
     ?assertNot(maps:is_key(quota, Next)).
 
+%% The whole message is matched, not the brief line shown: quota wording past
+%% the first 200 bytes or on a later line still flags, and a veto word
+%% anywhere in the message vetoes.
+quota_whole_text_test() ->
+    Padding = binary:copy(~"x", 250),
+    Result = fun(Text) ->
+        {[{result, R}], _, _} = feed(failure(3, -32603, Text), busy()),
+        R
+    end,
+    ?assertMatch(#{ok := false, quota := true}, Result(<<Padding/binary, " quota exceeded">>)),
+    ?assertMatch(#{ok := false, quota := true}, Result(~"something failed\nquota exceeded")),
+    ?assertNot(
+        maps:is_key(quota, Result(<<"quota exceeded ", Padding/binary, " but timeout">>))
+    ).
+
 %% A request names the call it is for and may say no more. What the call is
 %% was told before.
 permission_test() ->
@@ -1217,3 +1232,65 @@ mcp_test() ->
         ],
         sent(Load)
     ).
+
+%% The fake ACP agent itself, driven over a port the way the session drives
+%% it: its quota prompt comes back as a flagged result.
+fake_quota_test_() ->
+    [{timeout, 60, fun fake_quota/0}].
+
+fake_quota() ->
+    Trapped = process_flag(trap_exit, true),
+    Fake = filename:join([filename:dirname(code:which(?MODULE)), "shikisha_SUITE_data", "fake_acp"]),
+    Port = open_port(
+        {spawn_executable, os:find_executable("escript")},
+        [{args, [Fake | shikisha_acp:args(start())]}, {line, 65536}, binary, exit_status]
+    ),
+    try
+        {Out, Opened} = shikisha_acp:open(start()),
+        true = port_command(Port, Out),
+        {Waiting, Queued} = shikisha_acp:user(~"quota", Opened),
+        true = port_command(Port, Waiting),
+        {Events, _} = pump(Port, [], Queued, []),
+        ?assertMatch({init, _, _, _}, hd(Events)),
+        [Result] = [Event || Event = {result, _} <- Events],
+        ?assertMatch({result, #{ok := false, quota := true}}, Result)
+    after
+        try
+            port_close(Port)
+        catch
+            error:badarg -> true
+        end,
+        drain(Port),
+        process_flag(trap_exit, Trapped)
+    end.
+
+%% The lines the fake writes, decoded as the session decodes them, until the
+%% turn's result; each answer goes back to the port as it comes.
+pump(Port, Buffer, State, Events) ->
+    receive
+        {Port, {data, {noeol, Chunk}}} ->
+            pump(Port, [Buffer, Chunk], State, Events);
+        {Port, {data, {eol, Chunk}}} ->
+            {More, Written, Next} = shikisha_acp:decode(iolist_to_binary([Buffer, Chunk]), State),
+            true = port_command(Port, Written),
+            All = Events ++ More,
+            case [Result || Result = {result, _} <- All] of
+                [] -> pump(Port, [], Next, All);
+                _ -> {All, Next}
+            end;
+        {Port, {exit_status, Status}} ->
+            error({fake_exited, Status, Events});
+        {'EXIT', Port, Reason} ->
+            error({fake_down, Reason, Events})
+    after 20000 ->
+        error({fake_timeout, Events})
+    end.
+
+%% Consume every message the closed port still owes this process, so the
+%% next test running in it sees an empty mailbox.
+drain(Port) ->
+    receive
+        {'EXIT', Port, _} -> drain(Port);
+        {Port, _} -> drain(Port)
+    after 500 -> true
+    end.

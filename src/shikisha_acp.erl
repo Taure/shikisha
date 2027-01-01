@@ -530,8 +530,10 @@ quota_error(#{~"data" := _}) ->
     false;
 quota_error(#{~"code" := ?QUOTA_CODE}) ->
     false;
-quota_error(Error) ->
-    quota_text(reason(Error)).
+quota_error(#{~"message" := Message}) when is_binary(Message) ->
+    quota_text(Message);
+quota_error(_Error) ->
+    false.
 
 %% Quota exhaustion rides only on a turn that failed.
 quota_result(false, true, Result) ->
