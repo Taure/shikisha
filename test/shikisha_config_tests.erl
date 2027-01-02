@@ -594,7 +594,6 @@ invalid_roles_test() ->
     ],
     Refused = [
         {~"vibe", ~"accept-edits"},
-        {~"vibe", ~"smart-approve"},
         {~"claude", ~"acceptEdits"},
         {~"claude", ~"auto"},
         {~"claude", ~"plan"},
@@ -612,13 +611,14 @@ invalid_roles_test() ->
         ?assertEqual(#{small => [{reviewer, invalid_mode}]}, Invalid(RefusedWithModel))
      || RefusedWithModel <- [
             Small(~"opencode", #{
-                ~"agent" => ~"vibe", ~"model" => ~"mistral-medium", ~"mode" => ~"smart-approve"
+                ~"agent" => ~"vibe", ~"model" => ~"mistral-medium", ~"mode" => ~"accept-edits"
             }),
             Small(~"opencode", #{~"agent" => ~"claude", ~"model" => ~"opus", ~"mode" => ~"auto"})
         ]
     ],
     Accepted = [
         {~"vibe", ~"ask"},
+        {~"vibe", ~"smart-approve"},
         {~"claude", ~"default"},
         {~"pi", ~"ask"}
     ],
@@ -635,7 +635,7 @@ invalid_roles_test() ->
     ],
     ?assertEqual(
         #{small => [{author, invalid_mode}, {reviewer, invalid_mode}]},
-        Invalid(Small(Mode(~"claude", ~"bogus"), Mode(~"vibe", ~"smart-approve")))
+        Invalid(Small(Mode(~"claude", ~"bogus"), Mode(~"vibe", ~"accept-edits")))
     ),
     %% Same family is key-level, and each role keeps its own error when both
     %% roles are wrong.
@@ -653,8 +653,8 @@ invalid_roles_test() ->
         )
     ).
 
-%% A conductor may use the classifier modes a reviewer may not, and its
-%% invalid entry is stored under conductor.
+%% A conductor may use both classifier modes, including Claude auto, which a
+%% reviewer may not; its invalid entry is stored under conductor.
 conductor_mode_test() ->
     Mode = fun(Agent, Chosen) ->
         #{~"conductor" => #{~"agent" => Agent, ~"mode" => Chosen}}
@@ -784,7 +784,7 @@ fallback_invalid_test() ->
     ),
     ?assertEqual(
         #{fallback => [{reviewer, invalid_mode}]},
-        Invalid(Pair(~"opencode", #{~"agent" => ~"vibe", ~"mode" => ~"smart-approve"}))
+        Invalid(Pair(~"opencode", #{~"agent" => ~"vibe", ~"mode" => ~"accept-edits"}))
     ),
     ?assertEqual(
         #{fallback => [{author, invalid_mode}]},
@@ -848,7 +848,7 @@ fallback_take_test() ->
                 json:encode(#{
                     ~"fallback" => #{
                         ~"author" => ~"vibe",
-                        ~"reviewer" => #{~"agent" => ~"vibe", ~"mode" => ~"smart-approve"}
+                        ~"reviewer" => #{~"agent" => ~"vibe", ~"mode" => ~"accept-edits"}
                     }
                 })
             )
@@ -1022,8 +1022,9 @@ author_opt_in_test() ->
         ]
     ].
 
-%% A reviewer accepts only the write-asking modes its driver exposes.
-%% Pinned apart from the author's opt-ins.
+%% A reviewer accepts the write-asking modes its driver exposes and the Vibe
+%% classifier, which still asks on risky calls. Pinned apart from the author's
+%% opt-ins: Claude auto remains an author and conductor mode only.
 reviewer_refusal_test() ->
     Json = fun(Agent, Chosen) ->
         iolist_to_binary(
@@ -1046,6 +1047,7 @@ reviewer_refusal_test() ->
         end
      || {Agent, Chosen} <- [
             {~"vibe", ~"ask"},
+            {~"vibe", ~"smart-approve"},
             {~"claude", ~"default"},
             {~"pi", ~"ask"}
         ]
@@ -1056,7 +1058,6 @@ reviewer_refusal_test() ->
             shikisha_config:decode(Json(Agent, Chosen))
         )
      || {Agent, Chosen} <- [
-            {~"vibe", ~"smart-approve"},
             {~"claude", ~"auto"},
             {~"claude", ~"plan"},
             {~"vibe", ~"accept-edits"},
@@ -1090,14 +1091,28 @@ take_without_invalid_test() ->
         ]
     end.
 
-%% The default flow roles validate each role as itself, never as author.
+%% The default flow roles validate each role as itself, never as author:
+%% the Vibe classifier is a reviewer's mode too, and Claude auto is not.
 default_roles_test() ->
     _ = application:load(shikisha),
-    ok = application:set_env(shikisha, flow_roles, #{
-        author => #{~"agent" => ~"claude", ~"mode" => ~"auto"},
-        reviewer => #{~"agent" => ~"vibe", ~"mode" => ~"smart-approve"}
-    }),
     try
+        ok = application:set_env(shikisha, flow_roles, #{
+            author => #{~"agent" => ~"claude", ~"mode" => ~"auto"},
+            reviewer => #{~"agent" => ~"vibe", ~"mode" => ~"smart-approve"}
+        }),
+        ?assertEqual(
+            #{
+                author => #{agent => claude, model => <<>>, mode => ~"auto"},
+                reviewer => #{agent => vibe, model => <<>>, mode => ~"smart-approve"}
+            },
+            shikisha_config:pair(plan)
+        ),
+        %% Auto stays an author's opt-in, so the reviewer falls back to the
+        %% default role rather than keeping a mode validated as author.
+        ok = application:set_env(shikisha, flow_roles, #{
+            author => #{~"agent" => ~"claude", ~"mode" => ~"auto"},
+            reviewer => #{~"agent" => ~"claude", ~"mode" => ~"auto"}
+        }),
         ?assertEqual(
             #{
                 author => #{agent => claude, model => <<>>, mode => ~"auto"},
@@ -1117,7 +1132,7 @@ config_env_test() ->
         ~"flows" => #{
             ~"small" => #{
                 ~"author" => ~"opencode",
-                ~"reviewer" => #{~"agent" => ~"vibe", ~"mode" => ~"smart-approve"}
+                ~"reviewer" => #{~"agent" => ~"vibe", ~"mode" => ~"accept-edits"}
             },
             ~"medium" => #{
                 ~"author" => ~"vibe",

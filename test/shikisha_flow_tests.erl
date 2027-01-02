@@ -90,7 +90,7 @@ configured_roles_test() ->
         ~"flows" => #{
             ~"small" => #{
                 ~"author" => ~"opencode",
-                ~"reviewer" => #{~"agent" => ~"vibe", ~"mode" => ~"smart-approve"}
+                ~"reviewer" => #{~"agent" => ~"vibe", ~"mode" => ~"accept-edits"}
             },
             ~"medium" => #{
                 ~"author" => ~"vibe",
@@ -219,11 +219,22 @@ override_modes_test() ->
             shikisha_flow:roles(#{kind => build, size => medium, reviewer => ~"claude"})
         ),
         ?assertEqual(
-            {error, invalid_mode},
+            {ok, #{
+                author => #{agent => opencode, model => <<>>},
+                reviewer => #{agent => vibe, model => <<>>, mode => ~"smart-approve"}
+            }},
             shikisha_flow:roles(#{
                 kind => build,
                 size => medium,
                 reviewer => #{~"agent" => ~"vibe", ~"mode" => ~"smart-approve"}
+            })
+        ),
+        ?assertEqual(
+            {error, invalid_mode},
+            shikisha_flow:roles(#{
+                kind => build,
+                size => medium,
+                reviewer => #{~"agent" => ~"vibe", ~"mode" => ~"accept-edits"}
             })
         ),
         ?assertEqual(
@@ -353,11 +364,15 @@ mode_test_() ->
     [
         ?_assertEqual(~"ask", shikisha_flow:mode(vibe)),
         ?_assertEqual(~"default", shikisha_flow:mode(claude)),
-        ?_assertEqual(none, shikisha_flow:mode(opencode))
+        ?_assertEqual(none, shikisha_flow:mode(opencode)),
+        ?_assertEqual(~"smart-approve", shikisha_flow:reviewer_mode(vibe)),
+        ?_assertEqual(~"default", shikisha_flow:reviewer_mode(claude)),
+        ?_assertEqual(~"ask", shikisha_flow:reviewer_mode(pi)),
+        ?_assertEqual(none, shikisha_flow:reviewer_mode(opencode))
     ].
 
 %% A resumed waiting flow opens the role's session with the resolved mode,
-%% and unset keeps the old default; a tampered mode fails before any spawn.
+%% and unset takes the role's default; a tampered mode fails before any spawn.
 open_modes_test() ->
     _ = application:load(shikisha),
     with_fleet(fun() ->
@@ -373,6 +388,11 @@ open_modes_test() ->
             {build, reviewer, #{author => opencode, reviewer => vibe},
                 #{author => <<>>, reviewer => <<>>}, #{reviewer => ~"ask"}, ~"ask"},
             {build, reviewer, #{author => opencode, reviewer => vibe},
+                #{author => <<>>, reviewer => <<>>}, #{reviewer => ~"smart-approve"},
+                ~"smart-approve"},
+            {build, reviewer, #{author => opencode, reviewer => vibe},
+                #{author => <<>>, reviewer => <<>>}, #{}, ~"smart-approve"},
+            {build, reviewer, #{author => opencode, reviewer => pi},
                 #{author => <<>>, reviewer => <<>>}, #{}, ~"ask"},
             {build, reviewer, #{author => opencode, reviewer => claude},
                 #{author => <<>>, reviewer => <<>>}, #{}, ~"default"},
@@ -432,7 +452,7 @@ open_refusals_test() ->
         },
         Bad = [
             {build, reviewer, #{author => opencode, reviewer => vibe},
-                #{author => <<>>, reviewer => <<>>}, #{reviewer => ~"smart-approve"}},
+                #{author => <<>>, reviewer => <<>>}, #{reviewer => ~"accept-edits"}},
             {build, reviewer, #{author => opencode, reviewer => claude},
                 #{author => <<>>, reviewer => <<>>}, #{reviewer => ~"auto"}},
             {build, author, #{author => claude, reviewer => vibe},
@@ -479,7 +499,7 @@ task_open_test() ->
             author,
             #{author => claude, reviewer => vibe},
             #{author => <<>>, reviewer => <<>>},
-            #{author => ~"auto", reviewer => ~"smart-approve"},
+            #{author => ~"auto", reviewer => ~"accept-edits"},
             Held
         ),
         Data = resume_data(Good),

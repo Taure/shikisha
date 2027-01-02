@@ -517,9 +517,9 @@ role(Name) when is_atom(Name); is_binary(Name) ->
 role(_Name) ->
     error.
 
-%% One role checked for the place it fills. A reviewer must be able to ask
-%% before it changes anything; an author or conductor may opt into a
-%% classifier mode.
+%% One role checked for the place it fills. A reviewer may use the Vibe
+%% classifier, which still asks on risky calls; an author or conductor may
+%% opt into a classifier mode as well.
 -spec entry(placement(), term()) -> {ok, role()} | {error, refusal()}.
 entry(Role, Value) when is_atom(Value) ->
     check(Role, Value, <<>>, absent);
@@ -608,6 +608,8 @@ mode(_Role, _Agent, {present, _Chosen}) ->
 
 asks(Role, Agent, Chosen) when Role =:= author; Role =:= conduct ->
     asking(Agent, Chosen) orelse opt_in(Agent, Chosen);
+asks(reviewer, vibe, ~"smart-approve") ->
+    true;
 asks(reviewer, Agent, Chosen) ->
     asking(Agent, Chosen).
 
@@ -616,7 +618,8 @@ asking(vibe, ~"ask") -> true;
 asking(pi, ~"ask") -> true;
 asking(_Agent, _Chosen) -> false.
 
-%% Classifiers an author or conductor may opt into; a reviewer never does.
+%% Classifiers an author or conductor may opt into; the reviewer's own
+%% opt-in is the Vibe clause in asks/3 above.
 opt_in(vibe, ~"smart-approve") -> true;
 opt_in(claude, ~"auto") -> true;
 opt_in(_Agent, _Chosen) -> false.
