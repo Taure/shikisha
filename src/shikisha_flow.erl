@@ -2630,8 +2630,32 @@ close(#{sessions := Sessions} = Data) ->
     Spent#{sessions := #{}, step := none}.
 
 spent_now([Session | Sessions], Data) ->
-    spent_now(Sessions, spend(Session, shikisha:info(Session), Data));
+    spent_now(Sessions, spent_kept(Session, shikisha:info(Session), Data));
 spent_now([], Data) ->
+    Data.
+
+%% A report is folded into what the flow last saved for the session, not
+%% written over it: a restored session can hold older counters and must not
+%% lower them. Turns and tokens keep the higher count, and the cost is the
+%% report's when it shows at least the saved turns, otherwise the saved cost.
+spent_kept(
+    Session, #{turns := Turns, cost := Cost} = Info, #{sessions := Sessions, spent := Spent} = Data
+) ->
+    case lists:member(Session, maps:values(Sessions)) of
+        true ->
+            {SavedTurns, SavedCost, SavedTokens} = maps:get(Session, Spent, {0, 0, 0}),
+            ReportedTokens = maps:get(tokens, Info, 0),
+            KeptCost =
+                case Turns >= SavedTurns of
+                    true -> Cost;
+                    false -> SavedCost
+                end,
+            Kept = {max(SavedTurns, Turns), KeptCost, max(SavedTokens, ReportedTokens)},
+            Data#{spent := Spent#{Session => Kept}};
+        false ->
+            Data
+    end;
+spent_kept(_Session, _Info, Data) ->
     Data.
 
 %% The turns and the cost of the flow's sessions, and the seconds it has run

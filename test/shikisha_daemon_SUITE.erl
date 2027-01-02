@@ -24,6 +24,8 @@
     restart_agent/1,
     restart/1,
     flow_restart/1,
+    flow_restart_spent/1,
+    flow_restart_fresh_cost/1,
     flow_resume_step/1,
     flow_restart_waiting/1,
     forgotten/1,
@@ -83,6 +85,8 @@ all() ->
         restart_agent,
         restart,
         flow_restart,
+        flow_restart_spent,
+        flow_restart_fresh_cost,
         flow_resume_step,
         flow_restart_waiting,
         forgotten,
@@ -599,18 +603,81 @@ flow_restart(Config) ->
     until(fun() ->
         [{Id, State} || #{id := Id, state := State} <- flows_saved(Config)] =:= [{Flow, at_gate}]
     end),
+    SpentBefore = saved_spending(Config, Flow, Sessions),
     ok = restart(),
     #{state := at_gate, round := 1, sessions := Sessions, files := Files} = shikisha:flow(Flow),
+    [#{spent := SpentAfter}] = [Entry || #{id := Id} = Entry <- flows_saved(Config), Id =:= Flow],
+    ?assertEqual(SpentBefore, SpentAfter),
     {ok, Next} = shikisha:start_flow(#{cwd => Repo, task => ~"add y"}),
     ?assertEqual(Flow + 1, Next),
     _ = flow(Next, at_gate),
     ok = shikisha:decide(Flow, approve),
     #{turns := Turns, cost := Cost, seconds := Seconds, tokens := Tokens} = flow(Flow, done),
+    {TurnsBefore, CostBefore, TokensBefore} = spent_sums(SpentBefore),
+    ?assertEqual(TurnsBefore, Turns),
+    ?assertEqual(CostBefore, Cost),
+    ?assertEqual(TokensBefore, Tokens),
     ?assert(Turns >= 2),
     ?assertEqual(Turns * 100, Tokens),
     ?assert(Cost > 0),
     ?assert(is_integer(Seconds) andalso Seconds >= 0),
     until(fun() -> [Id || #{id := Id} <- flows_saved(Config)] =:= [Next] end).
+
+%% A restored session whose saved counters are older than the flow's saved
+%% spending does not lower it: the done reply still sums what the flows file
+%% held at the gate.
+flow_restart_spent(Config) ->
+    Repo = repo(Config),
+    {ok, Flow} = shikisha:start_flow(#{cwd => Repo, task => ~"add x"}),
+    #{sessions := Sessions, files := Files} = flow(Flow, at_gate),
+    until(fun() ->
+        [{Id, State} || #{id := Id, state := State} <- flows_saved(Config)] =:= [{Flow, at_gate}]
+    end),
+    SpentBefore = saved_spending(Config, Flow, Sessions),
+    [Chosen | _] = lowerable(maps:values(Sessions), SpentBefore),
+    {SavedTurns, SavedCost, SavedTokens} = maps:get(Chosen, SpentBefore),
+    {LoweredTurns, LoweredCost, LoweredTokens} =
+        force_saved(Config, Chosen, {SavedTurns - 1, SavedCost / 2, SavedTokens - 100}),
+    #{state := at_gate, round := 1, sessions := Sessions, files := Files} = flow(Flow, at_gate),
+    #{turns := LoweredTurns, cost := LoweredCost, tokens := LoweredTokens} = shikisha:info(Chosen),
+    ok = shikisha:decide(Flow, approve),
+    #{turns := Turns, cost := Cost, tokens := Tokens} = flow(Flow, done),
+    {TurnsBefore, CostBefore, TokensBefore} = spent_sums(SpentBefore),
+    ?assertEqual(TurnsBefore, Turns),
+    ?assertEqual(CostBefore, Cost),
+    ?assertEqual(TokensBefore, Tokens),
+    ?assert(Turns >= 2),
+    ?assertEqual(Turns * 100, Tokens),
+    ?assert(Cost > 0).
+
+%% A restored session that reports the same turns and tokens as the flow's
+%% saved spending but a lower cost is newer, not older: the done reply sums
+%% the cost it reports.
+flow_restart_fresh_cost(Config) ->
+    Repo = repo(Config),
+    {ok, Flow} = shikisha:start_flow(#{cwd => Repo, task => ~"add x"}),
+    #{sessions := Sessions, files := Files} = flow(Flow, at_gate),
+    until(fun() ->
+        [{Id, State} || #{id := Id, state := State} <- flows_saved(Config)] =:= [{Flow, at_gate}]
+    end),
+    SpentBefore = saved_spending(Config, Flow, Sessions),
+    [Chosen | _] = lowerable(maps:values(Sessions), SpentBefore),
+    {SavedTurns, SavedCost, SavedTokens} = maps:get(Chosen, SpentBefore),
+    {LoweredTurns, LoweredCost, LoweredTokens} =
+        force_saved(Config, Chosen, {SavedTurns, SavedCost / 2, SavedTokens}),
+    #{state := at_gate, round := 1, sessions := Sessions, files := Files} = flow(Flow, at_gate),
+    #{turns := LoweredTurns, cost := LoweredCost, tokens := LoweredTokens} = shikisha:info(Chosen),
+    ok = shikisha:decide(Flow, approve),
+    #{turns := Turns, cost := Cost, tokens := Tokens} = flow(Flow, done),
+    {TurnsBefore, _, TokensBefore} = spent_sums(SpentBefore),
+    {_, CostAfter, _} =
+        spent_sums(SpentBefore#{Chosen := {SavedTurns, LoweredCost, SavedTokens}}),
+    ?assertEqual(TurnsBefore, Turns),
+    ?assertEqual(TokensBefore, Tokens),
+    ?assertEqual(CostAfter, Cost),
+    ?assert(Turns >= 2),
+    ?assertEqual(Turns * 100, Tokens),
+    ?assert(Cost > 0).
 
 %% A flow saved while its reviewer was at work gives the reviewer the same
 %% prompt again once the session is back, and goes on to its gate.
@@ -1748,6 +1815,73 @@ restart() ->
     ok = application:stop(shikisha),
     {ok, _} = application:ensure_all_started(shikisha),
     ok.
+
+%% The spending the flows file holds for a flow at its gate, read once the
+%% sessions file holds the same turns for each of its sessions, so the pair
+%% of files is current before a restart.
+saved_spending(Config, Flow, Sessions) ->
+    [#{spent := Spent}] = [Entry || #{id := Id} = Entry <- flows_saved(Config), Id =:= Flow],
+    Ids = maps:values(Sessions),
+    case {lists:all(fun(Id) -> is_map_key(Id, Spent) end, Ids), lowerable(Ids, Spent)} of
+        {true, [_ | _]} -> ok;
+        _ -> ct:fail({no_saved_spending, Flow, Ids, Spent})
+    end,
+    until(fun() ->
+        Saved = saved(Config),
+        lists:all(
+            fun(Id) ->
+                {Turns, _, _} = maps:get(Id, Spent),
+                case [Entry || #{id := SavedId} = Entry <- Saved, SavedId =:= Id] of
+                    [#{turns := Turns}] -> true;
+                    _ -> false
+                end
+            end,
+            Ids
+        )
+    end),
+    Spent.
+
+%% The sessions whose saved spending can be lowered and still be a valid
+%% entry: a turn to lose, a positive cost to halve and a hundred tokens.
+lowerable(Ids, Spent) ->
+    [
+        Id
+     || Id <- Ids,
+        {Turns, Cost, Tokens} <- [maps:get(Id, Spent, {0, 0, 0})],
+        Turns >= 1,
+        Cost > 0,
+        Tokens >= 100
+    ].
+
+%% The sums metrics/1 makes of a spent map, summed in the same order, so a
+%% float cost compares bit for bit.
+spent_sums(Spent) ->
+    {
+        lists:sum([Turns || _ := {Turns, _, _} <- Spent]),
+        lists:sum([Cost || _ := {_, Cost, _} <- Spent]),
+        lists:sum([Tokens || _ := {_, _, Tokens} <- Spent])
+    }.
+
+%% Stops the daemon, writes one session's entry with the given counters
+%% through the store file and starts it again, so the restored session
+%% reports what the file holds. Returns the counters as they read back.
+force_saved(Config, Chosen, {Turns, Cost, Tokens}) ->
+    ok = application:stop(shikisha),
+    Forced = [
+        case Entry of
+            #{id := Chosen} -> Entry#{turns := Turns, cost := Cost, tokens := Tokens};
+            _ -> Entry
+        end
+     || Entry <- saved(Config)
+    ],
+    ok = shikisha_store:save(shikisha_store:beside(path(Config)), Forced),
+    [#{turns := ReadTurns, cost := ReadCost, tokens := ReadTokens}] = [
+        Entry
+     || #{id := Id} = Entry <- saved(Config),
+        Id =:= Chosen
+    ],
+    {ok, _} = application:ensure_all_started(shikisha),
+    {ReadTurns, ReadCost, ReadTokens}.
 
 config(Key, Config) ->
     proplists:get_value(Key, Config).
