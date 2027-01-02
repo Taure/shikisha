@@ -317,6 +317,10 @@ prompt(~"refuse") ->
     done(refusal);
 prompt(~"broken") ->
     refuse(turn(), -32603, ~"Internal error");
+prompt(~"quota") ->
+    refuse(
+        turn(), -31001, ~"Usage limit reached; reset in 95 hours", #{reason => ~"usage_limit"}
+    );
 prompt(Text) ->
     ok = flow(Text),
     update(#{sessionUpdate => agent_thought_chunk, content => text(~"hm")}),
@@ -559,6 +563,13 @@ reply(Id, Result) ->
 
 refuse(Id, Code, Message) ->
     emit(#{jsonrpc => ~"2.0", id => Id, error => #{code => Code, message => Message}}).
+
+refuse(Id, Code, Message, Data) ->
+    emit(#{
+        jsonrpc => ~"2.0",
+        id => Id,
+        error => #{code => Code, message => Message, data => Data}
+    }).
 
 emit(Json) ->
     io:put_chars([json:encode(Json), $\n]).

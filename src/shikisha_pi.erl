@@ -33,6 +33,20 @@
 -define(ASKED_MAX, 64).
 -define(KEY_BYTES, 256).
 -define(TOOLS_MAX, 256).
+-define(QUOTA_VETO, [
+    ~B"\b401\b",
+    ~B"\b403\b",
+    ~B"\boauth\b",
+    ~B"\bapi key\b",
+    ~B"\btoken refresh\b",
+    ~B"\btimeout\b",
+    ~B"\bconnection refused\b",
+    ~B"\bdns\b",
+    ~B"\bshikisha\b"
+]).
+-define(QUOTA_SIGN, [~B"\b429\b", ~B"\brate_limit_exceeded\b"]).
+-define(QUOTA_NOUN, [~B"\b(quota|allowance|budget|credits?)\b"]).
+-define(QUOTA_VERB, [~B"\b(exceeded|exhausted|reached|depleted)\b", ~B"\bout of\b"]).
 
 -type call() :: commands | state | {model, binary()} | prompt | abort.
 -type state() :: #{
@@ -50,7 +64,8 @@
     last := binary() | none,
     tokens := non_neg_integer(),
     cost := number(),
-    unmodelled := boolean()
+    unmodelled := boolean(),
+    quota := boolean()
 }.
 -type step() :: {[shikisha_proto:event()], iodata(), state()}.
 
@@ -124,7 +139,8 @@ open(Start) ->
         last => none,
         tokens => 0,
         cost => 0,
-        unmodelled => false
+        unmodelled => false,
+        quota => false
     }).
 
 %% Whether the gate is loaded and what session pi is in, both before any
@@ -180,7 +196,7 @@ interrupt(#{busy := false, queued := [_ | _]} = State) ->
 interrupt(#{busy := true, asked := Asked} = State) ->
     Closed = closed(Asked),
     Cancelled = [responded(Id, #{cancelled => true}) || Id <- maps:values(Asked)],
-    {Abort, Aborting} = command(abort, #{type => abort}, State#{asked := #{}}),
+    {Abort, Aborting} = command(abort, #{type => abort}, State#{asked := #{}, quota := false}),
     {Closed, [Cancelled, Abort], Aborting};
 interrupt(State) ->
     {[], [], State}.
@@ -194,9 +210,13 @@ closed(Asked) ->
 mode(_Mode, State) ->
     {[], State}.
 
--spec code_change(state()) -> state().
-code_change(State) ->
-    State.
+%% A state from before quota exhaustion was decoded keeps no flag.
+-spec code_change(state() | map()) -> state().
+code_change(#{} = State) ->
+    quotaed(State).
+
+quotaed(#{quota := _} = State) -> State;
+quotaed(#{} = State) -> State#{quota => false}.
 
 %% Where the gate is written: beside the socket, in its private directory,
 %% or where the `pi_gate` env says. Without either there is none, and pi is
@@ -429,7 +449,7 @@ sent(#{session := Session, busy := false, queued := [Text | Rest], calls := Call
                     modelled(State);
                 #{} ->
                     command(prompt, #{type => prompt, message => Text}, State#{
-                        queued := Rest, busy := true
+                        queued := Rest, busy := true, quota := false
                     })
             end;
         [_ | _] ->
@@ -454,7 +474,7 @@ record(~"response", #{~"id" := Id} = Json, #{calls := Calls} = State) when is_ma
     Answered = State#{calls := maps:remove(Id, Calls)},
     case Json of
         #{~"success" := true} -> result(Kind, maps:get(~"data", Json, #{}), Answered);
-        #{} -> failed(Kind, reason(Json), Answered)
+        #{} -> failed(Kind, reason(Json), flagged_call(Kind, Json, Answered))
     end;
 record(~"response", #{~"success" := false} = Json, State) ->
     {[{noise, reason(Json)}], [], State};
@@ -543,6 +563,13 @@ failed(abort, Reason, State) ->
 failed(_Opening, Reason, State) ->
     {[stopped(Reason, State)], [], State#{session := undefined, queued := [], busy := false}}.
 
+%% A refused prompt flags quota on its raw error, not on the brief shown.
+-spec flagged_call(call(), map(), state()) -> state().
+flagged_call(prompt, #{~"error" := Error}, State) when is_binary(Error) ->
+    flagged(Error, State);
+flagged_call(_Kind, _Json, State) ->
+    State.
+
 unmodelled(Reason) ->
     <<"pi did not change its model: ", Reason/binary>>.
 
@@ -555,21 +582,30 @@ stopped(Reason, #{cost := Cost}) ->
 
 %% A run is over when pi says it will not go on by itself. What it still
 %% asked for is no longer open.
-ended(Ok, Reason, #{asked := Asked, tokens := Tokens, cost := Cost} = State) ->
+ended(Ok, Reason, #{asked := Asked, tokens := Tokens, cost := Cost, quota := Quota} = State) ->
     Closed = closed(Asked),
-    Quiet = State#{busy := false, asked := #{}, tools := #{}, last := none, tokens := 0},
+    Quiet = State#{
+        busy := false, asked := #{}, tools := #{}, last := none, tokens := 0, quota := false
+    },
     #{queued := Queued} = Quiet,
     Ended =
-        {result, #{
-            ok => Ok,
-            cost => Cost,
-            turns => 1,
-            queued => length(Queued),
-            reason => Reason,
-            tokens => Tokens
-        }},
+        {result,
+            quota_result(Ok, Quota, #{
+                ok => Ok,
+                cost => Cost,
+                turns => 1,
+                queued => length(Queued),
+                reason => Reason,
+                tokens => Tokens
+            })},
     {Out, Sent} = sent(Quiet),
     {Closed ++ [Ended], Out, Sent}.
+
+%% Quota exhaustion rides only on a turn that failed.
+quota_result(false, true, Result) ->
+    Result#{quota => true};
+quota_result(_Ok, _Quota, Result) ->
+    Result.
 
 -spec event(binary(), map(), state()) -> step().
 event(~"message_end", #{~"message" := #{~"role" := ~"assistant"} = Message}, State) ->
@@ -607,15 +643,9 @@ event(~"agent_settled", Json, State) ->
 event(~"auto_retry_start", #{~"errorMessage" := Error}, State) when is_binary(Error) ->
     {[{noise, <<"pi tries again: ", (shikisha_proto:brief(Error))/binary>>}], [], State};
 event(~"auto_retry_end", #{~"success" := false} = Json, State) ->
-    {
-        [
-            {noise,
-                <<"pi gave up: ",
-                    (reason(#{~"error" => maps:get(~"finalError", Json, ~"")}))/binary>>}
-        ],
-        [],
-        State
-    };
+    Final = maps:get(~"finalError", Json, ~""),
+    Reason = reason(#{~"error" => Final}),
+    {[{noise, <<"pi gave up: ", Reason/binary>>}], [], flagged(Final, State)};
 event(~"compaction_start", _Json, State) ->
     {[{noise, ~"pi compacts the conversation"}], [], State};
 event(~"extension_error", #{~"error" := Error}, State) when is_binary(Error) ->
@@ -645,14 +675,44 @@ said(#{~"content" := Content} = Message, State) when is_list(Content) ->
         ])
     ),
     Said = [{log, shikisha_proto:said(Text)} || Text =/= <<>>],
-    {Said ++ failure(Message), [], State#{last := none}};
+    {Said ++ failure(Message), [], flagged_message(Message, State#{last := none})};
 said(Message, State) ->
-    {failure(Message), [], State}.
+    {failure(Message), [], flagged_message(Message, State)}.
 
 failure(#{~"stopReason" := ~"error", ~"errorMessage" := Error}) when is_binary(Error) ->
     [{noise, shikisha_proto:brief(Error)}];
 failure(_Message) ->
     [].
+
+%% A turn that ends in an error says why; quota exhaustion in that text is
+%% flagged on the result the turn ends with.
+flagged_message(#{~"stopReason" := ~"error", ~"errorMessage" := Error}, State) when
+    is_binary(Error)
+->
+    flagged(Error, State);
+flagged_message(_Message, State) ->
+    State.
+
+%% Only the text of a failure that ends a turn flags quota: a retry pi
+%% recovers from, or an error that is not the turn's own, says nothing
+%% about the operator's quota.
+flagged(Text, #{quota := Quota} = State) when is_binary(Text) ->
+    State#{quota := Quota orelse quota_text(Text)};
+flagged(_Text, State) ->
+    State.
+
+%% Whether a failure's text says the operator's quota is exhausted, and not
+%% something else that only looks like it.
+quota_text(Text) when is_binary(Text) ->
+    not matches(Text, ?QUOTA_VETO) andalso
+        (matches(Text, ?QUOTA_SIGN) orelse
+            (matches(Text, ?QUOTA_NOUN) andalso matches(Text, ?QUOTA_VERB))).
+
+-spec matches(binary(), [binary()]) -> boolean().
+matches(_Text, []) ->
+    false;
+matches(Text, [Pattern | Rest]) ->
+    re:run(Text, Pattern, [caseless, {capture, none}]) =:= match orelse matches(Text, Rest).
 
 -spec joined(binary(), [binary()]) -> iodata().
 joined(Between, [First | Rest]) -> [First | [[Between, Next] || Next <- Rest]];

@@ -441,6 +441,30 @@ failed_result_test() ->
         shikisha_proto:decode(Line)
     ).
 
+%% A result decodes without a quota flag: only a driver that detects
+%% exhaustion adds one, and a rate limit event is not a result.
+result_quota_test() ->
+    Lines = [
+        ~"""
+    {"type":"result","subtype":"success","is_error":false}
+    """,
+        ~"""
+    {"type":"result","subtype":"error_max_turns","is_error":true}
+    """
+    ],
+    _ = [
+        ?assertNot(maps:is_key(quota, Result))
+     || Line <- Lines, {result, Result} <- [shikisha_proto:decode(Line)]
+    ],
+    ?assertMatch(
+        {usage, _},
+        shikisha_proto:decode(
+            ~"""
+        {"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.9}}}}
+        """
+        )
+    ).
+
 usage_test() ->
     Line =
         ~"""

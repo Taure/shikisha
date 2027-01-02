@@ -82,6 +82,11 @@ handle(#{~"type" := ~"set_model", ~"id" := Id, ~"provider" := ~"fake", ~"modelId
     respond(Id, set_model, #{id => Model});
 handle(#{~"type" := ~"set_model", ~"id" := Id, ~"provider" := Provider, ~"modelId" := Model}) ->
     refuse(Id, set_model, <<"Model not found: ", Provider/binary, "/", Model/binary>>);
+handle(#{~"type" := ~"prompt", ~"id" := Id, ~"message" := ~"quota"}) ->
+    Error = ~"HTTP 429 rate_limit_exceeded: weekly quota reset in 95 hours",
+    emit(#{type => auto_retry_start, errorMessage => Error}),
+    emit(#{type => auto_retry_end, success => false, finalError => Error}),
+    refuse(Id, prompt, Error);
 handle(#{~"type" := ~"prompt", ~"id" := Id, ~"message" := Message}) ->
     respond(Id, prompt, #{disposition => started}),
     emit(#{type => agent_start}),

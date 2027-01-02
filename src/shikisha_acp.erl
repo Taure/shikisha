@@ -34,6 +34,22 @@
 -define(ASKING, [~"accept-edits", ~"ask", ~"smart-approve"]).
 -define(NOT_FOUND, -32002).
 -define(NO_METHOD, -32601).
+-define(QUOTA_CODE, -31001).
+-define(QUOTA_REASON, ~"usage_limit").
+-define(QUOTA_VETO, [
+    ~B"\b401\b",
+    ~B"\b403\b",
+    ~B"\boauth\b",
+    ~B"\bapi key\b",
+    ~B"\btoken refresh\b",
+    ~B"\btimeout\b",
+    ~B"\bconnection refused\b",
+    ~B"\bdns\b",
+    ~B"\bshikisha\b"
+]).
+-define(QUOTA_SIGN, [~B"\b429\b", ~B"\brate_limit_exceeded\b"]).
+-define(QUOTA_NOUN, [~B"\b(quota|allowance|budget|credits?)\b"]).
+-define(QUOTA_VERB, [~B"\b(exceeded|exhausted|reached|depleted)\b", ~B"\bout of\b"]).
 
 -type call() ::
     initialize | {session, new | resume | load} | {mode, binary()} | {model, binary()} | prompt.
@@ -304,7 +320,7 @@ result(prompt, Result, State) ->
             #{~"stopReason" := Stop} when is_binary(Stop) -> Stop;
             _ -> ~""
         end,
-    ended(Reason =:= ~"end_turn", Reason, tokens(Result), State).
+    ended(Reason =:= ~"end_turn", Reason, tokens(Result), false, State).
 
 %% The tokens a turn took, as the agent counts them in the prompt's answer:
 %% its total where it gives one, otherwise what it read and wrote.
@@ -323,7 +339,7 @@ tokens(_Result) ->
 %% take it up the next time it is asked, once it is signed in again.
 -spec failed(call(), term(), state()) -> step().
 failed(prompt, Error, State) ->
-    ended(false, reason(Error), 0, State);
+    ended(false, reason(Error), 0, quota_error(Error), State);
 failed({session, How}, #{~"code" := Code}, State) when
     How =/= new, (Code =:= ?NOT_FOUND orelse Code =:= ?NO_METHOD)
 ->
@@ -356,17 +372,18 @@ failed(_Opening, Error, State) ->
         State#{session := undefined, queued := [], busy := false}
     }.
 
-ended(Ok, Reason, Tokens, State) ->
+ended(Ok, Reason, Tokens, Quota, State) ->
     {Said, #{queued := Queued} = Quiet} = said(State#{busy := false, asked := #{}, tools := #{}}),
     Ended =
-        {result, #{
-            ok => Ok,
-            cost => spent(State),
-            turns => 1,
-            queued => length(Queued),
-            reason => Reason,
-            tokens => Tokens
-        }},
+        {result,
+            quota_result(Ok, Quota, #{
+                ok => Ok,
+                cost => spent(State),
+                turns => 1,
+                queued => length(Queued),
+                reason => Reason,
+                tokens => Tokens
+            })},
     {Out, Sent} = sent(Quiet),
     {Said ++ [Ended], Out, Sent}.
 
@@ -503,6 +520,39 @@ reason(_Error) ->
 
 because(Message) ->
     #{~"message" => Message}.
+
+%% Quota exhaustion is decoded from the error's structured fields first.
+%% The message is fallen back on only when they are absent; fields present
+%% but not recognised say nothing.
+quota_error(#{~"code" := ?QUOTA_CODE, ~"data" := #{~"reason" := ?QUOTA_REASON}}) ->
+    true;
+quota_error(#{~"data" := _}) ->
+    false;
+quota_error(#{~"code" := ?QUOTA_CODE}) ->
+    false;
+quota_error(#{~"message" := Message}) when is_binary(Message) ->
+    quota_text(Message);
+quota_error(_Error) ->
+    false.
+
+%% Quota exhaustion rides only on a turn that failed.
+quota_result(false, true, Result) ->
+    Result#{quota => true};
+quota_result(_Ok, _Quota, Result) ->
+    Result.
+
+%% Whether a failure's text says the operator's quota is exhausted, and not
+%% something else that only looks like it.
+quota_text(Text) when is_binary(Text) ->
+    not matches(Text, ?QUOTA_VETO) andalso
+        (matches(Text, ?QUOTA_SIGN) orelse
+            (matches(Text, ?QUOTA_NOUN) andalso matches(Text, ?QUOTA_VERB))).
+
+-spec matches(binary(), [binary()]) -> boolean().
+matches(_Text, []) ->
+    false;
+matches(Text, [Pattern | Rest]) ->
+    re:run(Text, Pattern, [caseless, {capture, none}]) =:= match orelse matches(Text, Rest).
 
 -spec notified(binary(), map(), state()) -> step().
 notified(~"session/update", #{~"update" := #{~"sessionUpdate" := Kind} = Update}, State) ->
