@@ -370,8 +370,10 @@ fails writes `commit-N.md` and goes to the gate as `commit_failed`. An
 author that changed nothing goes to the gate as `no_changes`, without a
 review: approving ends the flow `done` with no pull request, as a question
 that reading answered should. The reviewer reads the report and the diff
-and runs nothing, so a reviewer in a mode that asks is never stopped by a
-request. `REVISE` asks the author to fix and report again. Sent back after
+and changes no file but its review. A Vibe reviewer starts in
+`smart-approve`, so its routine reads run without a card and a risky call
+still asks; an explicit `ask` keeps the old behaviour. `REVISE` asks the
+author to fix and report again. Sent back after
 its pull request is open, the author fixes the worktree, the flow commits
 it and comes to the gate as `ready` with the new diff, and approving pushes
 the branch again. A worktree that holds another git repository is not

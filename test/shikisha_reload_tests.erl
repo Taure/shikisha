@@ -197,7 +197,7 @@ flow_modes_reload_test() ->
         ok = application:set_env(shikisha, escript, Path),
         Old = flow_json(#{}),
         ?assertMatch([#{modes := #{}}], decode_flows(Old)),
-        Bad = flow_json(#{~"modes" => #{~"reviewer" => ~"smart-approve"}}),
+        Bad = flow_json(#{~"modes" => #{~"reviewer" => ~"accept-edits"}}),
         ?assertEqual([], decode_flows(Bad)),
         ?assertMatch(
             {ok, reviewing, #{modes := #{}}},

@@ -89,6 +89,10 @@ modes_test() ->
         Decode(Vibe#{~"modes" => #{~"author" => ~"smart-approve"}})
     ),
     ?assertMatch(
+        [#{modes := #{reviewer := ~"smart-approve"}}],
+        Decode(Vibe#{~"modes" => #{~"reviewer" => ~"smart-approve"}})
+    ),
+    ?assertMatch(
         [#{modes := #{reviewer := ~"ask"}}],
         Decode((good(1))#{~"modes" => #{~"reviewer" => ~"ask"}})
     ),
@@ -97,7 +101,7 @@ modes_test() ->
         Decode(Claude#{~"modes" => #{~"author" => ~"auto", ~"reviewer" => ~"default"}})
     ),
     Bad = [
-        Vibe#{~"modes" => #{~"reviewer" => ~"smart-approve"}},
+        Vibe#{~"modes" => #{~"reviewer" => ~"accept-edits"}},
         Claude#{~"modes" => #{~"reviewer" => ~"auto"}},
         Claude#{~"modes" => #{~"author" => ~"plan"}},
         Claude#{~"modes" => #{~"reviewer" => ~"plan"}},

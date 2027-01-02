@@ -5,7 +5,7 @@
 -include_lib("kernel/include/logger.hrl").
 
 -export([start_link/2, info/1, info/2, decide/2, fetch/2]).
--export([roles/1, verdict/1, sized/1, proposal/1, plain/1, mode/1, prompt/1]).
+-export([roles/1, verdict/1, sized/1, proposal/1, plain/1, mode/1, reviewer_mode/1, prompt/1]).
 -export([init/1, callback_mode/0, handle_event/4, code_change/4]).
 -export([saved/2, look/1, push/6, repush/4]).
 
@@ -32,10 +32,11 @@
 -define(FINDINGS,
     ~"Findings only: no summary of what you read, no praise, nothing about what is fine; at most ten, a few lines each. "
 ).
-%% A reviewer's shell asks the operator for most reads (sed may write, a
-%% recursive grep may read secrets); its own read and search tools do not.
+%% A reviewer reads with its own file tools rather than the shell: sed can
+%% write, a recursive grep can read secrets, and in smart-approve a routine
+%% shell read runs without the operator approving it.
 -define(READING,
-    ~"Read and search with your own file tools, not the shell: a shell command such as sed, cat or grep -r stops to ask the operator. "
+    ~"Read and search with your own file tools, not the shell: sed can write, a recursive grep can read secrets, and a shell read can run without the operator approving it. "
 ).
 -type role() :: author | reviewer.
 %% What a conductor proposes: the kind of flow, its size, a title, the
@@ -309,8 +310,8 @@ listed(#{agent := Agent, model := Model}) ->
         _ -> {error, invalid_model}
     end.
 
-%% The mode a reviewer starts in: one that asks before it changes anything,
-%% where its agent has one.
+%% The asking default for an agent that has one: ask where the driver
+%% exposes it, default otherwise. A reviewer has its own default below.
 -spec mode(shikisha_driver:agent()) -> binary() | none.
 mode(Agent) ->
     Modes = shikisha_driver:modes(Agent),
@@ -2577,9 +2578,19 @@ validate(Role, Kind, Data) ->
 placement(_Role, conduct) -> conduct;
 placement(Role, _Kind) -> Role.
 
-default_mode(reviewer, Agent, _Kind) -> mode(Agent);
+default_mode(reviewer, Agent, _Kind) -> reviewer_mode(Agent);
 default_mode(author, Agent, conduct) -> mode(Agent);
 default_mode(author, _Agent, _Kind) -> none.
+
+%% A reviewer starts in the classifier where its driver exposes one. It still
+%% asks on risky calls, and an explicit ask remains an opt-out; other agents
+%% keep the asking default.
+-spec reviewer_mode(shikisha_driver:agent()) -> binary() | none.
+reviewer_mode(Agent) ->
+    case lists:member(~"smart-approve", shikisha_driver:modes(Agent)) of
+        true -> ~"smart-approve";
+        false -> mode(Agent)
+    end.
 
 sent(Role, Session, Prompt, File, Data) ->
     Step = #{role => Role, session => Session, turns => 0, file => File, nudged => false},

@@ -1253,7 +1253,7 @@ flow_accept(Config) ->
     } =
         flow(Flow, at_gate),
     #{agent := opencode} = info(A),
-    #{agent := vibe, mode := ~"ask"} = info(R),
+    #{agent := vibe, mode := ~"smart-approve"} = info(R),
     {ok, ~"a plan\n"} = file:read_file(filename:join(Dir, "plan-1.md")),
     {ok, Review} = file:read_file(filename:join(Dir, "review-1.md")),
     accept = shikisha_flow:verdict(Review),

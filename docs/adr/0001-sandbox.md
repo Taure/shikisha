@@ -143,7 +143,8 @@ directory, so a box around the CLI has to let all of that in.
   answers" now read: only the operator answers, by hand or by a standing
   order in their config, and only for calls that stay in a box the daemon
   set up and checked.
-- macOS and agents other than pi have no box; they ask as before.
+- macOS and agents other than pi have no box; they ask as before, except a
+  Vibe reviewer, which starts in smart-approve (amendment below).
 - The daemon writes nothing where a box writes. The gate's diff, `pr.md`,
   the checks, the event log and the spec and plan an author is given are
   in the flow's own directory under shikisha's data directory, which the
@@ -156,3 +157,14 @@ directory, so a box around the CLI has to let all of that in.
   saved by an older daemon gets a directory of its own when it resumes,
   and shows and pushes nothing until a round makes them again. The data
   directory is guarded: no box writes it.
+
+## Amendment, 2027-01-02: a Vibe reviewer runs in smart-approve
+
+A reviewer now starts in smart-approve rather than ask, and may be configured
+to it explicitly. Smart Approve is a classifier: it runs the calls it judges
+safe and still asks on risky or uncertain ones. It is not a box and not a
+read-only lock. The bound that a reviewer changes no file but its review is
+its prompt and the review gate, not a permission prompt, so a routine shell
+read no longer stops the operator. Authors, conductors and other agents keep
+the modes this ADR gave them, and an explicit ask on the reviewer keeps the
+old behaviour.

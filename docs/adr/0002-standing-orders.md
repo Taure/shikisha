@@ -107,8 +107,19 @@ bytes are what bound what an order merges unread.
 
 An agent in a box cannot widen an order: the config is outside the box,
 and the config is refused when others may write it. An agent without a box
-asks for every command, and a command the operator allows runs as the
-operator, who can then write the config like any other file. Protected
+asks for every command, except a Vibe reviewer in smart-approve, which asks
+only on the calls its classifier holds risky (amendment below). A command
+the operator allows runs as the operator, who can then write the config like
+any other file. Protected
 paths cover the files that change what an agent may do or what runs by
 itself (CI, the rules, the build, tool settings); the files of the
 repository's own control plane go in the order's `protect`.
+
+## Amendment, 2027-01-02: the reviewer's classifier does not widen an order
+
+A Vibe reviewer in smart-approve can run a routine read without asking, so
+the paragraph above no longer holds as written for that role. What an order
+merges unread is still bounded by the review gate, the severity tags, the
+nonce, the protected paths and the caps on paths and diff bytes, none of
+which the classifier can widen. The config remains outside any box and is
+still refused when others may write it.
